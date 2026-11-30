@@ -6,14 +6,14 @@
 管理命令入口为本仓 `Makefile`（`make <target>`，`make help` 可列出全部）；服务启停、清理的底层实现见 `hack/svc.sh`。**本仓自包含：所有命令只依赖仓内脚本（`hack/svc.sh`、`build/hub/build.sh`），不依赖仓库外的任何脚本。** 打包/部署形态说明：
 
 - **构建产物统一落在 `output/` 下**（`make build` 的 `output/bin/hub`、`make package` 的 `output/{charts,images}/` 与交付包），清理即一条 `rm -rf output`；
-- `package` 产物（交付包）默认版本 `v0.0.1`；
+- `package` 产物（交付包）默认版本 `26.12.0`、架构 `amd64`（命名规范见 docs 仓 `shared/VERSIONING.md`）；
 - **起服务**：`make start-dev`（后台运行，pid 文件 + 进程组管理）→ `make stop-dev`；产出镜像 / 交付包用 `make package`；
 - hub 的线协议类型（runner 的 `api/v1alpha1` 派生快照）位于 `internal/runnerproto/`，hub 可独立构建、不依赖 runner 仓库源码。
 
 | make target | 作用 |
 | --- | --- |
 | `make build` | 编译二进制到 `output/bin/hub`（`go build ./cmd/hub`） |
-| `make package` | 组件打包：交叉编译 → 运行时镜像 + docker save + charts → 交付包 `output/software-distribution-platform-hub-<version>.tar.gz`（`build/hub/build.sh`） |
+| `make package` | 组件打包：交叉编译 → 运行时镜像 + docker save + charts → 交付包 `output/hub_<version>_<arch>_<北京时间秒级时间戳>.tar.gz`（如 `hub_26.12.0_amd64_20261130164426.tar.gz`；默认 x86，`make package VERSION=<v> ARCH=arm64` 或 `build/hub/build.sh [version] [--amd64|--arm64]` 指定架构） |
 | `make start-dev` | 启动本地开发服务（`hack/svc.sh start`：pid 文件 + 进程组管理，启动前自动清理旧实例；`go run ./cmd/hub`） |
 | `make stop-dev` | 停止本地开发服务（`hack/svc.sh stop`，按 pid 文件 + 进程特征兜底清理） |
 | `make clean` | **先停本地服务**，再删生成物（`output/ .run/ coverage/`、历史位置 `bin/`、仓根裸编译二进制、散落单文件），保留下载依赖与工具链；**`docs/` 下的 swaggo 生成物已入库，默认保留** |
