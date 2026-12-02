@@ -2,7 +2,7 @@
 -- 0007_rename_clusters_to_targets.sql — 「集群注册表」改名「接入目标注册表」
 -- 运行: 手动执行（与 0004/0005/0006 同路径），语句幂等，可重复跑。
 --   kubectl -n sdp-workflow exec -i deploy/postgres -- \
---     psql -v ON_ERROR_STOP=1 -U sdp -d sdp < migrations/0007_rename_clusters_to_targets.sql
+--     psql -v ON_ERROR_STOP=1 -U postgresql -d CMDB < migrations/0007_rename_clusters_to_targets.sql
 --
 -- 背景（2026-09-21 裁定）: 「接入目标」语义上不预设类型 —— 一个 Target 可以
 --   是一个 K8s 集群（agent / kubeconfig 通道），也可以是一台直连主机

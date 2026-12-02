@@ -43,7 +43,7 @@ cmd/hub/conf/import.sh
 
 # 方式二：手动单文件
 kubectl -n sdp-workflow exec -i deploy/postgres -- \
-  psql -v ON_ERROR_STOP=1 -U sdp -d sdp < cmd/hub/conf/00_orgs.sql
+  psql -v ON_ERROR_STOP=1 -U postgresql -d CMDB < cmd/hub/conf/00_orgs.sql
 ```
 
 导入后在页面切换到「平台工程部 (platform-eng)」组织即可看到数据。
@@ -76,7 +76,7 @@ hub 的读时自举默认组织（Default/default）与本种子数据互不影�
 种子数据无外键约束（GORM 未建 FK），按 10→00 倒序 TRUNCATE 即可：
 
 ```bash
-kubectl -n sdp-workflow exec -it deploy/postgres -- psql -U sdp -d sdp \
+kubectl -n sdp-workflow exec -it deploy/postgres -- psql -U postgresql -d CMDB \
   -c "TRUNCATE credentials, artifacts, task_runs, pipeline_runs, component_configs,
       component_role_bindings, roles, pipeline_versions,
       pipeline_task_templates, pipeline_stages, pipelines,

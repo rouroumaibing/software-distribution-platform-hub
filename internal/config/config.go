@@ -315,7 +315,7 @@ func Load() *Config {
 		PublicURL:                 os.Getenv("HUB_PUBLIC_URL"),
 		GatewayPath:               getenv("GATEWAY_PATH", "/gateway/ws"),
 		GatewayToken:              os.Getenv("GATEWAY_TOKEN"),
-		DBDSN:                     getenv("DB_DSN", "postgres://sdp:sdp@localhost:5432/sdp?sslmode=disable"),
+		DBDSN:                     getenv("DB_DSN", "postgres://postgresql:postgresql%40123@localhost:5432/CMDB?sslmode=disable"),
 		AuthMode:                  mode,
 		KeycloakIssuer:            os.Getenv("KEYCLOAK_ISSUER"),
 		KeycloakRedirectURI:       os.Getenv("KEYCLOAK_REDIRECT_URI"),

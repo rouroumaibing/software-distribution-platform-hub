@@ -15,7 +15,7 @@
 #     migrations/0001..0005 ──► 灌旧数据 ──► migrations/0015 ──► AutoMigrate ──► 0006..0016
 #
 #   ⚠️ Path B 的顺序是实测结论，与 0015 早先的注释相反: AutoMigrate **自己**也没法在
-老库上跑 —— 它把 component_configs.created_by 写为 varchar，而指向 users(id)
+#      老库上跑 —— 它把 component_configs.created_by 写为 varchar，而指向 users(id)
 #      的 FK 还在，Postgres 直接拒绝（42804）。所以必须**先跑 0015 摘 FK + 回填**，
 #      再启动新版 hub。（0015 自带 ADD COLUMN IF NOT EXISTS owner_sub，不依赖
 #      AutoMigrate 先跑。）
@@ -57,19 +57,19 @@ go build -o "$BIN" ./cmd/hub
 echo "[migration-check] 启动一次性 Postgres (${PG_IMAGE}) 于 127.0.0.1:${CHECK_PORT}"
 docker rm -f "$CT" >/dev/null 2>&1 || true
 docker run -d --name "$CT" \
-    -e POSTGRES_USER=sdp -e POSTGRES_PASSWORD=sdp -e POSTGRES_DB=sdp \
+    -e POSTGRES_USER=postgresql -e POSTGRES_PASSWORD=postgresql@123 -e POSTGRES_DB=CMDB \
     -e POSTGRES_HOST_AUTH_METHOD=trust \
     -p "127.0.0.1:$CHECK_PORT:5432" "$PG_IMAGE" >/dev/null
 
 for _ in $(seq 1 40); do
-    docker exec "$CT" pg_isready -U sdp -d sdp >/dev/null 2>&1 && break
+    docker exec "$CT" pg_isready -U postgresql -d CMDB >/dev/null 2>&1 && break
     sleep 1
 done
-docker exec "$CT" pg_isready -U sdp -d sdp >/dev/null 2>&1 || fail "Postgres 未就绪"
+docker exec "$CT" pg_isready -U postgresql -d CMDB >/dev/null 2>&1 || fail "Postgres 未就绪"
 
-psql_on() { docker exec -i "$CT" psql -v ON_ERROR_STOP=1 -U sdp -d "$1"; }
-dsn()     { echo "postgres://sdp:sdp@127.0.0.1:$CHECK_PORT/$1?sslmode=disable"; }
-freshdb() { docker exec "$CT" psql -q -U sdp -d sdp -c "drop database if exists $1;" -c "create database $1;" >/dev/null; }
+psql_on() { docker exec -i "$CT" psql -v ON_ERROR_STOP=1 -U postgresql -d "$1"; }
+dsn()     { echo "postgres://postgresql:postgresql%40123@127.0.0.1:$CHECK_PORT/$1?sslmode=disable"; }
+freshdb() { docker exec "$CT" psql -q -U postgresql -d CMDB -c "drop database if exists $1;" -c "create database $1;" >/dev/null; }
 
 # 启动 hub 触发 AutoMigrate，等到「listening」或进程死亡。$1=db $2=port $3=log
 run_automigrate() {
@@ -109,9 +109,9 @@ echo
 echo "[migration-check] ===== Path A: 全新安装（AutoMigrate → 0006..0016）====="
 freshdb sdp_patha
 run_automigrate sdp_patha 18071 "$LOGDIR/patha-hub.log"
-T_A="$(docker exec "$CT" psql -t -A -U sdp -d sdp_patha -c \
+T_A="$(docker exec "$CT" psql -t -A -U postgresql -d sdp_patha -c \
     "select count(*) from information_schema.tables where table_schema='public' and table_type='BASE TABLE';")"
-echo "    AutoMigrate 建出 $T_A 张表；users 表存在? $(docker exec "$CT" psql -t -A -U sdp -d sdp_patha -c "select coalesce(to_regclass('public.users')::text,'no');")"
+echo "    AutoMigrate 建出 $T_A 张表；users 表存在? $(docker exec "$CT" psql -t -A -U postgresql -d sdp_patha -c "select coalesce(to_regclass('public.users')::text,'no');")"
 apply_ops_set sdp_patha
 echo "    Path A 全绿"
 
@@ -152,12 +152,12 @@ assert_eq() { # $1=期望 $2=实际 $3=说明
     [ "$1" = "$2" ] || fail "$3: 期望 [$1] 实际 [$2]"
     echo "    OK   $3 = $1"
 }
-assert_eq 'kc-sub-alice' "$(docker exec "$CT" psql -t -A -U sdp -d sdp_pathb -c "select owner_sub from components where key='comp-a';")" 'comp-a.owner_sub'
-assert_eq 'kc-sub-alice' "$(docker exec "$CT" psql -t -A -U sdp -d sdp_pathb -c "select created_by from component_configs where id='66666666-6666-6666-6666-666666666666';")" 'configs.created_by'
-assert_eq 'kc-sub-alice' "$(docker exec "$CT" psql -t -A -U sdp -d sdp_pathb -c "select updated_by from component_configs where id='66666666-6666-6666-6666-666666666666';")" 'configs.updated_by'
-assert_eq 'kc-sub-alice' "$(docker exec "$CT" psql -t -A -U sdp -d sdp_pathb -c "select created_by from pipeline_versions;")" 'pipeline_versions.created_by'
-assert_eq 'no' "$(docker exec "$CT" psql -t -A -U sdp -d sdp_pathb -c "select coalesce(to_regclass('public.users')::text,'no');")" 'users 表已删除'
-assert_eq '0'  "$(docker exec "$CT" psql -t -A -U sdp -d sdp_pathb -c "select count(*) from pg_constraint where contype='f' and confrelid='users'::regclass;" 2>/dev/null || echo 0)" '无残留 FK 指向 users（表已不在）'
+assert_eq 'kc-sub-alice' "$(docker exec "$CT" psql -t -A -U postgresql -d sdp_pathb -c "select owner_sub from components where key='comp-a';")" 'comp-a.owner_sub'
+assert_eq 'kc-sub-alice' "$(docker exec "$CT" psql -t -A -U postgresql -d sdp_pathb -c "select created_by from component_configs where id='66666666-6666-6666-6666-666666666666';")" 'configs.created_by'
+assert_eq 'kc-sub-alice' "$(docker exec "$CT" psql -t -A -U postgresql -d sdp_pathb -c "select updated_by from component_configs where id='66666666-6666-6666-6666-666666666666';")" 'configs.updated_by'
+assert_eq 'kc-sub-alice' "$(docker exec "$CT" psql -t -A -U postgresql -d sdp_pathb -c "select created_by from pipeline_versions;")" 'pipeline_versions.created_by'
+assert_eq 'no' "$(docker exec "$CT" psql -t -A -U postgresql -d sdp_pathb -c "select coalesce(to_regclass('public.users')::text,'no');")" 'users 表已删除'
+assert_eq '0'  "$(docker exec "$CT" psql -t -A -U postgresql -d sdp_pathb -c "select count(*) from pg_constraint where contype='f' and confrelid='users'::regclass;" 2>/dev/null || echo 0)" '无残留 FK 指向 users（表已不在）'
 
 echo "    再启动新版 hub（AutoMigrate 必须在 0015 之后才跑得动）"
 run_automigrate sdp_pathb 18072 "$LOGDIR/pathb-hub.log"
@@ -186,8 +186,8 @@ rollout_runs.updated_at:timestamp with time zone
 "
 
 SNAPSHOT="select table_name||'.'||column_name||':'||data_type from information_schema.columns where table_schema='public' order by 1"
-docker exec "$CT" psql -t -A -U sdp -d sdp_patha -c "$SNAPSHOT" >"$LOGDIR/schema-a.txt"
-docker exec "$CT" psql -t -A -U sdp -d sdp_pathb -c "$SNAPSHOT" >"$LOGDIR/schema-b.txt"
+docker exec "$CT" psql -t -A -U postgresql -d sdp_patha -c "$SNAPSHOT" >"$LOGDIR/schema-a.txt"
+docker exec "$CT" psql -t -A -U postgresql -d sdp_pathb -c "$SNAPSHOT" >"$LOGDIR/schema-b.txt"
 # 注意: 必须把 diff 先单独落文件、再 awk。`diff | awk` 在 `set -o pipefail` 下会因为
 #      diff 的「有差异 ⇒ 退出码 1」让整条管道判为失败，`set -e` 直接终止脚本 ——
 #      表现为收敛块**一行输出都没有**、exit=1，看起来像"检查通过但没打印"（实测踩过）。

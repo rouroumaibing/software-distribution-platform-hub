@@ -3,7 +3,7 @@
 --   platform_role_bindings / component_role_bindings 补 expires_at
 --   运行: 手动执行（与 0004~0010 同路径）。语句幂等，可重复跑。
 --     kubectl -n sdp-workflow exec -i deploy/postgres -- \
---       psql -v ON_ERROR_STOP=1 -U sdp -d sdp < migrations/0011_rbac_expiry_and_platform_endpoints.sql
+--       psql -v ON_ERROR_STOP=1 -U postgresql -d CMDB < migrations/0011_rbac_expiry_and_platform_endpoints.sql
 --
 -- 背景:
 --   ACCOUNT-PERMISSION-MODEL §7.4 的「审批通过后写绑定 + 到期回收」要求绑定带

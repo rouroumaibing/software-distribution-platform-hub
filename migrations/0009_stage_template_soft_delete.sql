@@ -2,7 +2,7 @@
 -- 0009_stage_template_soft_delete.sql — stage/template 软删 + 活行唯一
 -- 运行: 手动执行（与 0004~0008 同路径）。语句幂等，可重复跑。
 --   kubectl -n sdp-workflow exec -i deploy/postgres -- \
---     psql -v ON_ERROR_STOP=1 -U sdp -d sdp < migrations/0009_stage_template_soft_delete.sql
+--     psql -v ON_ERROR_STOP=1 -U postgresql -d CMDB < migrations/0009_stage_template_soft_delete.sql
 --
 -- 背景（backlog B-15 剩余项 / DELETE-CONTRACT §6.6-3 决策 3）:
 --   pipeline_stages / pipeline_task_templates 原本是硬删表（无 deleted_at）。

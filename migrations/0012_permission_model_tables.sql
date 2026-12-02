@@ -4,7 +4,7 @@
 --     resource_ownership / role_api_mappings / audit_log / permission_requests
 --   运行: 手动执行（与 0004~0011 同路径）。语句幂等，可重复跑。
 --     kubectl -n sdp-workflow exec -i deploy/postgres -- \
---       psql -v ON_ERROR_STOP=1 -U sdp -d sdp < migrations/0012_permission_model_tables.sql
+--       psql -v ON_ERROR_STOP=1 -U postgresql -d CMDB < migrations/0012_permission_model_tables.sql
 --
 -- 背景（plans/UNIMPLEMENTED-MODULES-PLAN.md 第八批）:
 --   这四张表是 §11 步骤 3 的其余部分，与 C-10 平台级端点同属「表结构」一批：

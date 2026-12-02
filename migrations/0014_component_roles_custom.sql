@@ -3,7 +3,7 @@
 --   组件级自定义角色（B-11 自定义角色）：唯一约束
 --   运行: 手动执行（与 0004~0013 同路径）。语句幂等，可重复跑。
 --     kubectl -n sdp-workflow exec -i deploy/postgres -- \
---       psql -v ON_ERROR_STOP=1 -U sdp -d sdp < migrations/0014_component_roles_custom.sql
+--       psql -v ON_ERROR_STOP=1 -U postgresql -d CMDB < migrations/0014_component_roles_custom.sql
 --
 -- 背景:
 --   `component_roles` 一直存在（AutoMigrate 建表），但**只有 List** ——

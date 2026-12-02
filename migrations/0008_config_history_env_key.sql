@@ -2,7 +2,7 @@
 -- 0008_config_history_env_key.sql — 配置审计去 FK + 环境 key 快照
 -- 运行: 手动执行（与 0004~0007 同路径）。语句幂等，可重复跑。
 --   kubectl -n sdp-workflow exec -i deploy/postgres -- \
---     psql -v ON_ERROR_STOP=1 -U sdp -d sdp < migrations/0008_config_history_env_key.sql
+--     psql -v ON_ERROR_STOP=1 -U postgresql -d CMDB < migrations/0008_config_history_env_key.sql
 --
 -- 背景（backlog B-14 / DELETE-CONTRACT §6.6-2 决策 2）:
 --   component_config_history.environment_id 是 `uuid references environments(id)`

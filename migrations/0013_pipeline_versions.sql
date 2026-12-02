@@ -3,7 +3,7 @@
 --   流水线定义版本历史（C-09）：唯一约束 + 扫描索引
 --   运行: 手动执行（与 0004~0012 同路径）。语句幂等，可重复跑。
 --     kubectl -n sdp-workflow exec -i deploy/postgres -- \
---       psql -v ON_ERROR_STOP=1 -U sdp -d sdp < migrations/0013_pipeline_versions.sql
+--       psql -v ON_ERROR_STOP=1 -U postgresql -d CMDB < migrations/0013_pipeline_versions.sql
 --
 -- 背景:
 --   `pipeline_versions` 表本身早在 `internal/db/db.go` 的 AutoMigrate 清单里

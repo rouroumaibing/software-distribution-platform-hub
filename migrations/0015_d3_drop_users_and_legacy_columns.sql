@@ -6,14 +6,14 @@
 --
 -- ⚠️ 这是本仓第一份「删列 + 删表」的迁移。AutoMigrate 做不了这件事（它只加不删），
 --    所以必须手工执行；删表不可逆。执行前先备份：
---        pg_dump -U sdp -d sdp -Fc -f sdp-before-0015.dump
+--        pg_dump -U postgresql -d CMDB -Fc -f sdp-before-0015.dump
 --
 -- 为什么删得掉：hub 对身份改为**无状态** —— 主体一律取 token 的 `sub`（§5.3），
 -- 不再有本地用户行，因此 `users` 表、指向它的 `owner_user`，以及 V1 遗留的
 -- `user_id`/`role_id` 都没有读取点了。
 --
 -- 执行顺序（重要，别调换 —— 2026-09-23 真库实测修正，早先写的顺序是反的）：
---   0) 备份：pg_dump -U sdp -d sdp -Fc -f sdp-before-0015.dump
+--   0) 备份：pg_dump -U postgresql -d CMDB -Fc -f sdp-before-0015.dump
 --   1) **先停掉旧 hub**，再跑本文件。必须在**新版 hub 启动之前**（原因见下）。
 --   2) 再部署新版 hub（AutoMigrate）。此时入向 FK 已摘、作者列已转成 varchar，
 --      AutoMigrate 能正常跑完（并补齐 owner_sub 与其余新表）。

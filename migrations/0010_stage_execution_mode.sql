@@ -2,7 +2,7 @@
 -- 0010_stage_execution_mode.sql — pipeline_stages 补 execution_mode
 -- 运行: 手动执行（与 0004~0009 同路径）。语句幂等，可重复跑。
 --   kubectl -n sdp-workflow exec -i deploy/postgres -- \
---     psql -v ON_ERROR_STOP=1 -U sdp -d sdp < migrations/0010_stage_execution_mode.sql
+--     psql -v ON_ERROR_STOP=1 -U postgresql -d CMDB < migrations/0010_stage_execution_mode.sql
 --
 -- 背景:
 --   `stages[].executionMode`（parallel | serial，stage 级）**契约与 DDL 早已拍板**

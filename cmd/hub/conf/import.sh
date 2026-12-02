@@ -11,7 +11,7 @@ export KUBECONFIG="$ROOT_DIR/.kubeconfig"
 
 for f in "$CONF_DIR"/*.sql; do
   echo "== importing $(basename "$f") =="
-  kubectl -n sdp-workflow exec -i deploy/postgres -- psql -v ON_ERROR_STOP=1 -U sdp -d sdp < "$f"
+  kubectl -n sdp-workflow exec -i deploy/postgres -- psql -v ON_ERROR_STOP=1 -U postgresql -d CMDB < "$f"
 done
 
-echo "done. 验证: kubectl -n sdp-workflow exec -it deploy/postgres -- psql -U sdp -d sdp -c 'select count(*) from components;'"
+echo "done. 验证: kubectl -n sdp-workflow exec -it deploy/postgres -- psql -U postgresql -d CMDB -c 'select count(*) from components;'"

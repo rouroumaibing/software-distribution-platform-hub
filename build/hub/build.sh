@@ -269,6 +269,47 @@ sdp_tag() { case "${SDP_RUNTIME}" in docker) docker tag "$1" "$2" ;; nerdctl) ne
 sdp_push() { case "${SDP_RUNTIME}" in docker) docker push "$1" ;; nerdctl) nerdctl push "$1" ;; esac; }
 sdp_login() { case "${SDP_RUNTIME}" in docker) docker login "$@" ;; nerdctl) nerdctl login "$@" ;; esac; }
 
+# ---------- keycloak 运行时镜像随包备货 ----------
+# keycloak 是 chart vendor 子 chart（codecentric/keycloakx）的运行时依赖，不在本组件
+# Dockerfile 构建链上：部署节点若无可达 registry，keycloak pod 直接 ImagePullBackOff
+# （此前云上部署缺 keycloak 即此因）。落盘 tar 的 tag 固定为子 chart 默认引用，
+# 使 keycloak pod（pullPolicy=IfNotPresent + 节点缓存）在离线/内网环境直接命中；
+# 拉取源默认即该引用，registry 不可达环境经 SDP_KEYCLOAK_IMAGE 指向可达镜像源
+# （如 SWR mirror），拉取后 re-tag 回 chart 默认引用再落盘。
+# repo/tag 单一真源 = vendor 子 chart values.yaml 的 image 块，不在脚本里写死。
+SDP_KEYCLOAK_IMAGE="${SDP_KEYCLOAK_IMAGE:-}"
+KEYCLOAK_SUBCHART_VALUES="${PROJECT_ROOT}/build/hub/charts/${component}/charts/keycloak/values.yaml"
+
+function resolve_keycloak_ref(){
+    local repo tag
+    repo=$(sed -nE 's/^[[:space:]]*repository:[[:space:]]*([^"[:space:]]+)[[:space:]]*$/\1/p' "${KEYCLOAK_SUBCHART_VALUES}" | head -1)
+    tag=$(sed -nE 's/^[[:space:]]*tag:[[:space:]]*"?([^"[:space:]]+)"?[[:space:]]*$/\1/p' "${KEYCLOAK_SUBCHART_VALUES}" | head -1)
+    if [ -z "${repo}" ] || [ -z "${tag}" ]; then
+        echo "ERROR: 未能从 ${KEYCLOAK_SUBCHART_VALUES} 解析 keycloak image repository/tag" >&2
+        exit 1
+    fi
+    KEYCLOAK_REF="${repo}:${tag}"
+    KEYCLOAK_TAG="${tag}"
+}
+
+function pull_keycloak_image(){
+    resolve_keycloak_ref
+    echo "== stock keycloak image: ${KEYCLOAK_REF} (pull src: ${SDP_KEYCLOAK_IMAGE:-<chart default>} ) =="
+    if [ -n "${SDP_KEYCLOAK_IMAGE}" ]; then
+        sdp_pull "${SDP_KEYCLOAK_IMAGE}"
+        sdp_tag "${SDP_KEYCLOAK_IMAGE}" "${KEYCLOAK_REF}"
+    else
+        sdp_pull "${KEYCLOAK_REF}"
+    fi
+    sdp_save "${KEYCLOAK_REF}" "${OUTPUTDIR}/images/keycloak-${KEYCLOAK_TAG}.tar"
+    if [ -f "${OUTPUTDIR}/images/keycloak-${KEYCLOAK_TAG}.tar" ]; then
+        echo "keycloak image stock successfully."
+    else
+        echo "keycloak image stock failed."
+        exit 1
+    fi
+}
+
 resolve_runtime; echo "== container runtime: ${SDP_RUNTIME} =="
 
 function build_hub_docker_image(){
@@ -318,5 +359,6 @@ render_chart_version
 render_package_versions
 build_hub
 build_hub_docker_image
+pull_keycloak_image
 charts_pack
 pack

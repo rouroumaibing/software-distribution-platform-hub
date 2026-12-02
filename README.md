@@ -46,7 +46,7 @@
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `DB_DSN` | `postgres://sdp:sdp@localhost:5432/sdp?sslmode=disable` | Postgres 连接串 |
+| `DB_DSN` | `postgres://postgresql:postgresql%40123@localhost:5432/CMDB?sslmode=disable`（口令含 `@` 等保留字符须按 URL 编码，如 `%40`） | Postgres 连接串 |
 | `HUB_ADDR` | `:8080` | 监听地址（部署态为 TLS：wss/https 同端口 8080；证书由 chart 经 `hub-tls` 注入 `TLSCertFile`/`TLSKeyFile`，未配置则回退明文） |
 | `SDP_AUTH_MODE` | 按 `KEYCLOAK_ISSUER` 派生 | 显式鉴权模式 `oidc\|dev`；未设置时 issuer 为空 ⇒ dev。启动日志打印生效模式 |
 | `KEYCLOAK_ISSUER` | **空** | 空且 `SDP_AUTH_MODE` 未设置 ⇒ dev 模式（auth 中间件与 org 组预置同时关闭）。须与 Keycloak 实际通告的 issuer **一字不差**（KC 26 通告短名 svc、剥默认端口） |

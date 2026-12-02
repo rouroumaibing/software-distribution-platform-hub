@@ -2,7 +2,7 @@
 -- 0006_pipeline_active_uniqueness.sql — pipelines 的"活行唯一"约束
 -- 运行: 手动执行（与 0004/0005 同路径）。语句幂等，AutoMigrate 之后跑亦可。
 --   kubectl -n sdp-workflow exec -i deploy/postgres -- \
---     psql -v ON_ERROR_STOP=1 -U sdp -d sdp < migrations/0006_pipeline_active_uniqueness.sql
+--     psql -v ON_ERROR_STOP=1 -U postgresql -d CMDB < migrations/0006_pipeline_active_uniqueness.sql
 --
 -- 背景（backlog B-15 第 (b) 项）:
 --   pipelines 是软删表（`internal/common/base.go` 的 common.Base 带 deleted_at）。

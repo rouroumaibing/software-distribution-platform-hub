@@ -1,6 +1,7 @@
 package db
 
 import (
+	"fmt"
 	"time"
 
 	gormlogger "gorm.io/gorm/logger"
@@ -59,6 +60,16 @@ func Open(cfg Config) (*gorm.DB, error) {
 	gdb, err := gorm.Open(postgres.Open(cfg.DSN), &gorm.Config{
 		Logger: gormlogger.Default.LogMode(level),
 	})
+	if err != nil && isMissingDatabaseError(err) {
+		// 目标库不存在（SQLSTATE 3D000，典型于首次对接外部 RDS）：经 maintenance
+		// 库自动建库后重试一次。自建 PG（initdb 预建库）与已存在库不进此分支。
+		if _, cerr := createDatabaseIfMissing(cfg.DSN); cerr != nil {
+			return nil, fmt.Errorf("bootstrap database: %w (open error: %w)", cerr, err)
+		}
+		gdb, err = gorm.Open(postgres.Open(cfg.DSN), &gorm.Config{
+			Logger: gormlogger.Default.LogMode(level),
+		})
+	}
 	if err != nil {
 		return nil, err
 	}

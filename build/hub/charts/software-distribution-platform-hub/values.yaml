@@ -7,13 +7,14 @@ basic:
   # k8s 资源名统一用短名（与 deploy/manifests、console nginx 反代、runner gateway url 一致）；
   # 镜像名才是全名
   component: hub
-  replicaCount: 1
+  replicaCount: 2
 
 # 共享 PG 租约两级选主（集群锁=集体租约任一实例续约即持有 / 实例锁=PodIP 唯一 master）。
-# 开启前必须设 clusterId（hub 启动时强校验）；多副本时 replicaCount > 1。
+# 多实例默认组合是一个自洽契约组：replicaCount>1 + enabled=true + clusterId 有值，
+# 缺任一项即部署失败（clusterId 强校验）或多实例无协调、后台任务重复执行。
 coordination:
-  enabled: false
-  clusterId: ""
+  enabled: true
+  clusterId: "sdp-workflow"
 
 service:
   containerPort: 8080
@@ -23,6 +24,9 @@ service:
 
 image:
   imageAddr: harbor.sdpworkflow.com/sdp/software-distribution-platform-hub:v0.0.1
+  # pullPolicy 与发布契约绑定：发布流程是「同 tag（版本号）重构建→重推→helm upgrade」，
+  # 可变 tag + IfNotPresent 会让节点旧缓存顶掉重推的新镜像（kubelet 只判 tag 存在、不校验
+  # digest）。同 tag 重推的场景（测试/迭代）必须 Always；只有 tag 不可变的正式版本发布才允许 IfNotPresent。
   pullPolicy: IfNotPresent
   # 私有 registry（SWR/正规 harbor）拉取凭据；CCE 集群预置 default-secret。
   # 留空则不渲染 imagePullSecrets（公开 registry 场景）。
@@ -77,21 +81,26 @@ auth:
   loginModeSeed: "default"
 
 # hub 仅支持 postgres，实例需先就绪（P0 由 deploy/manifests/10-postgres.yaml 提供，命名空间 sdp-workflow）
+# 对接外部数据库：helm --set 覆盖 host/port/user/pwd/dbname/sslmode 全部维度即可，无需改模板；
+# hub 进程侧只有一个完整 DB_DSN 环境变量（internal/config/config.go），本块即其唯一拼装真源。
 postgres:
   host: postgres.sdp-workflow.svc
   port: "5432"
-  user: sdp
-  pwd: sdp
-  dbname: sdp
+  user: postgresql
+  pwd: postgresql@123
+  dbname: CMDB
+  sslmode: "disable"  # external DB 要求 TLS 时按 pq 语义设 require/verify-full 等
 
 # 制品存储（G5）：local 驱动零依赖；切 s3 时补 endpoint/accessKey/secretKey/bucket
 artifact:
   driver: local
   localRoot: /data/artifacts
-  # PVC 挂载开关：driver=local 单副本默认 true（挂 hub-artifacts RWO 盘）。
-  # 多副本（coordination.enabled=true）必须置 false——RWO 盘 Multi-Attach 会让
-  # 副本起不来；生产多副本应配 S3 兼容存储（driver: s3），届时同样无需本 PVC。
-  pvcEnabled: true
+  # PVC 挂载开关：driver=local 的单机 dev 兜底才需要（挂 hub-artifacts RWO 盘）。
+  # 多实例默认组合（replicaCount>1 + coordination.enabled=true）必须 false——RWO 盘
+  # Multi-Attach 会让第二副本起不来，且制品字节跨副本不一致（A 上传 B 读不到）。
+  # 多实例 + 制品功能的正确形态：driver: s3（OBS/S3 presigned URL，字节直传对象
+  # 存储，天然共享且不经 hub），届时同样无需本 PVC。
+  pvcEnabled: false
   publicUrl: http://hub.sdp-workflow.svc:8080
   # Dev seed for the HMAC secret used by local-driver signed URLs. The chart
   # creates hub-artifact-sign from this value when no external Secret is set.
@@ -105,6 +114,13 @@ artifact:
   # PVC 存储类：留空 = 不渲染 storageClassName，沿用集群默认 SC（kind 为 local-path）；
   # 无默认 SC 的集群（如 CCE）须显式指定（例 csi-disk），否则 PVC 一直 Pending。
   storageClassName: ""
+  # 多副本共享制品存储类：空 = 回退 storageClassName（单副本 RWO 场景）。多实例默认
+  # 组合必须指向 RWX 共享存储（CSI NAS/SFS Turbo 需账号 SFS 权限；账号无该权限时
+  # 用对象存储类如 csi-obs）。RWO 卷被一节点挂载后，另一节点副本 Multi-Attach 冲突、
+  # 卡 ContainerCreating 无法调度。
+  sharedStorageClassName: ""
+  # PVC 访问模式：单副本用 RWO（kind 默认）；sharedStorageClassName 非空时配 RWX。
+  accessModes: ["ReadWriteOnce"]
 
 # G-1（2026-09-26）：执行 Job 的 ServiceAccount 名（runner 侧幂等 ensure SA+RBAC）。
 # 置空字符串回退旧行为（Job 用运行命名空间的 default SA，无部署权限）。
@@ -205,15 +221,16 @@ keycloak:
     - "--import-realm"
     - "--https-certificate-file=/etc/keycloak-tls/tls.crt"
     - "--https-certificate-key-file=/etc/keycloak-tls/tls.key"
-  # 接本平台 postgres（deploy/manifests/10-postgres.yaml：sdp/sdp@postgres.sdp-workflow.svc:5432，trust 认证）。
+  # 接本平台 postgres（deploy/manifests/10-postgres.yaml：postgresql/postgresql@123@postgres.sdp-workflow.svc:5432，库 CMDB，trust 认证）。
   # chart 自动按 database.* 拼 KC_DB_URL_HOST/PORT/DATABASE/USERNAME，勿在 extraEnv 重复设 KC_DB_URL / KEYCLOAK_ADMIN。
+  # 子 chart 无 sslmode 字段；对接要求 TLS 的外部 DB 时经 extraEnv 设 KC_DB_URL_PROPERTIES。
   database:
     vendor: postgres
     hostname: postgres.sdp-workflow.svc
     port: 5432
-    database: sdp
-    username: sdp
-    password: sdp
+    database: CMDB
+    username: postgresql
+    password: postgresql@123
   serviceAccount:
     create: false
   # 对外入口：路由走 Envoy Gateway（不使用 ingress-nginx）—— 本 chart 的
