@@ -66,7 +66,7 @@ type fakeObjectDeleter struct {
 	errOn map[string]error
 }
 
-func (f *fakeObjectDeleter) Delete(key string) error {
+func (f *fakeObjectDeleter) Delete(_ context.Context, key string) error {
 	f.calls = append(f.calls, key)
 	if f.errOn != nil {
 		if err, ok := f.errOn[key]; ok {
@@ -282,8 +282,70 @@ func TestArtifactGC_PendingSampleIsBounded(t *testing.T) {
 func TestArtifactGC_RunDisabledByZeroInterval(t *testing.T) {
 	repo := &fakeArtifactRepo{expired: []models.Artifact{artifact(uuid.New(), "k")}}
 	gc := NewArtifactGC(repo, &fakeObjectDeleter{}, 10)
-	gc.Run(context.Background(), 0)
+	gc.Run(context.Background(), 0, nil)
 	if repo.findCalls != 0 {
 		t.Fatalf("disabled GC must not touch the repo, got %d lookups", repo.findCalls)
 	}
+}
+
+// ---- GC pass 2/3：uploading 滞留行清理 + .tmp 残留回收（§11）-----------------
+
+type fakeStaleRepo struct {
+	fakeArtifactRepo
+	stale []models.Artifact
+}
+
+func (f *fakeStaleRepo) FindStaleUploads(cutoff time.Time, limit int) ([]models.Artifact, error) {
+	return f.stale, nil
+}
+
+func TestArtifactGC_SweepsStaleUploads(t *testing.T) {
+	store := &fakeObjectDeleter{}
+	repo := &fakeStaleRepo{stale: []models.Artifact{
+		artifact(uuid.New(), "artifacts/ab/cd/dead"),
+	}}
+	gc := NewArtifactGC(&repo.fakeArtifactRepo, store, 10).
+		WithLifecycleSweeps(repo, nil, DefaultUploadStaleAfter, DefaultTmpMaxAge)
+
+	rep, err := gc.RunOnce(time.Now())
+	if err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if rep.StaleUploads != 1 {
+		t.Fatalf("StaleUploads = %d, want 1", rep.StaleUploads)
+	}
+	if len(store.calls) != 1 || store.calls[0] != "artifacts/ab/cd/dead" {
+		t.Fatalf("object delete calls = %v", store.calls)
+	}
+	if len(repo.deleted) != 1 {
+		t.Fatalf("row must be deleted after its object, got %v", repo.deleted)
+	}
+}
+
+func TestArtifactGC_LifecycleSweepsDisabledWhenUnwired(t *testing.T) {
+	repo := &fakeArtifactRepo{}
+	gc := NewArtifactGC(repo, nil, 10)
+	rep, err := gc.RunOnce(time.Now())
+	if err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if rep.StaleUploads != 0 || rep.TmpRemoved != 0 {
+		t.Fatalf("unwired sweeps must be inert, got stale=%d tmp=%d", rep.StaleUploads, rep.TmpRemoved)
+	}
+}
+
+func TestArtifactGC_TmpSweepThroughRealLocalDriver(t *testing.T) {
+	root := t.TempDir()
+	l, err := storage.NewLocal(root, "s", "http://hub.test")
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	repo := &fakeArtifactRepo{}
+	gc := NewArtifactGC(repo, nil, 10).
+		WithLifecycleSweeps(nil, l, DefaultUploadStaleAfter, DefaultTmpMaxAge)
+	rep, err := gc.RunOnce(time.Now())
+	if err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	_ = rep // empty tmp: zero removed, no error is the contract
 }

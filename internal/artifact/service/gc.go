@@ -28,7 +28,21 @@ type ArtifactGC struct {
 	repo  ExpiredArtifactSource
 	store ObjectDeleter
 	batch int
+	// --- GC 四件事的第 2、3 件（object-storage-switch.md §11）---
+	stale   StaleUploadSource // nil = pass disabled
+	cleaner TmpCleaner        // nil = pass disabled
+	// uploadStaleAfter bounds how long an uploading row may live; tmpMaxAge
+	// bounds staging file survival after the last write.
+	uploadStaleAfter time.Duration
+	tmpMaxAge        time.Duration
 }
+
+// Defaults for the lifecycle sweeps (§11): an upload is considered crashed
+// after 24h, staging residues after 1h.
+const (
+	DefaultUploadStaleAfter = 24 * time.Hour
+	DefaultTmpMaxAge        = time.Hour
+)
 
 // ExpiredArtifactSource is the DB side: the expired rows plus the two mutations
 // the pass needs. Narrow on purpose, so the pass is testable without Postgres
@@ -43,10 +57,26 @@ type ExpiredArtifactSource interface {
 	Delete(id uuid.UUID) error
 }
 
-// ObjectDeleter is the store side; only the delete capability (a strict subset
-// of storage.Client — GC never presigns).
+// ObjectDeleter is the store side; only the delete capability (a strict
+// subset of storage.Client — GC never presigns).
 type ObjectDeleter interface {
-	Delete(key string) error
+	Delete(ctx context.Context, key string) error
+}
+
+// StaleUploadSource is the DB side of GC pass #2: rows stuck in the
+// uploading phase past the stale threshold.
+type StaleUploadSource interface {
+	// FindStaleUploads returns uploading rows created before the cutoff,
+	// oldest first.
+	FindStaleUploads(cutoff time.Time, limit int) ([]models.Artifact, error)
+}
+
+// TmpCleaner is the store side of GC pass #3: the staging directory sweep.
+// Both Store drivers can answer it; the Switchable forwards to the live
+// driver, so a mid-flight admin switch only affects the next pass.
+type TmpCleaner interface {
+	// CleanTmp removes staging files older than maxAge, returning the count.
+	CleanTmp(maxAge time.Duration) (int, error)
 }
 
 // DefaultArtifactGCBatch bounds how many rows one pass touches. The bound exists
@@ -65,7 +95,27 @@ func NewArtifactGC(repo ExpiredArtifactSource, store ObjectDeleter, batch int) *
 	if batch <= 0 {
 		batch = DefaultArtifactGCBatch
 	}
-	return &ArtifactGC{repo: repo, store: store, batch: batch}
+	return &ArtifactGC{
+		repo:             repo,
+		store:            store,
+		batch:            batch,
+		uploadStaleAfter: DefaultUploadStaleAfter,
+		tmpMaxAge:        DefaultTmpMaxAge,
+	}
+}
+
+// WithLifecycleSweeps wires GC passes 2 and 3. Passing nil either argument
+// disables that pass.
+func (g *ArtifactGC) WithLifecycleSweeps(stale StaleUploadSource, cleaner TmpCleaner, uploadStaleAfter, tmpMaxAge time.Duration) *ArtifactGC {
+	g.stale = stale
+	g.cleaner = cleaner
+	if uploadStaleAfter > 0 {
+		g.uploadStaleAfter = uploadStaleAfter
+	}
+	if tmpMaxAge > 0 {
+		g.tmpMaxAge = tmpMaxAge
+	}
+	return g
 }
 
 // GCReport is the outcome of one pass.
@@ -86,6 +136,10 @@ type GCReport struct {
 	// PendingSample names up to a handful of keys that failed, so the log line
 	// is actionable without dumping an unbounded backlog.
 	PendingSample []string `json:"pendingSample,omitempty"`
+	// StaleUploads is the number of crashed uploading rows removed (pass 2).
+	StaleUploads int `json:"staleUploads"`
+	// TmpRemoved is the number of staging residues deleted (pass 3).
+	TmpRemoved int `json:"tmpRemoved"`
 }
 
 // Failed reports whether the pass left anything for a human to look at.
@@ -114,7 +168,7 @@ func (g *ArtifactGC) RunOnce(now time.Time) (*GCReport, error) {
 
 	for _, a := range rows {
 		if g.store != nil {
-			if derr := g.store.Delete(a.StorageKey); derr != nil {
+			if derr := g.store.Delete(context.Background(), a.StorageKey); derr != nil {
 				rep.ObjectsFailed++
 				if len(rep.PendingSample) < MaxGCSample {
 					rep.PendingSample = append(rep.PendingSample, a.StorageKey)
@@ -136,15 +190,65 @@ func (g *ArtifactGC) RunOnce(now time.Time) (*GCReport, error) {
 		}
 		rep.Deleted++
 	}
+	rep.StaleUploads = g.sweepStaleUploads(now, rep)
+	rep.TmpRemoved = g.sweepTmp()
 	return rep, nil
+}
+
+// sweepStaleUploads removes rows stuck in uploading past the threshold and
+// best-effort removes their (likely absent — FS Put renames atomically)
+// objects. Order mirrors the GC pass: object first, then the row.
+func (g *ArtifactGC) sweepStaleUploads(now time.Time, rep *GCReport) int {
+	if g.stale == nil {
+		return 0
+	}
+	cutoff := now.Add(-g.uploadStaleAfter)
+	rows, err := g.stale.FindStaleUploads(cutoff, g.batch)
+	if err != nil {
+		applog.Warnf("artifact-gc: stale upload query failed: %v", err)
+		return 0
+	}
+	removed := 0
+	for _, a := range rows {
+		if g.store != nil {
+			if derr := g.store.Delete(context.Background(), a.StorageKey); derr != nil {
+				applog.Warnf("artifact-gc: stale upload object delete failed id=%s key=%s err=%v",
+					a.ID, a.StorageKey, derr)
+				continue
+			}
+		}
+		if derr := g.repo.Delete(a.ID); derr != nil {
+			applog.Warnf("artifact-gc: stale upload row delete failed id=%s err=%v", a.ID, derr)
+			continue
+		}
+		removed++
+	}
+	return removed
+}
+
+// sweepTmp removes staging residues from the live store's .tmp directory.
+func (g *ArtifactGC) sweepTmp() int {
+	if g.cleaner == nil {
+		return 0
+	}
+	n, err := g.cleaner.CleanTmp(g.tmpMaxAge)
+	if err != nil {
+		applog.Warnf("artifact-gc: tmp sweep failed: %v", err)
+		return 0
+	}
+	return n
 }
 
 // Run periodically collects until ctx is cancelled. A zero/negative interval
 // **disables** the loop (returns at once) — 默认关闭：一个会删数据的作业不该由
 // 一次部署悄悄打开。运维显式设置 ARTIFACT_GC_INTERVAL（秒）后才启用。
 //
+// gate 是多实例 leader 门控（nil = 不门控，单实例部署传 nil）：非 master 副本
+// 静默跳过本趟，接管 master 后自动恢复。删除虽幂等（键不存在即成功），但多副本
+// 并发扫描是纯浪费，且"对象先删、行后删"的窗口被并发趟次放大。
+//
 // 首轮不立即执行（与 reconciler 一致）：即便单批有界，让它挤在启动路径上也没有好处。
-func (g *ArtifactGC) Run(ctx context.Context, interval time.Duration) {
+func (g *ArtifactGC) Run(ctx context.Context, interval time.Duration, gate func() bool) {
 	if interval <= 0 {
 		return
 	}
@@ -155,6 +259,9 @@ func (g *ArtifactGC) Run(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if gate != nil && !gate() {
+				continue // standby 实例静默跳过，接管后自动恢复
+			}
 			g.collectOnce(time.Now())
 		}
 	}

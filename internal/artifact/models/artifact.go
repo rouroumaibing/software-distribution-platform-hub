@@ -19,9 +19,13 @@ type Artifact struct {
 	ArtifactType string `gorm:"size:32;not null;default:generic" json:"artifactType"` // image/binary/archive/generic
 
 	StorageKey string `gorm:"size:512;not null" json:"storageKey"`
-	SizeBytes  *int64 `json:"sizeBytes,omitempty"`
-	Checksum   string `gorm:"size:128" json:"checksum,omitempty"`
-	CommitSHA  string `gorm:"size:64" json:"commitSha,omitempty"`
+	// Name is the original file name supplied by the uploader. It never
+	// participates in the storage layout (the key is derived from the
+	// artifact ID); it only comes back in the download Content-Disposition.
+	Name      string `gorm:"size:512" json:"name,omitempty"`
+	SizeBytes *int64 `json:"sizeBytes,omitempty"`
+	Checksum  string `gorm:"size:128" json:"checksum,omitempty"`
+	CommitSHA string `gorm:"size:64" json:"commitSha,omitempty"`
 
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
 
@@ -29,7 +33,10 @@ type Artifact struct {
 	// instead of a log line (backlog B-16 收口). Values: CleanupStateActive
 	// (normal) / CleanupStatePendingDeletion (expired, object removal still
 	// outstanding — the row is kept only so the GC can retry).
-	CleanupState string    `gorm:"size:32;not null;default:active" json:"cleanupState,omitempty"`
+	CleanupState string `gorm:"size:32;not null;default:active" json:"cleanupState,omitempty"`
+	// UploadStatus: two-phase upload lifecycle (uploading → ready). Default
+	// ready so legacy rows stay downloadable without migration backfill.
+	UploadStatus string    `gorm:"size:16;not null;default:ready;index" json:"uploadStatus,omitempty"`
 	CreatedAt    time.Time `json:"createdAt"`
 
 	// --- ui-12 §6.2 制品安全与合规字段（S-2 裁定：字段 + scan-result 双通道） ---
@@ -68,3 +75,18 @@ const (
 )
 
 func (Artifact) TableName() string { return "artifacts" }
+
+// UploadStatus tracks the two-phase upload lifecycle (uploading → ready).
+// Kept in its own column — NOT in CleanupState — so the GC's expiry query
+// keeps a single predicate: an uploading row is a young, unfinished upload,
+// never an expired one. Listings and downloads hide non-ready rows.
+const (
+	// UploadStatusUploading: the row is created before the first byte is
+	// stored; body bytes are being received (or the store write is in
+	// flight). Rows stuck here past the GC's stale threshold are removed.
+	UploadStatusUploading = "uploading"
+	// UploadStatusReady: the object is fully stored and checksummed. The
+	// column default so legacy rows (registered via PresignUpload flows)
+	// are downloadable without migration backfill.
+	UploadStatusReady = "ready"
+)

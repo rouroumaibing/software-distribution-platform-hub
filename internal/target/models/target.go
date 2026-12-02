@@ -17,7 +17,14 @@ type Target struct {
 	TargetKind string `gorm:"size:16;not null;default:k8s" json:"targetKind"`
 	Status     string `gorm:"size:32;not null;default:offline" json:"status"`
 
-	AgentVersion    string     `gorm:"size:32" json:"agentVersion,omitempty"`
+	AgentVersion string `gorm:"size:32" json:"agentVersion,omitempty"`
+	// AgentOS / AgentArch / AgentGoVersion 是 runner 身份帧（agent_info）上报的
+	// 运行事实：探测自 runner 二进制的 runtime.GOOS / runtime.GOARCH /
+	// runtime.Version。事实由 agent 上报、console 只读展示，不接受用户配置——
+	// 空值表示尚未收到身份帧（runner 从未上线或旧版本 runner）。
+	AgentOS         string     `gorm:"size:16" json:"agentOs,omitempty"`
+	AgentArch       string     `gorm:"size:16" json:"agentArch,omitempty"`
+	AgentGoVersion  string     `gorm:"size:32" json:"agentGoVersion,omitempty"`
 	LastHeartbeatAt *time.Time `json:"lastHeartbeatAt,omitempty"`
 
 	// EnrollToken is a one-time bootstrap token returned by

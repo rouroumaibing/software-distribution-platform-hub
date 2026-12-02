@@ -615,6 +615,8 @@ func (s *PipelineRunService) createRun(pipelineID, targetID uuid.UUID, spec *run
 		Name:      run.CRName,
 		Namespace: run.CRNamespace,
 		Spec:      *spec,
+		// 任务脚本经 SDP_RUN_ID 调 run 作用域上传端点，归属由本行解析。
+		RunID: run.ID.String(),
 	}
 	// Enqueue a durable dispatch job instead of dispatching inline. This
 	// decouples run creation from Runner connectivity: if the Runner is

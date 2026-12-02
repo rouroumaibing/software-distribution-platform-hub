@@ -97,8 +97,38 @@ spec:
               value: {{ .Values.log.level }}
             - name: ARTIFACT_STORE_DRIVER
               value: {{ .Values.artifact.driver }}
+            {{- if eq .Values.artifact.driver "s3" }}
+            - name: ARTIFACT_STORE_ENDPOINT
+              value: {{ .Values.artifact.s3.endpoint | quote }}
+            - name: ARTIFACT_STORE_BUCKET
+              value: {{ .Values.artifact.s3.bucket | quote }}
+            - name: ARTIFACT_STORE_REGION
+              value: {{ .Values.artifact.s3.region | quote }}
+            - name: ARTIFACT_STORE_SECURE
+              value: {{ .Values.artifact.s3.secure | quote }}
+            - name: ARTIFACT_STORE_AUTO_CREATE_BUCKET
+              value: {{ .Values.artifact.s3.autoCreateBucket | quote }}
+            - name: ARTIFACT_STORE_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.artifact.s3.existingSecret | default "hub-artifact-s3" }}
+                  key: accessKey
+            - name: ARTIFACT_STORE_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.artifact.s3.existingSecret | default "hub-artifact-s3" }}
+                  key: secretKey
+            - name: ARTIFACT_STORE_SESSION_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.artifact.s3.existingSecret | default "hub-artifact-s3" }}
+                  key: sessionToken
+                  optional: true
+            {{- end }}
             - name: ARTIFACT_STORE_LOCAL_ROOT
               value: {{ .Values.artifact.localRoot }}
+            - name: ARTIFACT_STORE_MAX_SIZE
+              value: {{ .Values.artifact.maxSize | quote }}
             - name: ARTIFACT_STORE_PUBLIC_URL
               value: {{ .Values.artifact.publicUrl }}
             # Local 驱动的 URL 签名密钥，独立于 GATEWAY_TOKEN；从 Secret 注入。
@@ -107,6 +137,12 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.artifact.signSecretKeyRef.name | default "hub-artifact-sign" }}
                   key: {{ .Values.artifact.signSecretKeyRef.key | default "signSecret" }}
+            # 平台设置中保存的管理员凭据用该密钥加密；前端永不接触。
+            - name: ARTIFACT_STORE_ENC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.artifact.encKeySecret | default "hub-artifact-enc" }}
+                  key: {{ .Values.artifact.encKeySecretKey | default "encKey" }}
             # G-1（2026-09-26）：注入执行 Job 的 ServiceAccount 名，runner 会在
             # 运行命名空间幂等 ensure 该 SA + 最小部署 Role/RoleBinding。
             # 置空回退旧行为（Job 用 ns default SA，无部署权限）。

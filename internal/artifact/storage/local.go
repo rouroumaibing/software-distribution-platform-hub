@@ -1,10 +1,13 @@
 package storage
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,32 +15,109 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
-// Local is a dev-only disk backend. A filesystem has no presigning, so the
-// "signed URLs" it mints point back at the hub: an HMAC token authenticates
-// the request and the hub streams the file itself (GET) or accepts an upload
-// (PUT). Same token scheme as the S3 driver's time-limited signatures —
-// short expiry, bound to method + key.
+// storeIDFile names the identity marker written into the store root on first
+// start. If the PVC ever silently remounts empty (wrong volume, unmounted
+// claim), the marker disappears and startup refuses to proceed instead of
+// letting artifacts be written into a container-local directory that dies
+// with the pod. The identity check is file-local by design: cross-restart
+// consistency against platform settings is layered on by the wiring (§7 of
+// object-storage-switch.md), not by the driver.
+const storeIDFile = ".store-id"
+
+// tmpDirName is the staging directory for in-flight uploads. It MUST live on
+// the same filesystem as the data files so rename stays atomic.
+const tmpDirName = ".tmp"
+
+// Local is the filesystem backend — the default artifact store. In
+// production it is a PVC mount (RWO for a single hub replica, RWX — NFS /
+// CephFS — for several); in dev it is a plain directory.
+//
+// Byte-plane API (Store): Put stages into .tmp and renames into place, so a
+// downloader never sees a partial object; the sha256 is computed while
+// streaming, never by re-reading.
+//
+// Legacy signed-URL API (Client): the HMAC-signed routes point back at the
+// hub and are kept only for the runner's G-6 consume endpoint until the
+// runner migrates to the streaming upload/download API.
 type Local struct {
-	root       string // absolute dir all keys live under
-	secret     []byte // HMAC signing secret
-	publicBase string // e.g. http://localhost:8080 — base of the minted URLs
+	root       string   // absolute dir all keys live under
+	rootFS     *os.Root // traversal-hardened handle into root
+	id         string   // content of .store-id
+	secret     []byte   // HMAC signing secret
+	publicBase string   // allow-hardcode: example base of the minted URLs (e.g. http://localhost:8080)
 }
 
-// NewLocal creates the root directory if missing.
+// NewLocal creates the root and .tmp directories if missing, establishes the
+// .store-id marker (first start writes it, later starts verify it), and
+// probes writability. Any failure is fatal at the call site: a store that
+// cannot be written today is a store that loses artifacts tomorrow.
 func NewLocal(root, signSecret, publicBase string) (*Local, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(abs, 0o755); err != nil {
+		return nil, fmt.Errorf("storage: create artifact root %s: %w", abs, err)
+	}
+	if err := os.MkdirAll(filepath.Join(abs, tmpDirName), 0o755); err != nil {
+		return nil, fmt.Errorf("storage: create tmp dir: %w", err)
+	}
+	rfs, err := os.OpenRoot(abs)
+	if err != nil {
+		return nil, fmt.Errorf("storage: open root handle: %w", err)
+	}
+	id, err := ensureStoreID(rfs)
+	if err != nil {
 		return nil, err
 	}
-	return &Local{root: abs, secret: []byte(signSecret), publicBase: strings.TrimRight(publicBase, "/")}, nil
+	if err := probeWritable(rfs); err != nil {
+		return nil, fmt.Errorf("storage: artifact root %s is not writable: %w", abs, err)
+	}
+	return &Local{root: abs, rootFS: rfs, id: id, secret: []byte(signSecret), publicBase: strings.TrimRight(publicBase, "/")}, nil
+}
+
+// ensureStoreID reads the store identity marker, creating it on first start.
+func ensureStoreID(rfs *os.Root) (string, error) {
+	data, err := rfs.ReadFile(storeIDFile)
+	if err == nil {
+		id := strings.TrimSpace(string(data))
+		if id != "" {
+			return id, nil
+		}
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("storage: read %s: %w", storeIDFile, err)
+	}
+	id := uuid.NewString()
+	if err := rfs.WriteFile(storeIDFile, []byte(id+"\n"), 0o644); err != nil {
+		return "", fmt.Errorf("storage: write %s: %w", storeIDFile, err)
+	}
+	return id, nil
+}
+
+// probeWritable writes and removes a scratch file through the root handle.
+func probeWritable(rfs *os.Root) error {
+	scritch := ".check-" + uuid.NewString()
+	fh, err := rfs.Create(scritch)
+	if err != nil {
+		return err
+	}
+	if _, err := fh.WriteString("ok"); err != nil {
+		fh.Close()
+		_ = rfs.Remove(scritch)
+		return err
+	}
+	if err := fh.Close(); err != nil {
+		_ = rfs.Remove(scritch)
+		return err
+	}
+	return rfs.Remove(scritch)
 }
 
 const storageRoute = "/api/v1/storage/"
@@ -71,15 +151,155 @@ func (l *Local) PresignUpload(key string, expiry time.Duration) (string, error) 
 	return l.presign(http.MethodPut, key, expiry)
 }
 
-func (l *Local) Delete(key string) error {
+// Delete removes the object; a missing object is a no-op success so GC
+// retries are safe.
+func (l *Local) Delete(_ context.Context, key string) error {
 	if err := ValidateKey(key); err != nil {
 		return err
 	}
-	err := os.Remove(filepath.Join(l.root, filepath.FromSlash(key)))
+	err := l.rootFS.Remove(key)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	return nil
+}
+
+// Put streams r into key atomically: the body is staged under .tmp (same
+// filesystem as the data — the precondition for rename atomicity), sha256 is
+// computed while streaming, the file is fsynced, then renamed into place. A
+// download can therefore never observe a half-written artifact. maxSize <= 0
+// means unbounded.
+func (l *Local) Put(_ context.Context, key string, r io.Reader, maxSize int64) (ObjectInfo, error) {
+	if err := ValidateKey(key); err != nil {
+		return ObjectInfo{}, err
+	}
+	dir := key[:strings.LastIndex(key, "/")+1] // may be "" for root-level keys
+	if dir != "" {
+		if err := l.rootFS.MkdirAll(dir, 0o755); err != nil {
+			return ObjectInfo{}, fmt.Errorf("storage: mkdir %s: %w", dir, err)
+		}
+	}
+	tmpRel := tmpDirName + "/upload-" + uuid.NewString()
+	tmp, err := l.rootFS.Create(tmpRel)
+	if err != nil {
+		return ObjectInfo{}, fmt.Errorf("storage: stage tmp file: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			tmp.Close()
+			_ = l.rootFS.Remove(tmpRel)
+		}
+	}()
+
+	// maxSize <= 0 means unbounded — no LimitReader at all (a zero LimitReader
+	// would swallow the whole body).
+	src := io.Reader(r)
+	if maxSize > 0 {
+		src = io.LimitReader(r, maxSize+1) // one extra byte detects the overflow
+	}
+	hash := sha256.New()
+	n, err := io.Copy(io.MultiWriter(tmp, hash), src)
+	if err != nil {
+		if errors.Is(err, syscall.ENOSPC) {
+			return ObjectInfo{}, fmt.Errorf("storage: artifact volume is full (ENOSPC): %w", err)
+		}
+		return ObjectInfo{}, fmt.Errorf("storage: write body: %w", err)
+	}
+	if maxSize > 0 && n > maxSize {
+		return ObjectInfo{}, ErrTooLarge
+	}
+	if err := tmp.Sync(); err != nil {
+		return ObjectInfo{}, fmt.Errorf("storage: fsync: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return ObjectInfo{}, fmt.Errorf("storage: close: %w", err)
+	}
+	// os.Root.Rename refuses names that escape the root or cross symlinks —
+	// the second hard line of defense after ValidateKey.
+	if err := l.rootFS.Rename(tmpRel, key); err != nil {
+		return ObjectInfo{}, fmt.Errorf("storage: publish %s: %w", key, err)
+	}
+	committed = true
+	return ObjectInfo{Key: key, Size: n, SHA256: hex.EncodeToString(hash.Sum(nil)), ModTime: time.Now()}, nil
+}
+
+// Open returns a seekable reader over the stored bytes. SHA256 is left empty
+// (re-reading the whole file to hash it would defeat streaming); the
+// authoritative checksum lives in the artifacts table.
+func (l *Local) Open(_ context.Context, key string) (io.ReadSeekCloser, ObjectInfo, error) {
+	if err := ValidateKey(key); err != nil {
+		return nil, ObjectInfo{}, err
+	}
+	f, err := l.rootFS.Open(key)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, ObjectInfo{}, ErrNotFound
+		}
+		return nil, ObjectInfo{}, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, ObjectInfo{}, err
+	}
+	if st.IsDir() {
+		f.Close()
+		return nil, ObjectInfo{}, ErrNotFound
+	}
+	return f, ObjectInfo{Key: key, Size: st.Size(), ModTime: st.ModTime()}, nil
+}
+
+// Check probes that the artifact root is still writable (a PVC that lost its
+// mount leaves a writable but wrong directory behind only in exotic cases;
+// the .store-id check at construction catches the empty-volume case).
+func (l *Local) Check(_ context.Context) error {
+	return probeWritable(l.rootFS)
+}
+
+// PresignGet is a capability the filesystem backend genuinely lacks: downloads
+// are streamed by the hub (ServeContent), and pretending to presign would
+// silently change the security boundary. Callers downgrade on ErrUnsupported.
+func (l *Local) PresignGet(_ context.Context, _, _ string, _ time.Duration) (string, error) {
+	return "", ErrUnsupported
+}
+
+// StoreID exposes the .store-id content for startup logging / cross-checks.
+func (l *Local) StoreID() string { return l.id }
+
+// Compile-time assertions: the filesystem backend serves both the byte-plane
+// Store and the legacy presign Client surface.
+var (
+	_ Store  = (*Local)(nil)
+	_ Client = (*Local)(nil)
+)
+
+// CleanTmp removes staging files under .tmp older than maxAge and returns how
+// many were removed. Used by the GC pass (crashed uploads leave residues);
+// errors on individual files are skipped so one stuck file cannot block the
+// sweep.
+func (l *Local) CleanTmp(maxAge time.Duration) (int, error) {
+	entries, err := os.ReadDir(filepath.Join(l.root, tmpDirName))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	removed := 0
+	cutoff := time.Now().Add(-maxAge)
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			if err := l.rootFS.Remove(tmpDirName + "/" + e.Name()); err == nil {
+				removed++
+			}
+		}
+	}
+	return removed, nil
 }
 
 // ListObjects walks the local root (optionally under a prefix) up to limit,
@@ -112,15 +332,25 @@ func (l *Local) ListObjects(prefix string, limit int) ([]ObjectInfo, bool, error
 			}
 			return err
 		}
+		rel, rerr := filepath.Rel(l.root, path)
+		if rerr != nil {
+			return rerr
+		}
+		// 内部保留路径（.tmp 暂存目录、.store-id 身份标记）不是制品，跳过
+		// 整个子树，避免对账把内部状态当孤儿对象报告。rel "." 是 walk 根
+		// 本身，不能按这条规则跳过。
+		relSlash := filepath.ToSlash(rel)
+		if relSlash != "." && strings.HasPrefix(relSlash, ".") {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if d.IsDir() {
 			return nil
 		}
 		if strings.HasSuffix(d.Name(), ".part") {
 			return nil
-		}
-		rel, rerr := filepath.Rel(l.root, path)
-		if rerr != nil {
-			return rerr
 		}
 		if limit > 0 && len(out) == limit {
 			truncated = true
@@ -215,12 +445,17 @@ func (l *Local) GinHandler() gin.HandlerFunc {
 				c.String(http.StatusInternalServerError, "mkdir failed")
 				return
 			}
-			tmp := path + ".part"
+			// 暂存文件放 .tmp 下唯一命名（与 Store.Put 同一目录），失败残留由
+			// CleanTmp 按 .tmp 生命周期统一回收；此前落在数据目录的确定性
+			// "<key>.part" 既没有清扫路径，又会被并发同键上传互相覆写。
+			tmp := filepath.Join(l.root, tmpDirName, "legacy-"+uuid.NewString())
 			if err := saveRequest(c, tmp); err != nil {
+				_ = os.Remove(tmp)
 				c.String(http.StatusInternalServerError, "write failed")
 				return
 			}
 			if err := os.Rename(tmp, path); err != nil {
+				_ = os.Remove(tmp)
 				c.String(http.StatusInternalServerError, "rename failed")
 				return
 			}

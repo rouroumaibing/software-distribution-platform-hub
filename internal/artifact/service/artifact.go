@@ -1,7 +1,12 @@
 package service
 
 import (
+	"context"
+	"errors"
+	"io"
 	"net/http"
+	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -173,7 +178,7 @@ func (s *ArtifactService) Delete(id uuid.UUID) error {
 		// 对象存储未配置：没有对象可删，元数据删除已是全部工作。
 		return nil
 	}
-	if err := s.store.Delete(a.StorageKey); err != nil {
+	if err := s.store.Delete(context.Background(), a.StorageKey); err != nil {
 		applog.Warnf("artifact: object cleanup failed (orphan object possible) id=%s component=%s key=%s err=%v",
 			a.ID, a.ComponentID, a.StorageKey, err)
 	}
@@ -206,3 +211,142 @@ func (s *ArtifactService) UploadURL(key string) (string, error) {
 
 // URLExpiry exposes the signed-URL lifetime for API responses.
 func (s *ArtifactService) URLExpiry() time.Duration { return s.urlExpiry }
+
+// --- Two-phase upload + unified download (object-storage-switch.md §8/§9) ---
+
+// UploadMeta carries the metadata an upload needs beyond the byte stream.
+// ComponentID/Version come from server-side resolution (run → pipeline →
+// component), never from client input.
+type UploadMeta struct {
+	ComponentID uuid.UUID
+	RunID       *uuid.UUID
+	TaskRunID   *uuid.UUID
+	Version     string
+	// Name is the original file name; only its base segment survives.
+	Name string
+}
+
+// RunSource resolves a pipeline run to its owning component. Narrow on
+// purpose: the upload handler must derive attribution server-side, but the
+// artifact domain must not depend on the whole run/pipeline stack.
+type RunSource interface {
+	// ComponentOfRun returns the owning component and a sensible version
+	// label for the run.
+	ComponentOfRun(ctx context.Context, runID uuid.UUID) (uuid.UUID, string, error)
+}
+
+// keyFromID derives the opaque storage key from the artifact ID: two levels
+// of fan-out keep any single directory small (§5 of object-storage-switch.md).
+func keyFromID(id uuid.UUID) string {
+	hexID := id.String()
+	return "artifacts/" + hexID[:2] + "/" + hexID[2:4] + "/" + hexID
+}
+
+// UploadStream implements the two-phase upload: insert the row in
+// uploading state, stream the body into the store, then flip the row to
+// ready with the size/checksum captured by the store. Any failure removes
+// the row and best-effort removes the object, so no zombie uploads linger.
+func (s *ArtifactService) UploadStream(ctx context.Context, meta UploadMeta, r io.Reader, maxSize int64) (*models.Artifact, error) {
+	if s.store == nil {
+		return nil, storage.ErrNotConfigured
+	}
+	st, ok := s.store.(storage.Store)
+	if !ok {
+		return nil, storage.ErrNotConfigured
+	}
+	name := path.Base(filepath.FromSlash(strings.Trim(meta.Name, " ")))
+	if name == "" || name == "." || name == ".." || name == "/" {
+		return nil, common.DomainErrorWithReasons(common.KindArtifact, http.StatusBadRequest, 2,
+			"invalid artifact name", "artifact name 不能为空或包含路径段")
+	}
+	version := meta.Version
+	if version == "" {
+		version = "unversioned"
+	}
+	artifactID := uuid.New()
+	a := &models.Artifact{
+		ID:            artifactID,
+		ComponentID:   meta.ComponentID,
+		PipelineRunID: meta.RunID,
+		TaskRunID:     meta.TaskRunID,
+		Version:       version,
+		ArtifactType:  classifyArtifact(name),
+		Name:          name,
+		StorageKey:    keyFromID(artifactID),
+		UploadStatus:  models.UploadStatusUploading,
+	}
+	if err := s.repo.Create(a); err != nil {
+		return nil, err
+	}
+	info, err := st.Put(ctx, a.StorageKey, r, maxSize)
+	if err != nil {
+		// Roll back both sides best-effort: the store write is atomic (a
+		// failed Put never leaves a visible object), the row must not survive
+		// as a forever-uploading zombie — the GC stale sweep is the backstop,
+		// not the primary path.
+		if derr := st.Delete(ctx, a.StorageKey); derr != nil {
+			applog.Warnf("artifact: rollback object after failed upload key=%s err=%v", a.StorageKey, derr)
+		}
+		if derr := s.repo.Delete(a.ID); derr != nil {
+			applog.Warnf("artifact: rollback row after failed upload id=%s err=%v", a.ID, derr)
+		}
+		return nil, err
+	}
+	if err := s.repo.CompleteUpload(a.ID, info.Size, info.SHA256); err != nil {
+		return nil, err
+	}
+	a.UploadStatus = models.UploadStatusReady
+	a.SizeBytes = &info.Size
+	a.Checksum = info.SHA256
+	return a, nil
+}
+
+// DownloadResult is the two response shapes of the unified download entry
+// (§9): object-store backends answer 302 to a presigned URL (bytes bypass
+// the hub); filesystem backends stream through the hub.
+type DownloadResult struct {
+	// RedirectURL is set for object-store backends (HTTP 302 target).
+	RedirectURL string
+	// Reader is set for filesystem backends; the handler serves it with
+	// http.ServeContent. Close is the handler's responsibility.
+	Reader io.ReadSeekCloser
+	Info   storage.ObjectInfo
+	// Artifact is the resolved metadata row (Name drives Content-Disposition).
+	Artifact *models.Artifact
+}
+
+// Download resolves the unified download entry for one artifact.
+func (s *ArtifactService) Download(ctx context.Context, id uuid.UUID) (*DownloadResult, error) {
+	if s.store == nil {
+		return nil, storage.ErrNotConfigured
+	}
+	st, ok := s.store.(storage.Store)
+	if !ok {
+		return nil, storage.ErrNotConfigured
+	}
+	a, err := s.repo.GetByID(id)
+	if err != nil {
+		return nil, err
+	}
+	if a.UploadStatus != models.UploadStatusReady {
+		return nil, common.DomainErrorWithReasons(common.KindArtifact, http.StatusConflict, 3,
+			"upload not finished", "制品仍在上传中，尚未就绪")
+	}
+	filename := a.Name
+	if filename == "" {
+		filename = path.Base(a.StorageKey)
+	}
+	url, err := st.PresignGet(ctx, a.StorageKey, filename, s.urlExpiry)
+	if err == nil {
+		return &DownloadResult{RedirectURL: url, Artifact: a}, nil
+	}
+	if !errors.Is(err, storage.ErrUnsupported) {
+		return nil, err
+	}
+	// Filesystem backend: the hub streams the bytes itself.
+	rc, info, err := st.Open(ctx, a.StorageKey)
+	if err != nil {
+		return nil, err
+	}
+	return &DownloadResult{Reader: rc, Info: info, Artifact: a}, nil
+}

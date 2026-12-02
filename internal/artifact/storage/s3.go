@@ -2,6 +2,11 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"mime"
 	"net/url"
 	"strings"
 	"time"
@@ -16,6 +21,7 @@ import (
 type S3 struct {
 	cli    *minio.Client
 	bucket string
+	region string
 }
 
 // S3Config carries the connection settings from hub configuration.
@@ -42,7 +48,30 @@ func NewS3(cfg S3Config) (*S3, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &S3{cli: cli, bucket: cfg.Bucket}, nil
+	return &S3{cli: cli, bucket: cfg.Bucket, region: cfg.Region}, nil
+}
+
+// EnsureBucket creates the configured bucket when it does not exist. MinIO
+// profiles enable this on activation so a fresh installation needs no separate
+// bucket-bootstrap job; cloud profiles can leave it disabled because bucket
+// provisioning there belongs to the account owner, not the application.
+func (s *S3) EnsureBucket(ctx context.Context) error {
+	exists, err := s.cli.BucketExists(ctx, s.bucket)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	return s.cli.MakeBucket(ctx, s.bucket, minio.MakeBucketOptions{Region: s.region})
+}
+
+// Check performs a read-only connectivity and credential probe against the
+// configured bucket. Platform-admin save/test endpoints use it to reject an
+// unusable profile before it is persisted or swapped in.
+func (s *S3) Check(ctx context.Context) error {
+	_, err := s.cli.BucketExists(ctx, s.bucket)
+	return err
 }
 
 func (s *S3) PresignDownload(key string, expiry time.Duration) (string, error) {
@@ -67,8 +96,87 @@ func (s *S3) PresignUpload(key string, expiry time.Duration) (string, error) {
 	return u.String(), nil
 }
 
-func (s *S3) Delete(key string) error {
+func (s *S3) Delete(_ context.Context, key string) error {
 	return s.cli.RemoveObject(context.Background(), s.bucket, key, minio.RemoveObjectOptions{})
+}
+
+// Put streams r into the bucket via minio-go's multipart path (size -1,
+// streamed). A pump goroutine feeds the pipe while hashing; when the body
+// exceeds maxSize the pump fails the pipe before the extra byte reaches the
+// wire, and minio-go aborts the multipart upload, so no partial object ever
+// becomes visible.
+func (s *S3) Put(ctx context.Context, key string, r io.Reader, maxSize int64) (ObjectInfo, error) {
+	if err := ValidateKey(key); err != nil {
+		return ObjectInfo{}, err
+	}
+	limit := maxSize
+	if limit > 0 {
+		limit = maxSize + 1 // read one extra byte to detect the overflow
+	}
+	pr, pw := io.Pipe()
+	hash := sha256.New()
+	pumpErr := make(chan error, 1)
+	go func() {
+		n, err := io.Copy(io.MultiWriter(pw, hash), io.LimitReader(r, limit))
+		if err == nil && maxSize > 0 && n > maxSize {
+			err = ErrTooLarge
+		}
+		pw.CloseWithError(err) // nil closes with EOF
+		pumpErr <- err
+	}()
+	info, perr := s.cli.PutObject(ctx, s.bucket, key, pr, -1, minio.PutObjectOptions{})
+	rerr := <-pumpErr
+	_ = pr.Close()
+	if rerr != nil {
+		return ObjectInfo{}, rerr
+	}
+	if perr != nil {
+		return ObjectInfo{}, fmt.Errorf("storage: put object: %w", perr)
+	}
+	return ObjectInfo{Key: key, Size: info.Size, SHA256: hex.EncodeToString(hash.Sum(nil)), ModTime: info.LastModified}, nil
+}
+
+// Open returns a seekable reader over the object. minio-go's Object buffers
+// enough to support Seek; Stat (a HEAD) fills the metadata.
+func (s *S3) Open(ctx context.Context, key string) (io.ReadSeekCloser, ObjectInfo, error) {
+	if err := ValidateKey(key); err != nil {
+		return nil, ObjectInfo{}, err
+	}
+	obj, err := s.cli.GetObject(ctx, s.bucket, key, minio.GetObjectOptions{})
+	if err != nil {
+		return nil, ObjectInfo{}, err
+	}
+	st, err := obj.Stat()
+	if err != nil {
+		resp := minio.ToErrorResponse(err)
+		if resp.Code == "NoSuchKey" {
+			obj.Close()
+			return nil, ObjectInfo{}, ErrNotFound
+		}
+		obj.Close()
+		return nil, ObjectInfo{}, err
+	}
+	return obj, ObjectInfo{Key: key, Size: st.Size, ModTime: st.LastModified}, nil
+}
+
+// PresignGet mints a short-lived GET URL whose response carries the artifact
+// filename in Content-Disposition — the unified download handler answers 302
+// with it for object-store backends.
+func (s *S3) PresignGet(ctx context.Context, key, filename string, ttl time.Duration) (string, error) {
+	if err := ValidateKey(key); err != nil {
+		return "", err
+	}
+	params := url.Values{}
+	if filename != "" {
+		params.Set("response-content-disposition",
+			mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+		params.Set("response-content-type", "application/octet-stream")
+	}
+	u, err := s.cli.PresignedGetObject(ctx, s.bucket, key, ttl, params)
+	if err != nil {
+		return "", err
+	}
+	return u.String(), nil
 }
 
 // ListObjects walks the bucket (optionally under a prefix) up to limit, in
@@ -99,11 +207,15 @@ func (s *S3) ListObjects(prefix string, limit int) ([]ObjectInfo, bool, error) {
 		if limit > 0 && len(out) == limit {
 			return out, true, nil
 		}
-		out = append(out, ObjectInfo{Key: obj.Key, Size: obj.Size})
+		out = append(out, ObjectInfo{Key: obj.Key, Size: obj.Size, ModTime: obj.LastModified})
 	}
 	return out, false, nil
 }
 
 // Enumerator is implemented by this driver; the reconciliation job asserts for
 // it at wiring time.
-var _ Enumerator = (*S3)(nil)
+var (
+	_ Enumerator = (*S3)(nil)
+	_ Store      = (*S3)(nil)
+	_ Client     = (*S3)(nil)
+)

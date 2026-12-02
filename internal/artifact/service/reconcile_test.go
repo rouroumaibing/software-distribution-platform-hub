@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -195,7 +196,7 @@ func TestReconciler_PropagatesStoreError(t *testing.T) {
 func TestReconciler_RunDisabledByZeroInterval(t *testing.T) {
 	store := &fakeEnumerator{}
 	rec := NewArtifactReconciler(&fakeKeySource{keys: []string{"x"}}, store, "")
-	rec.Run(context.Background(), 0)
+	rec.Run(context.Background(), 0, nil)
 	if store.gotLimit != 0 {
 		t.Fatalf("disabled reconciliation must not touch the store, got a listing call")
 	}
@@ -288,5 +289,94 @@ func TestLocalDriver_ListObjectsMissingPrefixIsEmptyNotError(t *testing.T) {
 	}
 	if len(objects) != 0 || truncated {
 		t.Fatalf("want empty listing, got %v truncated=%v", objects, truncated)
+	}
+}
+
+// --- §11-4 宽限期删除 ---
+
+type fakeOrphanDeleter struct {
+	calls []string
+	errOn map[string]error
+}
+
+func (f *fakeOrphanDeleter) Delete(_ context.Context, key string) error {
+	f.calls = append(f.calls, key)
+	if f.errOn != nil {
+		if err, ok := f.errOn[key]; ok {
+			return err
+		}
+	}
+	return nil
+}
+
+func newGraceReconciler(objects []storage.ObjectInfo, d ObjectDeleter, grace time.Duration) *ArtifactReconciler {
+	r := NewArtifactReconciler(&fakeKeySource{keys: []string{"components/1/v1/a.tar"}}, &fakeEnumerator{objects: objects}, "")
+	if d != nil {
+		r = r.WithDeletion(d, grace)
+	}
+	return r
+}
+
+// 只删 mtime 早于宽限期的孤儿；宽限期内（含 mtime 未知的）一律保留。
+func TestReconciler_GracePeriodDeletion(t *testing.T) {
+	now := time.Now()
+	objects := []storage.ObjectInfo{
+		{Key: "components/1/v1/a.tar"},
+		{Key: "components/1/v1/old.tar", ModTime: now.Add(-25 * time.Hour)},
+		{Key: "components/1/v1/fresh.tar", ModTime: now.Add(-1 * time.Hour)},
+		{Key: "components/1/v1/unknown-age.tar"}, // mtime 零值 = 不知情，不删
+	}
+	d := &fakeOrphanDeleter{}
+	rep, err := newGraceReconciler(objects, d, 24*time.Hour).RunOnce(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.OrphanObjects != 3 {
+		t.Fatalf("OrphanObjects = %d, want 3", rep.OrphanObjects)
+	}
+	if len(d.calls) != 1 || d.calls[0] != "components/1/v1/old.tar" {
+		t.Fatalf("deleted = %v, want only the 25h-old orphan", d.calls)
+	}
+	if rep.OrphansDeleted != 1 || rep.OrphansInGrace != 2 || rep.OrphansFailed != 0 {
+		t.Fatalf("counts deleted=%d inGrace=%d failed=%d, want 1/2/0",
+			rep.OrphansDeleted, rep.OrphansInGrace, rep.OrphansFailed)
+	}
+}
+
+// 宽限期外的孤儿删除失败：计入 Failed、留在观察清单，不算成功删除。
+func TestReconciler_GraceDeletionFailureStaysObserved(t *testing.T) {
+	now := time.Now()
+	bad := "components/1/v1/fails.tar"
+	objects := []storage.ObjectInfo{
+		{Key: "components/1/v1/a.tar"},
+		{Key: bad, ModTime: now.Add(-48 * time.Hour)},
+	}
+	d := &fakeOrphanDeleter{errOn: map[string]error{bad: errors.New("access denied")}}
+	rep, err := newGraceReconciler(objects, d, 24*time.Hour).RunOnce(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.OrphansFailed != 1 || rep.OrphansDeleted != 0 {
+		t.Fatalf("deleted=%d failed=%d, want 0/1", rep.OrphansDeleted, rep.OrphansFailed)
+	}
+	if len(rep.OrphanSample) != 1 || rep.OrphanSample[0] != bad {
+		t.Fatalf("failed orphan must stay in the observed sample: %v", rep.OrphanSample)
+	}
+}
+
+// deleter 未配置 = 原 report-only 行为：不删任何东西，全部计入宽限内。
+func TestReconciler_ReportOnlyWhenDeleterNil(t *testing.T) {
+	now := time.Now()
+	objects := []storage.ObjectInfo{
+		{Key: "components/1/v1/a.tar"},
+		{Key: "components/1/v1/old.tar", ModTime: now.Add(-100 * time.Hour)},
+	}
+	rep, err := newGraceReconciler(objects, nil, 0).RunOnce(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.OrphansDeleted != 0 || rep.OrphansInGrace != 1 || rep.OrphansFailed != 0 {
+		t.Fatalf("report-only counts deleted=%d inGrace=%d failed=%d, want 0/1/0",
+			rep.OrphansDeleted, rep.OrphansInGrace, rep.OrphansFailed)
 	}
 }

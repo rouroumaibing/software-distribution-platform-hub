@@ -1,0 +1,154 @@
+{{- if .Values.artifact.nfsServer.enabled }}
+{{- if not .Values.artifact.nfsServer.image }}
+{{- fail "artifact.nfsServer.enabled=true requires artifact.nfsServer.image (ganesha image is distributed via the deployment-environment registry, not the product release)" }}
+{{- end }}
+{{- if not .Values.artifact.nfsServer.dataStorage.storageClassName }}
+{{- fail "artifact.nfsServer.enabled=true requires artifact.nfsServer.dataStorage.storageClassName (hostPath/local-PV class that provisions the exported disk)" }}
+{{- end }}
+{{- if not (eq .Values.artifact.driver "filesystem") }}
+{{- fail "artifact.nfsServer is only meaningful with artifact.driver=filesystem" }}
+{{- end }}
+---
+# 形态 B（object-storage-switch.md §6）：可选 NFS 供给。一台用户态
+# nfs-ganesha 服务器把节点数据盘（dataStorage 指向的 StorageClass）导出为
+# 集群内可挂载的 RWX 卷，供无现成共享盘的私有化环境兜底。它只承担
+# "本地盘 → RWX PVC"一个角色：制品下载统一走 hub 鉴权流式端点，
+# 本模板不提供任何直链下载面。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Values.basic.component }}-nfs-server-data
+  namespace: {{ .Values.namespace }}
+  labels:
+    app.kubernetes.io/name: software-distribution-platform-hub
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: artifact-nfs-server
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: {{ .Values.artifact.nfsServer.dataStorage.storageClassName }}
+  resources:
+    requests:
+      storage: {{ .Values.artifact.nfsServer.dataStorage.size }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.basic.component }}-nfs-server
+  namespace: {{ .Values.namespace }}
+  labels:
+    app.kubernetes.io/name: software-distribution-platform-hub
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: artifact-nfs-server
+spec:
+  clusterIP: None   # headless：NFS 客户端按 Pod IP 挂载，无需负载均衡
+  selector:
+    app.kubernetes.io/name: software-distribution-platform-hub
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: artifact-nfs-server
+  ports:
+    - name: nfs
+      port: 2049
+      targetPort: 2049
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Values.basic.component }}-nfs-server
+  namespace: {{ .Values.namespace }}
+  labels:
+    app.kubernetes.io/name: software-distribution-platform-hub
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: artifact-nfs-server
+spec:
+  serviceName: {{ .Values.basic.component }}-nfs-server
+  replicas: 1   # 单实例：export 的数据盘是单点，多副本无意义
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: software-distribution-platform-hub
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: artifact-nfs-server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: software-distribution-platform-hub
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: artifact-nfs-server
+    spec:
+      # NFS server 必须与数据盘同节点：StorageClass 为 hostPath/local-PV 形态时
+      # 卷绑定节点后不可迁移，volumeBindingMode=WaitForFirstConsumer + 单副本
+      # 会让调度器把 Pod 钉在卷所在节点上。
+      containers:
+        - name: ganesha
+          image: "{{ .Values.artifact.nfsServer.image }}{{- if .Values.artifact.nfsServer.imageTag }}:{{ .Values.artifact.nfsServer.imageTag }}{{- end }}"
+          imagePullPolicy: IfNotPresent
+          # ganesha 是纯用户态 NFS server，无需 privileged / 内核模块。
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+          args:
+            - "-F"              # 前台运行（容器 PID 1）
+            - "-L"
+            - "/dev/stdout"     # 日志进 stdout
+            - "/etc/ganesha/ganesha.conf"
+          ports:
+            - name: nfs
+              containerPort: 2049
+              protocol: TCP
+          livenessProbe:
+            tcpSocket:
+              port: nfs
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          volumeMounts:
+            - name: data
+              mountPath: /export
+            - name: config
+              mountPath: /etc/ganesha
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .Values.basic.component }}-nfs-server-data
+        - name: config
+          configMap:
+            name: {{ .Values.basic.component }}-nfs-server-config
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.basic.component }}-nfs-server-config
+  namespace: {{ .Values.namespace }}
+  labels:
+    app.kubernetes.io/name: software-distribution-platform-hub
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: artifact-nfs-server
+data:
+  ganesha.conf: |
+    # 最小 export：把数据盘整体导出为 NFSv4 卷。挂载侧由集群 NFS provisioner
+    # （nfs-csi 或 nfs-subdir-external-provisioner 指向本 server）动态供给
+    # RWX StorageClass，制品 PVC 指向该 StorageClass 即获得共享盘。
+    NFS_CORE_PARAM {
+        Protocols = 4;
+    }
+    EXPORT {
+        Export_Id = 77;
+        Path = /export;
+        Pseudo = /export;
+        Access_Type = RW;
+        Squash = No_Root_Squash;
+        SecType = sys;
+        Protocols = 4;
+        Transports = TCP;
+        CLIENT {
+            Clients = {{ .Values.artifact.nfsServer.exportNetwork }};
+            Access_Type = RW;
+        }
+    }
+{{- end }}

@@ -21,14 +21,17 @@ func NewArtifactRepository(db *gorm.DB) *ArtifactRepository {
 // liveForComponent is the **listing** predicate. It hides
 // CleanupStatePendingDeletion rows: those are logically deleted (expired, with
 // object removal still outstanding) and only retained so the GC can retry.
-// Listing them would offer a download the GC is trying to remove.
+// Listing them would offer a download the GC is trying to remove. It also
+// hides UploadStatusUploading rows: their object may be half-written, and
+// offering them is a lie (two-phase upload, object-storage-switch.md §8).
 //
 // It is a package-level func rather than an inline closure so the query shape can
 // be pinned by a DryRun test — the asymmetry with expiredQuery below is the kind
 // of thing that breaks silently.
 func liveForComponent(db *gorm.DB, componentID uuid.UUID) *gorm.DB {
 	return db.Model(&models.Artifact{}).
-		Where("component_id = ? AND cleanup_state <> ?", componentID, models.CleanupStatePendingDeletion).
+		Where("component_id = ? AND cleanup_state <> ? AND upload_status = ?",
+			componentID, models.CleanupStatePendingDeletion, models.UploadStatusReady).
 		Order("created_at desc")
 }
 
@@ -92,7 +95,8 @@ type ArtifactSearchFilter struct {
 func (r *ArtifactRepository) Search(f ArtifactSearchFilter, p common.Pagination) ([]models.Artifact, int64, error) {
 	return r.List(p, func(db *gorm.DB) *gorm.DB {
 		q := db.Model(&models.Artifact{}).
-			Where("cleanup_state <> ?", models.CleanupStatePendingDeletion)
+			Where("cleanup_state <> ? AND upload_status = ?",
+				models.CleanupStatePendingDeletion, models.UploadStatusReady)
 		if f.Name != "" {
 			q = q.Where("storage_key ILIKE ?", "%"+f.Name+"%")
 		}
@@ -186,4 +190,33 @@ func (r *ArtifactRepository) ListStorageKeys() ([]string, error) {
 	var keys []string
 	err := r.DB.Model(&models.Artifact{}).Order("storage_key asc").Pluck("storage_key", &keys).Error
 	return keys, err
+}
+
+// FindStaleUploads returns rows stuck in the uploading phase older than the
+// cutoff, oldest first — GC pass #2's input (a crashed upload must not leak
+// its row forever). Bounded like FindExpired.
+func (r *ArtifactRepository) FindStaleUploads(cutoff time.Time, limit int) ([]models.Artifact, error) {
+	var out []models.Artifact
+	q := r.DB.Model(&models.Artifact{}).
+		Where("upload_status = ? AND created_at < ?", models.UploadStatusUploading, cutoff).
+		Order("created_at asc")
+	if limit > 0 {
+		q = q.Limit(limit)
+	}
+	if err := q.Find(&out).Error; err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// CompleteUpload flips a row to ready and records the byte-plane metadata
+// (size / sha256) captured by the store during Put.
+func (r *ArtifactRepository) CompleteUpload(id uuid.UUID, sizeBytes int64, checksum string) error {
+	return r.DB.Model(&models.Artifact{}).
+		Where("id = ?", id).
+		Updates(map[string]any{
+			"upload_status": models.UploadStatusReady,
+			"size_bytes":    sizeBytes,
+			"checksum":      checksum,
+		}).Error
 }

@@ -2,6 +2,9 @@ package storage
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -72,7 +75,7 @@ func TestLocalPresignRoundTrip(t *testing.T) {
 	}
 
 	// Delete removes the object.
-	if err := l.Delete("components/abc/v1.0.0/app.tar.gz"); err != nil {
+	if err := l.Delete(context.Background(), "components/abc/v1.0.0/app.tar.gz"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 }
@@ -121,7 +124,7 @@ func TestValidateKey(t *testing.T) {
 			t.Errorf("ValidateKey(%q) = %v, want nil", k, err)
 		}
 	}
-	invalid := []string{"", "/abs", "../up", "a/../b", "a//b", "./a", strings.Repeat("x", 513)}
+	invalid := []string{"", "/abs", "../up", "a/../b", "a//b", "./a", ".hidden", "a/.tmp/x", strings.Repeat("x", 513)}
 	for _, k := range invalid {
 		if err := ValidateKey(k); err == nil {
 			t.Errorf("ValidateKey(%q) = nil, want error", k)
@@ -148,5 +151,153 @@ func TestUploadHasNoLeftoverTemp(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// --- Store byte-plane (the default filesystem backend) ---
+
+func TestLocalPutOpenRoundTrip(t *testing.T) {
+	l := newTestLocal(t)
+	ctx := context.Background()
+	body := []byte("artifact-bytes-0123456789")
+
+	info, err := l.Put(ctx, "artifacts/ab/cd/abcd1234", bytes.NewReader(body), 1024)
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if info.Size != int64(len(body)) {
+		t.Fatalf("size = %d, want %d", info.Size, len(body))
+	}
+	sum := sha256.Sum256(body)
+	if info.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("sha256 mismatch: %s", info.SHA256)
+	}
+
+	rc, got, err := l.Open(ctx, "artifacts/ab/cd/abcd1234")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(data, body) {
+		t.Fatalf("round trip mismatch: %q", data)
+	}
+	if got.Size != info.Size {
+		t.Fatalf("Open size = %d, want %d", got.Size, info.Size)
+	}
+}
+
+func TestLocalPutOversize(t *testing.T) {
+	l := newTestLocal(t)
+	_, err := l.Put(context.Background(), "big.bin", strings.NewReader("0123456789"), 5)
+	if err != ErrTooLarge {
+		t.Fatalf("err = %v, want ErrTooLarge", err)
+	}
+	// The failed upload must not leave the object behind.
+	if _, _, err := l.Open(context.Background(), "big.bin"); err != ErrNotFound {
+		t.Fatalf("Open after oversize = %v, want ErrNotFound", err)
+	}
+}
+
+func TestLocalPutOverwritesAtomically(t *testing.T) {
+	l := newTestLocal(t)
+	ctx := context.Background()
+	if _, err := l.Put(ctx, "k.bin", strings.NewReader("v1"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Put(ctx, "k.bin", strings.NewReader("v2-longer"), 0); err != nil {
+		t.Fatal(err)
+	}
+	rc, _, err := l.Open(ctx, "k.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	data, _ := io.ReadAll(rc)
+	if string(data) != "v2-longer" {
+		t.Fatalf("content = %q, want v2-longer", data)
+	}
+	// No staging residue: .tmp must be empty after successful puts.
+	entries, _ := os.ReadDir(filepath.Join(l.root, ".tmp"))
+	if len(entries) != 0 {
+		t.Fatalf(".tmp not empty: %d entries", len(entries))
+	}
+}
+
+func TestLocalRejectsReservedNames(t *testing.T) {
+	l := newTestLocal(t)
+	ctx := context.Background()
+	for _, key := range []string{".store-id", ".tmp/evil", "a/.tmp/evil"} {
+		if _, err := l.Put(ctx, key, strings.NewReader("x"), 0); err == nil {
+			t.Errorf("Put(%q) accepted, want rejection", key)
+		}
+	}
+}
+
+func TestLocalStoreIDStableAcrossRestarts(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "artifacts")
+	l1, err := NewLocal(root, "s", "http://hub.test")
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	l2, err := NewLocal(root, "s", "http://hub.test")
+	if err != nil {
+		t.Fatalf("NewLocal restart: %v", err)
+	}
+	if l1.StoreID() == "" || l1.StoreID() != l2.StoreID() {
+		t.Fatalf("store id not stable: %q vs %q", l1.StoreID(), l2.StoreID())
+	}
+}
+
+func TestLocalCheckWritable(t *testing.T) {
+	l := newTestLocal(t)
+	if err := l.Check(context.Background()); err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	// A read-only root must fail the probe.
+	l2, err := NewLocal(filepath.Join(t.TempDir(), "ro"), "s", "http://hub.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(l2.root, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(l2.root, 0o755) })
+	if err := l2.Check(context.Background()); err == nil {
+		t.Fatalf("Check on read-only root = nil, want error")
+	}
+}
+
+func TestLocalCleanTmp(t *testing.T) {
+	l := newTestLocal(t)
+	tmpDir := filepath.Join(l.root, ".tmp")
+	old := filepath.Join(tmpDir, "stale-upload")
+	if err := os.WriteFile(old, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(old, past, past); err != nil {
+		t.Fatal(err)
+	}
+	fresh := filepath.Join(tmpDir, "fresh-upload")
+	if err := os.WriteFile(fresh, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := l.CleanTmp(time.Hour)
+	if err != nil {
+		t.Fatalf("CleanTmp: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("removed = %d, want 1", n)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("stale file survived")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatalf("fresh file removed: %v", err)
 	}
 }

@@ -12,15 +12,37 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	config "github.com/rouroumaibing/software-distribution-platform-hub/internal/config"
+	pipelinerepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/repository"
 	pipelinesvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/service"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/platform"
 	retentionsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/retention"
+	runrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/repository"
 	runsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/service"
 	targetsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/service"
 
 	artifactsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/artifact/service"
 	artifactstorage "github.com/rouroumaibing/software-distribution-platform-hub/internal/artifact/storage"
 )
+
+// runArtifactSource resolves run-scoped artifact uploads to their owning
+// component: run → pipeline → component. Server-side attribution only —
+// the client never names the component.
+type runArtifactSource struct {
+	runs  *runrepo.PipelineRunRepository
+	pipes *pipelinerepo.PipelineRepository
+}
+
+func (s *runArtifactSource) ComponentOfRun(ctx context.Context, runID uuid.UUID) (uuid.UUID, string, error) {
+	pid, err := s.runs.PipelineIDOf(ctx, runID)
+	if err != nil {
+		return uuid.Nil, "", err
+	}
+	p, err := s.pipes.GetByID(pid)
+	if err != nil {
+		return uuid.Nil, "", err
+	}
+	return p.ComponentID, p.Name, nil
+}
 
 // artifactWiring is the three views of the configured object store: the
 // general client, the concrete local driver (for signed routes), and the
@@ -45,11 +67,16 @@ func objectDeleterFromDrivers(local *artifactstorage.Local, s3 *artifactstorage.
 }
 
 // wireArtifactStorage assembles the configured object store plus the concrete
-// driver pointers used by routes and by retention GC.
+// driver pointers used by routes and by retention GC. The default is the
+// filesystem backend (PVC-backed; "local" is kept as a compat alias) — the
+// platform ships no object store; "s3" points at customer-provided storage.
 func wireArtifactStorage(cfg *config.Config) artifactWiring {
 	var w artifactWiring
-	var s3Store *artifactstorage.S3
-	switch cfg.ArtifactStoreDriver {
+	driver := cfg.ArtifactStoreDriver
+	if driver == "" {
+		driver = "filesystem"
+	}
+	switch driver {
 	case "s3":
 		store, err := artifactstorage.NewS3(artifactstorage.S3Config{
 			Endpoint:     cfg.ArtifactStoreEndpoint,
@@ -63,27 +90,50 @@ func wireArtifactStorage(cfg *config.Config) artifactWiring {
 		if err != nil {
 			applog.Fatalf("hub: invalid artifact S3 config: %v", err)
 		}
-		s3Store = store
 		w.client = store
+		if cfg.ArtifactStoreAutoCreateBucket {
+			// The store may lag the hub at start-up; bucket creation must
+			// survive the first few seconds of connection refusal.
+			var ensureErr error
+			for attempt := 1; attempt <= 10; attempt++ {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				ensureErr = store.EnsureBucket(ctx)
+				cancel()
+				if ensureErr == nil {
+					break
+				}
+				if attempt < 10 {
+					time.Sleep(3 * time.Second)
+				}
+			}
+			if ensureErr != nil {
+				applog.Fatalf("hub: cannot ensure artifact bucket %q: %v", cfg.ArtifactStoreBucket, ensureErr)
+			}
+		}
 		applog.Infof("hub: artifact storage driver=s3 bucket=%s endpoint=%s", cfg.ArtifactStoreBucket, cfg.ArtifactStoreEndpoint)
-	case "local":
+	case "filesystem", "local":
 		if cfg.ArtifactStoreSignSecret == "" {
-			applog.Fatalf("hub: ARTIFACT_STORE_DRIVER=local requires ARTIFACT_STORE_SIGN_SECRET; GATEWAY_TOKEN is not a substitute")
+			applog.Fatalf("hub: ARTIFACT_STORE_DRIVER=%s requires ARTIFACT_STORE_SIGN_SECRET; GATEWAY_TOKEN is not a substitute", driver)
 		}
 		store, err := artifactstorage.NewLocal(cfg.ArtifactStoreLocalRoot, cfg.ArtifactStoreSignSecret, cfg.ArtifactStorePublicURL)
 		if err != nil {
-			applog.Fatalf("hub: cannot init local artifact storage at %s: %v", cfg.ArtifactStoreLocalRoot, err)
+			applog.Fatalf("hub: cannot init artifact filesystem storage at %s: %v", cfg.ArtifactStoreLocalRoot, err)
+		}
+		if err := store.Check(context.Background()); err != nil {
+			applog.Fatalf("hub: artifact storage root %s failed the startup check: %v", cfg.ArtifactStoreLocalRoot, err)
 		}
 		w.local = store
 		w.client = store
-		applog.Infof("hub: artifact storage driver=local root=%s public=%s", cfg.ArtifactStoreLocalRoot, cfg.ArtifactStorePublicURL)
+		applog.Infof("hub: artifact storage driver=%s root=%s storeID=%s", driver, cfg.ArtifactStoreLocalRoot, store.StoreID())
 	default:
-		if cfg.ArtifactStoreDriver != "" {
-			applog.Fatalf("hub: unknown ARTIFACT_STORE_DRIVER %q (want s3|local)", cfg.ArtifactStoreDriver)
-		}
-		applog.Info("hub: artifact storage not configured — downloads/uploads will 503 until ARTIFACT_STORE_DRIVER is set")
+		applog.Fatalf("hub: unknown ARTIFACT_STORE_DRIVER %q (want filesystem|s3)", driver)
 	}
-	w.deleter = objectDeleterFromDrivers(w.local, s3Store)
+	// Swapable keeps one stable pointer for every consumer while the admin
+	// changes the backing store at runtime. The concrete drivers above are the
+	// bootstrap profile; a stored admin profile replaces it in main.
+	sw := artifactstorage.NewSwitchable(w.client)
+	w.client = sw
+	w.deleter = sw
 	return w
 }
 
@@ -91,31 +141,56 @@ func wireArtifactStorage(cfg *config.Config) artifactWiring {
 type artifactBackgroundRepo interface {
 	artifactsvc.StorageKeySource
 	artifactsvc.ExpiredArtifactSource
+	artifactsvc.StaleUploadSource
 }
 
 // wireArtifactBackground starts the report-only orphan reconciliation and the
-// delete-only retention GC. The deleter is explicit and nil when no driver was built.
-func wireArtifactBackground(ctx context.Context, cfg *config.Config, repo artifactBackgroundRepo, w artifactWiring) {
-	if enumerator, ok := w.client.(artifactstorage.Enumerator); ok {
+// delete-only retention GC. The deleter is explicit and nil when no driver was
+// built. sweepGate is the multi-instance leader gate (nil = ungated): both
+// jobs scan shared object storage, so only the master replica runs them.
+func wireArtifactBackground(ctx context.Context, cfg *config.Config, repo artifactBackgroundRepo, w artifactWiring, sweepGate func() bool) {
+	enumerator, ok := w.client.(artifactstorage.Enumerator)
+	if sw, isSwitchable := w.client.(*artifactstorage.Switchable); isSwitchable && !sw.SupportsListing() {
+		ok = false
+	}
+	if ok {
 		reconciler := artifactsvc.NewArtifactReconciler(repo, enumerator, cfg.ArtifactReconcilePrefix)
-		go reconciler.Run(ctx, cfg.ArtifactReconcileInterval)
+		// §11-4 宽限期删除：deleter 由 Switchable 提供（跟随管理员切换，
+		// 孤儿总删自当前后端）；deleter 为 nil（存储未配置）时退化为 report-only。
+		if w.deleter != nil {
+			reconciler = reconciler.WithDeletion(w.deleter, cfg.ArtifactOrphanGrace)
+		}
+		go reconciler.Run(ctx, cfg.ArtifactReconcileInterval, sweepGate)
 		if cfg.ArtifactReconcileInterval > 0 {
-			applog.Infof("hub: artifact orphan reconciliation enabled every %s (prefix=%q, report-only)",
-				cfg.ArtifactReconcileInterval, cfg.ArtifactReconcilePrefix)
+			if w.deleter != nil {
+				applog.Infof("hub: artifact orphan reconciliation enabled every %s (grace=%s delete)",
+					cfg.ArtifactReconcileInterval, cfg.ArtifactOrphanGrace)
+			} else {
+				applog.Infof("hub: artifact orphan reconciliation enabled every %s (prefix=%q, report-only)",
+					cfg.ArtifactReconcileInterval, cfg.ArtifactReconcilePrefix)
+			}
 		}
 	} else if w.client != nil {
 		applog.Warnf("hub: artifact storage driver does not support listing — orphan reconciliation (B-16) is skipped, not reported as clean")
 	}
 
 	gc := artifactsvc.NewArtifactGC(repo, w.deleter, cfg.ArtifactGCBatch)
-	go gc.Run(ctx, cfg.ArtifactGCInterval)
+	// Lifecycle passes 2/3 (stale uploads + .tmp sweep) follow the concrete
+	// filesystem driver, not the switchable: the admin may point uploads at
+	// customer S3, but residues already staged on the FS volume still need
+	// sweeping.
+	if w.local != nil {
+		gc.WithLifecycleSweeps(repo, w.local,
+			cfg.ArtifactUploadStaleAfter, cfg.ArtifactTmpMaxAge)
+	}
+	go gc.Run(ctx, cfg.ArtifactGCInterval, sweepGate)
 	if cfg.ArtifactGCInterval > 0 {
 		batch := cfg.ArtifactGCBatch
 		if batch <= 0 {
 			batch = artifactsvc.DefaultArtifactGCBatch
 		}
-		applog.Infof("hub: artifact retention GC enabled every %s (batch=%d, objectStore=%v)",
-			cfg.ArtifactGCInterval, batch, w.deleter != nil)
+		applog.Infof("hub: artifact retention GC enabled every %s (batch=%d, objectStore=%v, lifecycleSweeps=%v)",
+			cfg.ArtifactGCInterval, batch, w.deleter != nil, w.local != nil)
 	}
 }
 

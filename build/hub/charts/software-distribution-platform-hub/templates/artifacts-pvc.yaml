@@ -1,4 +1,8 @@
 {{- if .Values.artifact.pvcEnabled }}
+{{- $replicas := int .Values.basic.replicaCount }}
+{{- if and (gt $replicas 1) (eq .Values.artifact.driver "filesystem") (not (has "ReadWriteMany" .Values.artifact.accessModes)) }}
+{{- fail "多副本 + filesystem 驱动要求共享盘：把 artifact.accessModes 设为 [ReadWriteMany] 并用 sharedStorageClassName 指向集群的 RWX 存储类；或启用 artifact.nfsServer（形态 B）；或 driver=s3 且 pvcEnabled=false（客户自备 S3）。RWO 盘跨节点时第二副本会因卷挂载冲突起不来。" }}
+{{- end }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

@@ -29,6 +29,7 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/platform"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/platform/objectstore"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/realmsettings"
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
 
@@ -287,7 +288,7 @@ func main() {
 	// ARTIFACT_STORE_SIGN_SECRET, separate from the runner gateway token.
 	artifactWire := wireArtifactStorage(cfg)
 	artifactSvc := artifactsvc.NewArtifactService(artifactRepo, artifactWire.client, cfg.ArtifactStoreURLExpiry)
-	wireArtifactBackground(ctx, cfg, artifactRepo, artifactWire)
+	wireArtifactBackground(ctx, cfg, artifactRepo, artifactWire, coordGate(coord))
 
 	// --- 数据生命周期 GC（O-37）：审计日志 / 运行日志 / 制品版本保留与滚删 --------
 	wireRetentionGC(ctx, cfg, gdb)
@@ -336,6 +337,28 @@ func main() {
 	// layer; the login-mode service reads protocol mode from the same store.
 	settingStore := platform.NewGormSettingStore(gdb)
 	loginMode := auth.NewSettingLoginMode(settingStore, cfg.LoginModeSeed)
+
+	// Admin-switchable artifact object store. The chart bootstrap profile is
+	// already active in artifactWire; a stored admin profile replaces it here.
+	// With no encryption key the read API still works, but writes are rejected.
+	objectStoreCipher, err := objectstore.NewCipher(os.Getenv("ARTIFACT_STORE_ENC_KEY"))
+	if err != nil {
+		applog.Warnf("hub: object store credentials cannot be saved: %v", err)
+	}
+	objectStoreHandler := objectstore.NewHandler(settingStore, artifactWire.client.(*artifactstorage.Switchable), objectStoreCipher)
+	storedProfile, found, loadErr := objectstore.Load(settingStore)
+	activeRevision := ""
+	if loadErr != nil {
+		applog.Warnf("hub: load object storage profile failed: %v", loadErr)
+	} else if found {
+		if err := objectStoreHandler.Activate(ctx, storedProfile); err != nil {
+			applog.Warnf("hub: activate stored object storage profile failed: %v", err)
+		} else {
+			activeRevision = storedProfile.Revision
+			applog.Infof("hub: artifact storage switched to stored profile=%s revision=%s", storedProfile.Profile, activeRevision)
+		}
+	}
+	objectstore.Watch(ctx, settingStore, objectStoreHandler, 30*time.Second, activeRevision)
 
 	// §5.2 email channel: SMTP absent => subscription endpoints still work,
 	// delivery is a controlled no-op.
@@ -406,7 +429,7 @@ func main() {
 				return
 			}
 		}
-		if err := targetSvc.RecordAgentInfo(targetID, payload.AgentVersion); err != nil {
+		if err := targetSvc.RecordAgentInfo(targetID, payload.AgentVersion, payload.OS, payload.Arch, payload.GoVersion); err != nil {
 			applog.Infof("gateway: agent info persist failed for target %s: %v", targetID, err)
 			return
 		}
@@ -488,7 +511,8 @@ func main() {
 	taskTemplateHandler := pipelinehandler.NewTaskTemplateHandler(taskTemplateSvc)
 	pipelineVersionHandler := pipelinehandler.NewPipelineVersionHandler(versionSvc)
 	triggerHandler := pipelinehandler.NewTriggerHandler(triggerSvc)
-	artifactHandler := artifacthandler.NewArtifactHandler(artifactSvc)
+	artifactHandler := artifacthandler.NewArtifactHandler(artifactSvc,
+		&runArtifactSource{runs: pipelineRunRepo, pipes: pipelineRepo}, cfg.ArtifactStoreMaxSize)
 	roleHandler := permhandler.NewRoleHandler(roleSvc)
 	componentRoleHandler := permhandler.NewComponentRoleHandler(componentRoleSvc)
 	resourceOwnershipHandler := permhandler.NewResourceOwnershipHandler(resourceOwnershipSvc)
@@ -633,6 +657,9 @@ func main() {
 	platformHandler := platform.NewHandler(platformSettingStore)
 	platformGroup.GET("/platform/settings/change-window", platformHandler.GetChangeWindow)
 	platformGroup.PUT("/platform/settings/change-window", platformHandler.PutChangeWindow)
+	platformGroup.GET("/platform/settings/object-storage", objectStoreHandler.Get)
+	platformGroup.PUT("/platform/settings/object-storage", objectStoreHandler.Put)
+	platformGroup.POST("/platform/settings/object-storage/test", objectStoreHandler.Test)
 	// §6.3 平台运维视图（只读聚合）：Runner 状态 / 平台健康 / 用量。
 	opsHandler := platform.NewOpsHandler(gdb, cfg.PackageVersionHub)
 	platformGroup.GET("/ops/runners", opsHandler.GetRunners)

@@ -105,10 +105,14 @@ type Config struct {
 	SwaggerEnabled bool
 
 	// --- artifact object storage (G5) ---------------------------------------
-	// ArtifactStoreDriver selects the backend: "s3" (any S3-compatible store
-	// incl. MinIO), "local" (dev-only disk backend served by the hub), or ""
-	// (unconfigured — artifact download/upload URL generation errors out).
+	// ArtifactStoreDriver selects the backend: "filesystem" (the default —
+	// a PVC-backed directory served by the hub; "local" is kept as a
+	// compatibility alias), "s3" (any customer-provided S3-compatible
+	// store), or "" (= filesystem). The platform ships no object store.
 	ArtifactStoreDriver string
+	// ArtifactStoreMaxSize caps one streaming upload body in bytes (the
+	// PUT /runs/{id}/artifacts/{name} endpoint). 0 = unbounded.
+	ArtifactStoreMaxSize int64
 	// S3 driver settings (endpoint like "minio.infra:9000").
 	ArtifactStoreEndpoint   string
 	ArtifactStoreAccessKey  string
@@ -117,6 +121,9 @@ type Config struct {
 	ArtifactStoreBucket     string
 	ArtifactStoreRegion     string
 	ArtifactStoreSecure     bool
+	// ArtifactStoreAutoCreateBucket lets a fresh MinIO bootstrap create its
+	// bucket at start-up. Cloud profiles should leave this false.
+	ArtifactStoreAutoCreateBucket bool
 	// Local driver settings: root dir + the base URL minted into signed links
 	// (must be reachable from browsers, i.e. the hub's public address).
 	ArtifactStoreLocalRoot string
@@ -139,6 +146,17 @@ type Config struct {
 	// 一个会删数据的作业不该由一次部署悄悄打开（set ARTIFACT_GC_INTERVAL=3600
 	// for an hourly pass）。
 	ArtifactGCInterval time.Duration
+	// ArtifactUploadStaleAfter bounds how long an uploading row may survive
+	// before the GC removes it (crashed uploads, §11 pass 2 of
+	// object-storage-switch.md). Follows ArtifactGCInterval's gate.
+	ArtifactUploadStaleAfter time.Duration
+	// ArtifactTmpMaxAge bounds staging-file survival in the store's .tmp
+	// directory (§11 pass 3).
+	ArtifactTmpMaxAge time.Duration
+	// ArtifactOrphanGrace is the no-delete window for store objects with no
+	// DB row (§11 pass 4): reconciliation deletes an orphan only when its
+	// mtime is older than this. Zero uses the service default (24h).
+	ArtifactOrphanGrace time.Duration
 
 	// JobServiceAccount (G-1, env SDP_JOB_SERVICE_ACCOUNT) is the
 	// ServiceAccount name injected into every dispatched PipelineRunSpec so
@@ -246,6 +264,15 @@ func getenvInt(key string, def int) int {
 	return def
 }
 
+func getenvInt64(key string, def int64) int64 {
+	if v := os.Getenv(key); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
 func getenvBool(key string, def bool) bool {
 	if v := os.Getenv(key); v != "" {
 		return v == "true" || v == "1" || v == "yes"
@@ -336,24 +363,33 @@ func Load() *Config {
 		PprofEnabled:            getenvBool("HUB_PPROF_ENABLED", false),
 		SwaggerEnabled:          getenvBool("HUB_SWAGGER_ENABLED", false),
 
-		ArtifactStoreDriver:     os.Getenv("ARTIFACT_STORE_DRIVER"),
-		ArtifactStoreEndpoint:   os.Getenv("ARTIFACT_STORE_ENDPOINT"),
-		ArtifactStoreAccessKey:  os.Getenv("ARTIFACT_STORE_ACCESS_KEY"),
-		ArtifactStoreSecretKey:  os.Getenv("ARTIFACT_STORE_SECRET_KEY"),
-		ArtifactStoreSessionTok: os.Getenv("ARTIFACT_STORE_SESSION_TOKEN"),
-		ArtifactStoreBucket:     os.Getenv("ARTIFACT_STORE_BUCKET"),
-		ArtifactStoreRegion:     os.Getenv("ARTIFACT_STORE_REGION"),
-		ArtifactStoreSecure:     getenvBool("ARTIFACT_STORE_SECURE", false),
-		ArtifactStoreLocalRoot:  getenv("ARTIFACT_STORE_LOCAL_ROOT", "./data/artifacts"),
-		ArtifactStorePublicURL:  getenv("ARTIFACT_STORE_PUBLIC_URL", "http://localhost:8080"),
-		ArtifactStoreSignSecret: os.Getenv("ARTIFACT_STORE_SIGN_SECRET"),
-		ArtifactStoreURLExpiry:  time.Duration(getenvInt("ARTIFACT_STORE_URL_EXPIRY", 900)) * time.Second,
+		// 默认 filesystem：开箱即用的磁盘后端（PVC 挂载）；s3 转客户自备存储。
+		ArtifactStoreDriver:           getenv("ARTIFACT_STORE_DRIVER", "filesystem"),
+		ArtifactStoreMaxSize:          getenvInt64("ARTIFACT_STORE_MAX_SIZE", 2<<30), // 2Gi
+		ArtifactStoreEndpoint:         os.Getenv("ARTIFACT_STORE_ENDPOINT"),
+		ArtifactStoreAccessKey:        os.Getenv("ARTIFACT_STORE_ACCESS_KEY"),
+		ArtifactStoreSecretKey:        os.Getenv("ARTIFACT_STORE_SECRET_KEY"),
+		ArtifactStoreSessionTok:       os.Getenv("ARTIFACT_STORE_SESSION_TOKEN"),
+		ArtifactStoreBucket:           os.Getenv("ARTIFACT_STORE_BUCKET"),
+		ArtifactStoreRegion:           os.Getenv("ARTIFACT_STORE_REGION"),
+		ArtifactStoreSecure:           getenvBool("ARTIFACT_STORE_SECURE", false),
+		ArtifactStoreAutoCreateBucket: getenvBool("ARTIFACT_STORE_AUTO_CREATE_BUCKET", false),
+		ArtifactStoreLocalRoot:        getenv("ARTIFACT_STORE_LOCAL_ROOT", "./data/artifacts"),
+		ArtifactStorePublicURL:        getenv("ARTIFACT_STORE_PUBLIC_URL", "http://localhost:8080"),
+		ArtifactStoreSignSecret:       os.Getenv("ARTIFACT_STORE_SIGN_SECRET"),
+		ArtifactStoreURLExpiry:        time.Duration(getenvInt("ARTIFACT_STORE_URL_EXPIRY", 900)) * time.Second,
 		// 默认 0 = 关闭（见字段注释）：对账要列对象存储，成本随桶增长，显式开启。
 		ArtifactReconcileInterval: time.Duration(getenvInt("ARTIFACT_RECONCILE_INTERVAL", 0)) * time.Second,
 		ArtifactReconcilePrefix:   os.Getenv("ARTIFACT_RECONCILE_PREFIX"),
 		// 默认 0 = 关闭：保留期 GC 会**删**制品，必须显式开启。
 		ArtifactGCInterval: time.Duration(getenvInt("ARTIFACT_GC_INTERVAL", 0)) * time.Second,
-		ArtifactGCBatch:    getenvInt("ARTIFACT_GC_BATCH", 0),
+		// GC 生命周期第 2/3/4 件事的阈值（秒）：uploading 行判死（默认 24h）、
+		// .tmp 残留回收（默认 1h）、孤儿免删宽限（默认 24h，0 用服务默认）。
+		// 与 artifact service 的 Default* 常量保持一致。
+		ArtifactUploadStaleAfter: time.Duration(getenvInt("ARTIFACT_UPLOAD_STALE_SECONDS", 24*3600)) * time.Second,
+		ArtifactTmpMaxAge:        time.Duration(getenvInt("ARTIFACT_TMP_MAX_AGE_SECONDS", 3600)) * time.Second,
+		ArtifactOrphanGrace:      time.Duration(getenvInt("ARTIFACT_ORPHAN_GRACE_SECONDS", 0)) * time.Second,
+		ArtifactGCBatch:          getenvInt("ARTIFACT_GC_BATCH", 0),
 		// 默认 0 = 关闭（见字段注释）：O-39 超时清扫 + O-41 排队唤醒显式开启。
 		RunSweepInterval:    time.Duration(getenvInt("RUN_SWEEP_INTERVAL", 0)) * time.Second,
 		RunConcurrencyLimit: getenvInt("RUN_CONCURRENCY_LIMIT", 0),

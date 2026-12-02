@@ -91,36 +91,61 @@ postgres:
   dbname: CMDB
   sslmode: "disable"  # external DB 要求 TLS 时按 pq 语义设 require/verify-full 等
 
-# 制品存储（G5）：local 驱动零依赖；切 s3 时补 endpoint/accessKey/secretKey/bucket
+# 制品存储（G5，object-storage-switch.md）：默认 filesystem 驱动（PVC 挂载，
+# 开箱即有存储，不捆绑任何对象存储产品）。多副本部署须把 accessModes 指到
+# RWX 存储类（或改用 artifact.nfsServer / 客户自备 S3）。平台管理员可在 UI
+# 切换到客户自备的 S3 兼容存储；切换配置存平台设置，AK/SK 以 AES-GCM 加密
+# 后落库，不回显前端。
 artifact:
-  driver: local
+  driver: filesystem        # filesystem | s3（"local" 保留为兼容别名）
   localRoot: /data/artifacts
-  # PVC 挂载开关：driver=local 的单机 dev 兜底才需要（挂 hub-artifacts RWO 盘）。
-  # 多实例默认组合（replicaCount>1 + coordination.enabled=true）必须 false——RWO 盘
-  # Multi-Attach 会让第二副本起不来，且制品字节跨副本不一致（A 上传 B 读不到）。
-  # 多实例 + 制品功能的正确形态：driver: s3（OBS/S3 presigned URL，字节直传对象
-  # 存储，天然共享且不经 hub），届时同样无需本 PVC。
-  pvcEnabled: false
-  publicUrl: http://hub.sdp-workflow.svc:8080
-  # Dev seed for the HMAC secret used by local-driver signed URLs. The chart
-  # creates hub-artifact-sign from this value when no external Secret is set.
+  # PVC 挂载开关：driver=filesystem 时把 <localRoot> 挂到 artifacts PVC。
+  # s3 驱动无需挂载，置 false。
+  pvcEnabled: true
+  publicUrl: https://www.sdpworkflow.com:8443
+  # 单次流式上传的请求体上限（字节）。
+  maxSize: 2147483648       # 2Gi
+  # Dev seed for the HMAC secret used by signed storage URLs（G-6 runner
+  # 消费端点的兼容通道）。
   signSecret: sdp-local-artifact-sign-secret-2026
-  # Production: pre-create the Secret and set these fields; the chart then
-  # skips creating a Secret and only references the supplied name/key.
   signSecretKeyRef:
     name: ""
     key: signSecret
   storage: 10Gi
-  # PVC 存储类：留空 = 不渲染 storageClassName，沿用集群默认 SC（kind 为 local-path）；
-  # 无默认 SC 的集群（如 CCE）须显式指定（例 csi-disk），否则 PVC 一直 Pending。
   storageClassName: ""
-  # 多副本共享制品存储类：空 = 回退 storageClassName（单副本 RWO 场景）。多实例默认
-  # 组合必须指向 RWX 共享存储（CSI NAS/SFS Turbo 需账号 SFS 权限；账号无该权限时
-  # 用对象存储类如 csi-obs）。RWO 卷被一节点挂载后，另一节点副本 Multi-Attach 冲突、
-  # 卡 ContainerCreating 无法调度。
   sharedStorageClassName: ""
-  # PVC 访问模式：单副本用 RWO（kind 默认）；sharedStorageClassName 非空时配 RWX。
   accessModes: ["ReadWriteOnce"]
+  # s3 驱动 bootstrap 配置：**客户自备**的 S3 兼容存储（自有 MinIO / OBS /
+  # OSS / COS / AWS S3）。留空表示暂不启用，由管理员经平台设置页面配置。
+  s3:
+    endpoint: ""
+    bucket: ""
+    region: ""
+    secure: true
+    autoCreateBucket: false   # 云上桶属账号所有者，默认不建
+    accessKey: ""
+    secretKey: ""
+    sessionToken: ""
+    # 指向已有 Secret 时，chart 不创建凭据 Secret；键名 accessKey/secretKey[/sessionToken]。
+    existingSecret: ""
+  # 平台设置中保存的凭据加密密钥。生产应设置 encKeySecret 指向外部 Secret。
+  encKey: sdp-objectstore-enc-key-2026
+  encKeySecret: ""
+  encKeySecretKey: encKey
+  # 部署形态 B（object-storage-switch.md §6）：无现成共享盘的私有化环境，
+  # chart 可选供给一台集群内 NFS server（nfs-ganesha，用户态）把节点数据盘
+  # 导出为 RWX PVC。默认关闭——启用时零负担，不启用时零资源、零镜像。
+  nfsServer:
+    enabled: false
+    # ganesha 服务器镜像（随部署环境镜像仓分发，不进产品发布包镜像清单）。
+    image: ""
+    imageTag: ""
+    # 数据盘（导出为 NFS export 的本地盘）。
+    dataStorage:
+      size: 100Gi
+      storageClassName: ""
+    exportNetwork: "10.0.0.0/8"   # 允许挂载的网段（集群 Pod CIDR）
+
 
 # G-1（2026-09-26）：执行 Job 的 ServiceAccount 名（runner 侧幂等 ensure SA+RBAC）。
 # 置空字符串回退旧行为（Job 用运行命名空间的 default SA，无部署权限）。

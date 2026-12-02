@@ -118,17 +118,28 @@ func (s *TargetService) Heartbeat(id uuid.UUID, online bool) error {
 }
 
 // RecordAgentInfo persists the runner's self-reported identity
-// (RUNNER-REFLUX-SPEC §5): agent_version from the WS handshake frame plus
-// last-seen. Not a user-facing CRUD op — gateway-only, like Heartbeat.
-// A version change on an upgrade is how the hub reconciles the upgrade
-// agent_ops row to its succeeded terminal state.
-func (s *TargetService) RecordAgentInfo(id uuid.UUID, agentVersion string) error {
+// (RUNNER-REFLUX-SPEC §5): agent_version / os / arch / go_version from the WS
+// handshake frame plus last-seen. Not a user-facing CRUD op — gateway-only,
+// like Heartbeat. A version change on an upgrade is how the hub reconciles
+// the upgrade agent_ops row to its succeeded terminal state. os / arch /
+// goVersion are runtime facts probed by the runner binary; they are display
+// data, never user-editable, and only overwritten when reported non-empty.
+func (s *TargetService) RecordAgentInfo(id uuid.UUID, agentVersion, os, arch, goVersion string) error {
 	tg, err := s.repo.GetByID(id)
 	if err != nil {
 		return err
 	}
 	if agentVersion != "" {
 		tg.AgentVersion = agentVersion
+	}
+	if os != "" {
+		tg.AgentOS = os
+	}
+	if arch != "" {
+		tg.AgentArch = arch
+	}
+	if goVersion != "" {
+		tg.AgentGoVersion = goVersion
 	}
 	now := time.Now()
 	tg.LastHeartbeatAt = &now

@@ -1,19 +1,20 @@
 // Package storage abstracts the object store behind the artifact library.
-// Two drivers are provided:
+// Drivers:
 //
-//   - S3: any S3-compatible store (MinIO, AWS S3, Aliyun OSS via its S3
-//     gateway). Downloads/uploads are pre-signed so bytes never flow through
-//     the hub — the console and archive tasks talk to the store directly.
-//   - Local: a dev-only disk backend. There is no presigning in a filesystem,
-//     so "signed URLs" point back at the hub, which authenticates them with
-//     an HMAC token and streams the file itself.
+//   - Local: the filesystem backend — the **default** (PVC mount: RWO for a
+//     single replica, RWX/NFS/CephFS for several). Byte-plane operations
+//     (Put/Open) plus the legacy HMAC-signed URL routes used by the runner
+//     consume endpoint.
+//   - S3: any customer-provided S3-compatible store (MinIO, AWS S3, Huawei
+//     OBS, Aliyun OSS, Tencent COS). Downloads are presigned so bytes do
+//     not flow through the hub.
 //
-// A nil Client (no ARTIFACT_STORE_DRIVER configured) is valid: the artifact
-// endpoints still list metadata, but download/upload URL generation fails
-// with a clear "not configured" error.
+// A nil/unconfigured driver is valid: the artifact endpoints still list
+// metadata, but download/upload fails with a clear "not configured" error.
 package storage
 
 import (
+	"context"
 	"errors"
 	"time"
 )
@@ -32,14 +33,21 @@ type Client interface {
 	// PresignUpload returns a short-lived PUT URL archive tasks can upload to.
 	PresignUpload(key string, expiry time.Duration) (string, error)
 	// Delete removes the object (best effort — DB row deletion proceeds even
-	// if this fails).
-	Delete(key string) error
+	// if this fails). A missing object is a no-op success, so GC retries are
+	// safe. Same signature as Store.Delete so one method serves both
+	// interfaces.
+	Delete(ctx context.Context, key string) error
 }
 
-// ObjectInfo is one object as seen in the store.
+// ObjectInfo is one object as seen in the store. Key/Size come from the
+// listing surface; SHA256/ModTime are filled by the Store byte-plane methods
+// (Put/Open). Drivers that cannot compute a digest cheaply leave SHA256
+// empty — the authoritative checksum lives in the artifacts table.
 type ObjectInfo struct {
-	Key  string
-	Size int64
+	Key     string
+	Size    int64
+	SHA256  string
+	ModTime time.Time
 }
 
 // Enumerator is the **read-only listing** surface, used solely by the periodic
@@ -58,7 +66,10 @@ type Enumerator interface {
 }
 
 // ValidateKey rejects keys that try to escape their prefix or abuse length.
-// All drivers share this rule so artifacts can switch drivers freely.
+// All drivers share this rule so artifacts can switch drivers freely. Segments
+// starting with "." are rejected too: the store root reserves dot-names for
+// internal state (.tmp staging, .store-id identity), and a presigned PUT URL
+// must never be able to write over them.
 func ValidateKey(key string) error {
 	if key == "" || len(key) > 512 {
 		return ErrBadKey
@@ -67,7 +78,7 @@ func ValidateKey(key string) error {
 		return ErrBadKey
 	}
 	for _, part := range splitPath(key) {
-		if part == "" || part == "." || part == ".." {
+		if part == "" || part == "." || part == ".." || part[0] == '.' {
 			return ErrBadKey
 		}
 	}

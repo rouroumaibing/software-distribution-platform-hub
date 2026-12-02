@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"mime"
 	"net/http"
 	"time"
 
@@ -15,12 +16,16 @@ import (
 )
 
 // ArtifactHandler is hand-written (no common.RegisterCRUD) because there's
-// no Update route — artifacts are immutable, and download uses a signed
-// URL rather than serving bytes directly through the hub.
-type ArtifactHandler struct{ svc *service.ArtifactService }
+// no Update route — artifacts are immutable, and download answers either a
+// 302 redirect (object store) or streamed bytes (filesystem).
+type ArtifactHandler struct {
+	svc     *service.ArtifactService
+	runs    service.RunSource // nil = run-scoped upload unavailable (501)
+	maxSize int64             // upload body cap; <= 0 = unbounded
+}
 
-func NewArtifactHandler(svc *service.ArtifactService) *ArtifactHandler {
-	return &ArtifactHandler{svc: svc}
+func NewArtifactHandler(svc *service.ArtifactService, runs service.RunSource, maxSize int64) *ArtifactHandler {
+	return &ArtifactHandler{svc: svc, runs: runs, maxSize: maxSize}
 }
 
 func (h *ArtifactHandler) RegisterRoutes(rg *gin.RouterGroup) {
@@ -32,6 +37,10 @@ func (h *ArtifactHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	// G-6：按 storage key 签发 GET URL（不要求登记过制品行），runner 的
 	// consume init 容器用它在流水线任务间搬运产物。
 	rg.POST("/artifacts/storage-url", h.StorageURL)
+	// 两阶段上传（object-storage-switch.md §8）：runner 归档任务把产物字节
+	// 直接 PUT 给 hub（流式），DB 行先建（uploading）后翻转（ready）。
+	// run-scoped：归属由服务端从 run → pipeline → component 解析。
+	rg.PUT("/runs/:id/artifacts/:name", h.UploadStream)
 	rg.DELETE("/artifacts/:id", h.Delete)
 	// §6.2 跨组件检索（服务树第二视图数据源）。
 	rg.GET("/artifacts", h.Search)
@@ -68,22 +77,98 @@ func (h *ArtifactHandler) Get(c *gin.Context) {
 	common.OK(c, item)
 }
 
+// Download is the unified download entry (object-storage-switch.md §9):
+// object-store backends answer 302 to a short-lived presigned URL (bytes
+// bypass the hub); filesystem backends stream through the hub with
+// attachment + nosniff headers so the browser never renders artifact bytes
+// inline (stored-XSS guard). The client follows the response directly —
+// no "fetch URL then jump" round trip anymore.
 func (h *ArtifactHandler) Download(c *gin.Context) {
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
 		common.Fail(c, http.StatusBadRequest, err)
 		return
 	}
-	url, err := h.svc.DownloadURL(id)
+	res, err := h.svc.Download(c.Request.Context(), id)
 	if err != nil {
-		if errors.Is(err, storage.ErrNotConfigured) {
+		switch {
+		case errors.Is(err, storage.ErrNotConfigured):
 			common.Fail(c, http.StatusServiceUnavailable, err)
-			return
+		case errors.Is(err, storage.ErrNotFound):
+			common.Fail(c, http.StatusNotFound, err)
+		default:
+			common.Fail(c, http.StatusInternalServerError, err)
 		}
-		common.Fail(c, http.StatusInternalServerError, err)
 		return
 	}
-	common.OKNoEscape(c, gin.H{"url": url, "expiresInSeconds": h.expirySeconds()})
+	if res.RedirectURL != "" {
+		c.Redirect(http.StatusFound, res.RedirectURL)
+		return
+	}
+	defer res.Reader.Close()
+	a := res.Artifact
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": a.Name})
+	if disposition == "" {
+		disposition = "attachment"
+	}
+	c.Header("Content-Disposition", disposition)
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("ETag", `"`+a.Checksum+`"`)
+	c.Header("Content-Type", "application/octet-stream")
+	if res.Info.ModTime.IsZero() {
+		res.Info.ModTime = a.CreatedAt
+	}
+	// Range / If-None-Match / If-Modified-Since semantics are the stdlib's.
+	http.ServeContent(c.Writer, c.Request, a.Name, res.Info.ModTime, res.Reader)
+}
+
+// UploadStream is the two-phase upload endpoint: PUT
+// /runs/{runId}/artifacts/{name}. The body is streamed straight into the
+// store (no full-body buffering); the DB row is created in uploading state
+// and flipped to ready once the bytes are stored and checksummed.
+func (h *ArtifactHandler) UploadStream(c *gin.Context) {
+	if h.runs == nil {
+		common.Fail(c, http.StatusNotImplemented, errors.New("run-scoped artifact upload is not wired"))
+		return
+	}
+	runID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		common.Fail(c, http.StatusBadRequest, err)
+		return
+	}
+	name := c.Param("name")
+	if name == "" {
+		common.Fail(c, http.StatusBadRequest, errors.New("artifact name is required"))
+		return
+	}
+	componentID, version, err := h.runs.ComponentOfRun(c.Request.Context(), runID)
+	if err != nil {
+		common.Fail(c, http.StatusNotFound, err)
+		return
+	}
+	// Cap the body so a runaway uploader cannot fill the disk; the store's
+	// Put applies the same limit again as a second line of defense.
+	if h.maxSize > 0 {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, h.maxSize)
+	}
+	a, err := h.svc.UploadStream(c.Request.Context(), service.UploadMeta{
+		ComponentID: componentID,
+		RunID:       &runID,
+		Version:     version,
+		Name:        name,
+	}, c.Request.Body, h.maxSize)
+	if err != nil {
+		switch {
+		case errors.Is(err, storage.ErrNotConfigured):
+			common.Fail(c, http.StatusServiceUnavailable, err)
+		case errors.Is(err, storage.ErrTooLarge):
+			common.Fail(c, http.StatusRequestEntityTooLarge, err)
+		default:
+			common.Fail(c, http.StatusBadRequest, err)
+		}
+		return
+	}
+	common.OK(c, a)
 }
 
 // UploadURLRequest asks the hub to mint a signed PUT URL for an archive task
