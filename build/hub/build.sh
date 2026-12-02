@@ -208,7 +208,7 @@ function build_hub(){
         -o "${OUTPUTDIR}/staging/${component}" ./cmd/hub
     popd > /dev/null
     if [ -f "${OUTPUTDIR}/staging/${component}" ]; then
-        tar -zcvf "${OUTPUTDIR}/images/${component}.tar.gz" -C "${OUTPUTDIR}/staging" "${component}"
+        COPYFILE_DISABLE=1 tar --exclude '._*' --exclude '.DS_Store' -zcvf "${OUTPUTDIR}/images/${component}.tar.gz" -C "${OUTPUTDIR}/staging" "${component}"
         echo "${component} build successfully."
     else
         echo "${component} build failed."
@@ -295,7 +295,10 @@ function resolve_keycloak_ref(){
 function pull_keycloak_image(){
     resolve_keycloak_ref
     echo "== stock keycloak image: ${KEYCLOAK_REF} (pull src: ${SDP_KEYCLOAK_IMAGE:-<chart default>} ) =="
-    if [ -n "${SDP_KEYCLOAK_IMAGE}" ]; then
+    # 本地已有即免拉（pull 会无视本地缓存强制连 registry，离线/抖动环境误伤）
+    if sdp_inspect "${KEYCLOAK_REF}" > /dev/null 2>&1; then
+        echo "keycloak image already present locally, skip pull."
+    elif [ -n "${SDP_KEYCLOAK_IMAGE}" ]; then
         sdp_pull "${SDP_KEYCLOAK_IMAGE}"
         sdp_tag "${SDP_KEYCLOAK_IMAGE}" "${KEYCLOAK_REF}"
     else
@@ -328,7 +331,7 @@ function build_hub_docker_image(){
 
 function charts_pack(){
     pushd "${OUTPUTDIR}/charts" > /dev/null
-    tar -zcvf "${component}-${version}.tgz" "${component}"
+    COPYFILE_DISABLE=1 tar --exclude '._*' --exclude '.DS_Store' -zcvf "${component}-${version}.tgz" "${component}"
     if [ -f "${component}-${version}.tgz" ]; then
         echo "${component} charts pack successfully."
     else
@@ -341,7 +344,7 @@ function charts_pack(){
 function pack(){
     pushd "${OUTPUTDIR}" > /dev/null
     # 交付包名规范见 docs 仓 shared/VERSIONING.md；构建入口已由 resolve_pkg_identity 校验生成
-    tar -zcvf "${pkgName}" charts images
+    COPYFILE_DISABLE=1 tar --exclude '._*' --exclude '.DS_Store' -zcvf "${pkgName}" charts images
     if [ -f "${pkgName}" ]; then
         echo "${component} pack successfully: ${pkgName}"
     else
