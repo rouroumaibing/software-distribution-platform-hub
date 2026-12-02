@@ -53,7 +53,7 @@ ops_main() {
 # ===== 子命令 init-hce（执行体：hce-2.0-64bit-env.sh 逐字迁移）=====
 run_init_hce() {
 # =============================================================================
-# hce-2.0-64bit-env.sh —— Huawei Cloud EulerOS 2.0 (x86_64) SDP 构建环境就绪脚本
+# init-hce —— Huawei Cloud EulerOS 2.0 (x86_64) SDP 构建环境就绪
 #
 # 背景（2026-10-19 依据 CCE 节点实测装机过程固化）：
 #   三仓 build/<组件>/build.sh 依赖 make/git/go/node+pnpm，以及镜像构建能力。
@@ -75,16 +75,16 @@ run_init_hce() {
 #   docker-engine 在 HCE 源里有（18.09）但禁用：原因见上。
 #
 # 用法:
-#   ./hce-2.0-64bit-env.sh                 # 检查 + 安装缺失项（需 root）
-#   ./hce-2.0-64bit-env.sh --check-only    # 只检查不安装（有缺失则 exit 1）
-#   ./hce-2.0-64bit-env.sh --pull-test     # 装完后附加 nerdctl pull 基础镜像验证
-#   ./hce-2.0-64bit-env.sh -h | --help
+#   ./sdp-node-ops.sh init-hce                 # 检查 + 安装缺失项（需 root）
+#   ./sdp-node-ops.sh init-hce --check-only    # 只检查不安装（有缺失则 exit 1）
+#   ./sdp-node-ops.sh init-hce --pull-test     # 装完后附加 nerdctl pull 基础镜像验证
+#   ./sdp-node-ops.sh init-hce -h | --help
 #
 # 版本/镜像源覆盖示例:
-#   GO_VERSION=1.27.2 NODE_VERSION=v22.23.3 ./hce-2.0-64bit-env.sh
-#   NERDCTL_VERSION=v2.4.1 BUILDKIT_VERSION=v0.34.0 ./hce-2.0-64bit-env.sh
+#   GO_VERSION=1.27.2 NODE_VERSION=v22.23.3 ./sdp-node-ops.sh init-hce
+#   NERDCTL_VERSION=v2.4.1 BUILDKIT_VERSION=v0.34.0 ./sdp-node-ops.sh init-hce
 #
-# 范围说明：prod-deplyment/run.sh / deploy-without-harbor.sh 运行需要 helm3 + kubeconfig；
+# 范围说明：平台部署链（pytest 部署用例 / helm 安装）运行需要 helm3 + kubeconfig；
 #           helm3 由本脚本安装（HELM_VERSION 可覆盖），kubeconfig 属集群接入凭据不在安装范围。
 # =============================================================================
 
@@ -114,7 +114,7 @@ NERDCTL_VERSION="${NERDCTL_VERSION:-v2.4.1}"
 BUILDKIT_VERSION="${BUILDKIT_VERSION:-v0.34.0}"
 CONTAINERD_SOCK="${CONTAINERD_SOCK:-/run/containerd/containerd.sock}"
 
-# helm：部署机依赖（run.sh / deploy-without-harbor.sh 均需），get.helm.sh 官方二进制
+# helm：部署机依赖（部署用例 helm 入口需要），get.helm.sh 官方二进制
 HELM_VERSION="${HELM_VERSION:-v3.19.0}"
 
 PULL_TEST_IMAGES=( ubuntu:22.04 nginx:1.27-alpine )   # 三仓 Dockerfile 的全部基础镜像
@@ -128,7 +128,7 @@ MISSING=0
 
 usage() {
     cat <<'USAGE'
-用法: ./hce-2.0-64bit-env.sh [选项]
+用法: ./sdp-node-ops.sh init-hce [选项]
 
 选项:
   --check-only            只检查不安装（有缺失 exit 1，可用于流水线 gate）
@@ -259,7 +259,7 @@ ensure_buildkit_mirror_conf() {
     fi
     mkdir -p /etc/buildkit
     {
-        echo '# 由 hce-2.0-64bit-env.sh 生成（CCE 节点 docker.io 直连不通，走镜像源）'
+        echo '# 由 sdp-node-ops.sh init-hce 生成（CCE 节点 docker.io 直连不通，走镜像源）'
         echo '[registry."docker.io"]'
         local m mirrors_json=""
         for m in ${BUILDKIT_MIRRORS}; do
@@ -398,7 +398,7 @@ ensure_pnpm() {
     log "pnpm 就绪: $(pnpm --version)"
 }
 
-# ---------- helm（部署机依赖：run.sh / deploy-without-harbor.sh 的 helm 入口） ----------
+# ---------- helm（部署机依赖：部署用例与 helm 安装链入口） ----------
 helm_ok() {
     command -v helm >/dev/null 2>&1
 }
@@ -564,7 +564,7 @@ run_init_centos() {
 #   GO_VERSION=1.27.2 NODE_VERSION=v22.23.3 ./centos-stream-9-64bit-env.sh
 #   NPM_REGISTRY=https://registry.npmmirror.com ./centos-stream-9-64bit-env.sh
 #
-# 范围说明：prod-deplyment/run.sh 运行还需要 helm3 + kubeconfig，属部署机依赖，
+# 范围说明：平台部署链（pytest 部署用例 / helm 安装）还需要 helm3 + kubeconfig，属部署机依赖，
 #           不在本脚本安装范围内（缺失时仅告警）。
 # =============================================================================
 
@@ -877,7 +877,7 @@ verify_all() {
     printf '%-12s %s\n' "docker" "${v}"
     v="MISSING"; command -v containerd >/dev/null 2>&1 && v="$(containerd --version | sed -n '1p')"
     printf '%-12s %s\n' "containerd" "${v}"
-    command -v helm >/dev/null 2>&1 || warn "helm 未安装：prod-deplyment/run.sh 部署时需要；不在本脚本安装范围，请另行安装"
+    command -v helm >/dev/null 2>&1 || warn "helm 未安装：平台部署链需要；不在本脚本安装范围，请另行安装"
     log "============================="
 }
 
