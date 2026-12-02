@@ -198,7 +198,7 @@ keycloak:
   image:
     # 可替换后端（与 basic chart 的 imageAddr 同级设计）：目标仓库不可达时整组覆盖，
     # 例 --set keycloak.image.repository=swr.cn-north-4.myhuaweicloud.com/<project>/keycloak
-    # （tag 沿用此处版本；env/prod-deplyment/run.sh 提供 --keycloak-image 透传）。
+    # （tag 沿用此处版本；部署用例经 helm_extra_sets / helm --set 直接覆盖 repository）。
     # 默认走 harbor（deploy-local.sh 预推 + 节点从 harbor 拉，标准 443 三方一致）。
     repository: harbor.sdpworkflow.com/sdp/keycloak
     tag: "26.7.4"

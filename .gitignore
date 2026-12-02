@@ -48,3 +48,6 @@ output/
 # session cookie 仅存于脚本临时文件，退出即销毁，不落 evidence/。
 /evidence/*
 !/evidence/baseline/
+
+# sdp-node-ops.sh cleanup-harbor 子命令的回退备份目录（SCRIPT_DIR 相对默认值）
+.cleanup-backup/
