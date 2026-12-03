@@ -996,7 +996,9 @@ PG_IMAGE="${PG_IMAGE:-postgres:16-alpine}"
 
 # runner Job 镜像（上游映射与 runner/pkg/executor/job_builder.go Default* 同源）
 # kubectl 上游 bitnami/kubectl:1.30 已随 bitnami 归档 404，缺省走 bitnamilegacy 残留
-# （amd64+arm64 齐全）；官方替代 registry.k8s.io/kubectl（tag 形如 v1.30.3，multi-arch）
+# （amd64+arm64 齐全）。官方 registry.k8s.io/kubectl（v1.30.3 实测）无 shell 且
+# entrypoint=/bin/kubectl，而 Job 消费命令是 sh -c 包装——不可直接改用，切官方
+# 须先落自建工具镜像（debian-slim + 官方 kubectl 二进制）。
 GIT_SOURCE="${GIT_SOURCE:-docker.io/alpine/git:2.45.2}"
 CURL_SOURCE="${CURL_SOURCE:-docker.io/curlimages/curl:8.8.0}"
 HELM_SOURCE="${HELM_SOURCE:-docker.io/alpine/helm:3.14.4}"
@@ -1023,7 +1025,8 @@ usage() {
   PG_IMAGE=<name:tag>         tar 内 postgres 镜像的 name:tag（load 后的原始 tag）
   GIT_SOURCE / CURL_SOURCE / HELM_SOURCE / KUBECTL_SOURCE=<image>
                               runner Job 镜像上游（kubectl 缺省 bitnamilegacy/kubectl:1.30，
-                              原 bitnami/kubectl 已随归档 404）
+                              原 bitnami/kubectl 已随归档 404；registry.k8s.io/kubectl
+                              官方镜像无 shell，不可直接替代）
 USAGE
 }
 
