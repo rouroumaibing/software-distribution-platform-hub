@@ -24,9 +24,9 @@ service:
 
 image:
   imageAddr: harbor.sdpworkflow.com/sdp/software-distribution-platform-hub:v0.0.1
-  # pullPolicy 与发布契约绑定：发布流程是「同 tag（版本号）重构建→重推→helm upgrade」，
-  # 可变 tag + IfNotPresent 会让节点旧缓存顶掉重推的新镜像（kubelet 只判 tag 存在、不校验
-  # digest）。同 tag 重推的场景（测试/迭代）必须 Always；只有 tag 不可变的正式版本发布才允许 IfNotPresent。
+  # pullPolicy 与发布契约绑定：镜像 tag = 版本 + 构建时间戳（不可变 tag，build.sh
+  # 打包时渲染进 imageAddr），同版本迭代重构建产出新 tag、引用唯一确定内容，
+  # IfNotPresent 是正确契约（节点缓存不可能顶掉新内容）。
   pullPolicy: IfNotPresent
   # 私有 registry（SWR/正规 harbor）拉取凭据；CCE 集群预置 default-secret。
   # 留空则不渲染 imagePullSecrets（公开 registry 场景）。
