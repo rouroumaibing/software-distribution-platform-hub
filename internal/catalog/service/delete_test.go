@@ -58,7 +58,7 @@ func TestServiceDelete_RejectsActiveRuns(t *testing.T) {
 	store := &fakeServiceStore{}
 	counter := &fakeServiceRunCounter{active: 2}
 	// 删除路径不碰 treeLookup（那只服务 ListByOrg），显式传 nil 表示"未装配"。
-	svc := NewServiceService(store, counter, nil)
+	svc := NewCatalog(store, counter, nil)
 
 	err := svc.Delete(uuid.New())
 
@@ -88,7 +88,7 @@ func TestServiceDelete_RejectsActiveRuns(t *testing.T) {
 
 func TestServiceDelete_AllowsWhenOnlyHistoricalRuns(t *testing.T) {
 	store := &fakeServiceStore{}
-	svc := NewServiceService(store, &fakeServiceRunCounter{active: 0}, nil)
+	svc := NewCatalog(store, &fakeServiceRunCounter{active: 0}, nil)
 	id := uuid.New()
 
 	if err := svc.Delete(id); err != nil {

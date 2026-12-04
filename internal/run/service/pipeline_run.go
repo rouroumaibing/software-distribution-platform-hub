@@ -486,25 +486,9 @@ func (s *PipelineRunService) triggerFanout(pipelineID uuid.UUID, req *models.Tri
 // run — it stays Pending and the job is redelivered later by DrainTarget /
 // SweepPending. Only a failure to persist the run/job itself is fatal.
 func (s *PipelineRunService) createRun(pipelineID, targetID uuid.UUID, spec *runnerapi.PipelineRunSpec, ns string, paramsJSON []byte, version int, req *models.TriggerRequest) (*models.PipelineRun, error) {
-	// O-41 同 pipeline 并发策略（F4.2）：Forbid 在任何持久化前拒绝（409），
-	// Queue 超上限时把新 run 直接落成 PendingQueue（dispatch job 用 held 态，
-	// 由 SweepQueued 在前序 run 终态后唤醒）。策略/上限读取失败即触发失败。
-	policy, err := s.concurrencyPolicyOf(pipelineID)
+	phase, err := resolveStartPhase(s, pipelineID)
 	if err != nil {
 		return nil, err
-	}
-	if err := s.guardConcurrency(pipelineID, policy); err != nil {
-		return nil, err
-	}
-	phase := runnerapi.PipelineRunPending
-	if policy == pipelinemodels.ConcurrencyQueue {
-		queued, qerr := s.shouldQueue(pipelineID)
-		if qerr != nil {
-			return nil, qerr
-		}
-		if queued {
-			phase = runnerapi.PipelineRunPendingQueue
-		}
 	}
 	run := &models.PipelineRun{
 		PipelineID:      pipelineID,
@@ -519,94 +503,14 @@ func (s *PipelineRunService) createRun(pipelineID, targetID uuid.UUID, spec *run
 		TriggeredBy:     req.TriggeredBy,
 		TriggerSource:   triggerSourceOf(req),
 	}
-	// 反规范化归属（ui-12 §5.1 环境覆盖档 / §6.3 配额 org 维度，best-effort）：
-	// org 沿 pipeline→component 解析；环境按 (component, target, namespace)
-	// 唯一命中解析。解析失败/歧义只落空值不挡触发；解析结果复用于下方审批
-	// 播种，避免二次查询。
-	var componentID, orgID uuid.UUID
-	haveMeta := false
-	if s.componentMeta != nil {
-		if cid, oid, err := s.componentMeta.ResolveComponentOrg(pipelineID); err != nil {
-			applog.Warnf("run: cannot resolve component/org for pipeline %s: %v", pipelineID, err)
-		} else {
-			componentID, orgID, haveMeta = cid, oid, true
-			run.OrgID = &oid
-		}
-	}
-	if haveMeta && s.environmentMeta != nil {
-		if envID, ok := s.environmentMeta.UniqueByComponentTargetNamespace(componentID, targetID, ns); ok {
-			run.EnvironmentID = &envID
-		}
-	}
+	componentID, orgID, haveMeta := s.denormalizeOwnership(pipelineID, targetID, ns, run)
 	if err := s.repo.Create(run); err != nil {
 		return nil, err
 	}
-
-	// Seed a Pending TaskRun row per DAG node so the UI has something to
-	// show before the first status update arrives.
-	for _, t := range spec.Tasks {
-		tr := &models.TaskRun{
-			PipelineRunID: run.ID,
-			TaskName:      t.Name,
-			StageName:     t.Stage,
-			Type:          t.Type,
-			Phase:         runnerapi.TaskRunPending,
-		}
-		if err := s.taskRepo.Upsert(tr); err != nil {
-			return nil, err
-		}
+	if err := s.seedTaskRuns(run, spec); err != nil {
+		return nil, err
 	}
-
-	// Seed a Pending PipelineApproval row per Approval-type task so the hub
-	// owns the audit trail + self-review gate (§7.4). The runner still owns
-	// the DAG pause (it records status on TaskRun.Status.Approval). If the
-	// component/org can't be resolved we skip the hub record and fall back
-	// to broker-only gating rather than failing the trigger.
-	if s.approvalRepo != nil && s.componentMeta != nil {
-		if !haveMeta {
-			applog.Warnf("run: cannot resolve component/org for pipeline %s, skipping hub approval records", run.PipelineID)
-		} else {
-			for _, t := range spec.Tasks {
-				if t.Type != runnerapi.TaskTypeApproval {
-					continue
-				}
-				tr, terr := s.taskRepo.GetByRunAndTaskName(run.ID, t.Name)
-				if terr != nil {
-					applog.Warnf("run: cannot find task_run for approval %q: %v", t.Name, terr)
-					continue
-				}
-				pa := &models.PipelineApproval{
-					OrgID:       orgID,
-					RunID:       run.ID,
-					PipelineID:  run.PipelineID,
-					TaskRunID:   &tr.ID,
-					ComponentID: componentID,
-					Status:      "Pending",
-					RequestedBy: run.TriggeredBy,
-				}
-				// 策略指派（ui-12 §5.1）：环境覆盖档优先、组件默认兜底，命中
-				// 策略时把待决人列表落到审批行，审批中心「待我审批」按该字段
-				// 过滤。Best-effort。
-				s.applyApprovalPolicy(componentID, run.EnvironmentID, pa)
-				if cerr := s.approvalRepo.Create(pa); cerr != nil {
-					applog.Warnf("run: failed to seed pipeline_approval for %q: %v", t.Name, cerr)
-				} else if s.notifySink != nil && run.TriggeredBy != "" {
-					// §5.2：待审批 = 行动项事件，镜像给订阅者（best-effort）。
-					func() {
-						defer func() {
-							if r := recover(); r != nil {
-								applog.Warnf("run: notify sink panicked on approval seed: %v", r)
-							}
-						}()
-						s.notifySink("approval_required", run.TriggeredBy,
-							fmt.Sprintf("[SDP] 待审批：%s / %s", run.CRName, t.Name),
-							fmt.Sprintf("任务 %q 等待审批。\n触发人: %s\n时间: %s",
-								t.Name, run.TriggeredBy, time.Now().Format(time.RFC3339)))
-					}()
-				}
-			}
-		}
-	}
+	s.seedApprovals(run, spec, componentID, orgID, haveMeta)
 
 	// Wrap the resolved spec in the dispatch envelope carrying the CR
 	// name/namespace the Runner must use, so the status it streams back
@@ -630,6 +534,130 @@ func (s *PipelineRunService) createRun(pipelineID, targetID uuid.UUID, spec *run
 		return nil, err
 	}
 	return run, nil
+}
+
+// resolveStartPhase applies the pipeline's concurrency policy before any
+// persistence: Forbid rejects here (409), Queue over-limit yields a
+// PendingQueue phase (dispatch job held, SweepQueued wakes it when the
+// previous run reaches a terminal phase). Policy/limit read failure fails
+// the trigger. (O-41 / F4.2)
+func resolveStartPhase(s *PipelineRunService, pipelineID uuid.UUID) (runnerapi.PipelineRunPhase, error) {
+	policy, err := s.concurrencyPolicyOf(pipelineID)
+	if err != nil {
+		return "", err
+	}
+	if err := s.guardConcurrency(pipelineID, policy); err != nil {
+		return "", err
+	}
+	phase := runnerapi.PipelineRunPending
+	if policy == pipelinemodels.ConcurrencyQueue {
+		queued, qerr := s.shouldQueue(pipelineID)
+		if qerr != nil {
+			return "", qerr
+		}
+		if queued {
+			phase = runnerapi.PipelineRunPendingQueue
+		}
+	}
+	return phase, nil
+}
+
+// denormalizeOwnership fills run's denormalized ownership columns
+// (ui-12 §5.1 环境覆盖档 / §6.3 配额 org 维度，best-effort): org via
+// pipeline→component, environment by unique (component, target, namespace).
+// Resolution failure/ambiguity leaves columns empty instead of failing the
+// trigger; results are reused by seedApprovals to avoid a second query.
+func (s *PipelineRunService) denormalizeOwnership(pipelineID, targetID uuid.UUID, ns string, run *models.PipelineRun) (componentID, orgID uuid.UUID, haveMeta bool) {
+	if s.componentMeta != nil {
+		if cid, oid, err := s.componentMeta.ResolveComponentOrg(pipelineID); err != nil {
+			applog.Warnf("run: cannot resolve component/org for pipeline %s: %v", pipelineID, err)
+		} else {
+			componentID, orgID, haveMeta = cid, oid, true
+			run.OrgID = &oid
+		}
+	}
+	if haveMeta && s.environmentMeta != nil {
+		if envID, ok := s.environmentMeta.UniqueByComponentTargetNamespace(componentID, targetID, ns); ok {
+			run.EnvironmentID = &envID
+		}
+	}
+	return componentID, orgID, haveMeta
+}
+
+// seedTaskRuns creates a Pending TaskRun row per DAG node so the UI has
+// something to show before the first status update arrives. A failed upsert
+// is fatal to the trigger (the run row already exists but is useless without
+// its task rows).
+func (s *PipelineRunService) seedTaskRuns(run *models.PipelineRun, spec *runnerapi.PipelineRunSpec) error {
+	for _, t := range spec.Tasks {
+		tr := &models.TaskRun{
+			PipelineRunID: run.ID,
+			TaskName:      t.Name,
+			StageName:     t.Stage,
+			Type:          t.Type,
+			Phase:         runnerapi.TaskRunPending,
+		}
+		if err := s.taskRepo.Upsert(tr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// seedApprovals creates a Pending PipelineApproval row per Approval-type task
+// so the hub owns the audit trail + self-review gate (§7.4). The runner still
+// owns the DAG pause (it records status on TaskRun.Status.Approval). If the
+// component/org can't be resolved we skip the hub record and fall back to
+// broker-only gating rather than failing the trigger.
+func (s *PipelineRunService) seedApprovals(run *models.PipelineRun, spec *runnerapi.PipelineRunSpec, componentID, orgID uuid.UUID, haveMeta bool) {
+	if s.approvalRepo == nil || s.componentMeta == nil {
+		return
+	}
+	if !haveMeta {
+		applog.Warnf("run: cannot resolve component/org for pipeline %s, skipping hub approval records", run.PipelineID)
+		return
+	}
+	for _, t := range spec.Tasks {
+		if t.Type != runnerapi.TaskTypeApproval {
+			continue
+		}
+		tr, terr := s.taskRepo.GetByRunAndTaskName(run.ID, t.Name)
+		if terr != nil {
+			applog.Warnf("run: cannot find task_run for approval %q: %v", t.Name, terr)
+			continue
+		}
+		pa := &models.PipelineApproval{
+			OrgID:       orgID,
+			RunID:       run.ID,
+			PipelineID:  run.PipelineID,
+			TaskRunID:   &tr.ID,
+			ComponentID: componentID,
+			Status:      "Pending",
+			RequestedBy: run.TriggeredBy,
+		}
+		// 策略指派（ui-12 §5.1）：环境覆盖档优先、组件默认兜底，命中
+		// 策略时把待决人列表落到审批行，审批中心「待我审批」按该字段
+		// 过滤。Best-effort。
+		s.applyApprovalPolicy(componentID, run.EnvironmentID, pa)
+		if cerr := s.approvalRepo.Create(pa); cerr != nil {
+			applog.Warnf("run: failed to seed pipeline_approval for %q: %v", t.Name, cerr)
+			continue
+		}
+		if s.notifySink != nil && run.TriggeredBy != "" {
+			// §5.2：待审批 = 行动项事件，镜像给订阅者（best-effort）。
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						applog.Warnf("run: notify sink panicked on approval seed: %v", r)
+					}
+				}()
+				s.notifySink("approval_required", run.TriggeredBy,
+					fmt.Sprintf("[SDP] 待审批：%s / %s", run.CRName, t.Name),
+					fmt.Sprintf("任务 %q 等待审批。\n触发人: %s\n时间: %s",
+						t.Name, run.TriggeredBy, time.Now().Format(time.RFC3339)))
+			}()
+		}
+	}
 }
 
 // ApplyStatus is invoked by the gateway whenever a Runner reports a status

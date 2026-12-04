@@ -50,7 +50,7 @@ func (r *fakeOrgResolver) IDsBySlugs(slugs []string) (map[string]uuid.UUID, erro
 
 // exerciseOwnership mounts the gate on a throwaway router. ctxOrgs == nil
 // means "UserContext did not put an org dimension on the context".
-func exerciseOwnership(t *testing.T, req Requirement, loc Locator, checker OwnershipChecker, orgs OrgAliasResolver, ctxOrgs []string, pathValue string) *httptest.ResponseRecorder {
+func exerciseOwnership(t *testing.T, req Requirement, loc ResourceLocator, checker OwnershipChecker, orgs OrgAliasResolver, ctxOrgs []string, pathValue string) *httptest.ResponseRecorder {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	r := gin.New()

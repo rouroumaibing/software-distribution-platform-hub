@@ -242,7 +242,7 @@ func (s *OrgService) Delete(id uuid.UUID) error {
 }
 
 func (s *OrgService) GetServiceTree(orgID uuid.UUID) (*models.ServiceTree, error) {
-	return s.serviceTreeRepo.GetByOrgID(orgID)
+	return s.serviceTreeRepo.TreeByOrgID(orgID)
 }
 
 // appendUnique appends v to s unless already present.

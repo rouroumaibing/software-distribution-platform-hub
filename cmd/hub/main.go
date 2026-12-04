@@ -250,7 +250,7 @@ func main() {
 	// 两处 Delete 走它，在**同一事务**内清理子资源 —— 这是 §1.3 记的
 	// 「校验与删除不在同一事务」缺口的落地（活跃运行判定仍在各 service）。
 	cascadeDel := cascade.NewDeleter(gdb)
-	catalogSvc := catalogsvc.NewServiceService(catalogRepo, pipelineRunRepo, serviceTreeRepo).WithCascade(cascadeDel)
+	catalogSvc := catalogsvc.NewCatalog(catalogRepo, pipelineRunRepo, serviceTreeRepo).WithCascade(cascadeDel)
 	componentSvc := componentsvc.NewComponentService(componentRepo, bindingRepo, componentRoleRepo, pipelineRunRepo).WithCascade(cascadeDel).WithArtifactSource(artifactRepo)
 	componentConfigSvc := componentsvc.NewComponentConfigService(componentConfigRepo, envRepo)
 	// 整环境配置版本化（ui-12 §4.1/§4.2 / N-18/N-19）：配置每次变更自动捕获
@@ -485,7 +485,7 @@ func main() {
 
 	// --- handlers -----------------------------------------------------------
 	orgHandler := orghandler.NewOrgHandler(orgSvc)
-	catalogHandler := cataloghandler.NewServiceHandler(catalogSvc)
+	catalogHandler := cataloghandler.NewCatalogHandler(catalogSvc)
 	componentHandler := componenthandler.NewComponentHandler(componentSvc)
 	// §6.1 依赖图（服务树治理）：声明/解除/双向列表，环在写入时拒绝。
 	dependencySvc := componentsvc.NewDependencyService(componentrepo.NewDependencyRepository(gdb), componentSvc)

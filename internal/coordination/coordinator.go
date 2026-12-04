@@ -128,7 +128,7 @@ type Coordinator struct {
 	cache   masterSnapshot
 
 	mu       sync.Mutex
-	queues   *ShardQueueManager
+	queues   *ShardTaskPump
 	reporter *reportClient
 }
 
@@ -339,7 +339,7 @@ func (c *Coordinator) Drain(ctx context.Context) error {
 // Deprecated: this method is not called from the hub main path; only tests use
 // the shard queue framework today.
 func (c *Coordinator) AttachWorkload(ctx context.Context, src ShardSource, consumer TaskConsumer, qopts QueueOptions) {
-	qm := NewShardQueueManager(src, consumer, qopts)
+	qm := NewShardTaskPump(src, consumer, qopts)
 	qm.Start(ctx)
 	c.mu.Lock()
 	c.queues = qm
@@ -347,7 +347,7 @@ func (c *Coordinator) AttachWorkload(ctx context.Context, src ShardSource, consu
 	c.mu.Unlock()
 }
 
-func (c *Coordinator) queueManager() *ShardQueueManager {
+func (c *Coordinator) queueManager() *ShardTaskPump {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.queues

@@ -11,11 +11,11 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 )
 
-type ServiceHandler struct{ svc *service.ServiceService }
+type CatalogHandler struct{ svc *service.Catalog }
 
-func NewServiceHandler(svc *service.ServiceService) *ServiceHandler { return &ServiceHandler{svc: svc} }
+func NewCatalogHandler(svc *service.Catalog) *CatalogHandler { return &CatalogHandler{svc: svc} }
 
-func (h *ServiceHandler) RegisterRoutes(rg *gin.RouterGroup) {
+func (h *CatalogHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	common.RegisterCRUD[models.Service](rg, "/services", h.svc)
 	rg.GET("/service-trees/:id/services", h.ListByServiceTree)
 	// N-9 的按组织列服务：路径挂在 /orgs 下（而不是 /service-trees），因为调用方
@@ -24,7 +24,7 @@ func (h *ServiceHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.GET("/orgs/:id/services", h.ListByOrg)
 }
 
-func (h *ServiceHandler) ListByServiceTree(c *gin.Context) {
+func (h *CatalogHandler) ListByServiceTree(c *gin.Context) {
 	treeID, err := uuid.Parse(c.Param("id"))
 	if err != nil {
 		common.Fail(c, http.StatusBadRequest, err)
@@ -41,7 +41,7 @@ func (h *ServiceHandler) ListByServiceTree(c *gin.Context) {
 
 // ListByOrg 处理 `GET /orgs/:id/services`（附 A N-9）：返回该组织下的**直接子层**
 // 服务，供服务树页"展开组织才请求服务"的懒加载使用。
-func (h *ServiceHandler) ListByOrg(c *gin.Context) {
+func (h *CatalogHandler) ListByOrg(c *gin.Context) {
 	orgID, err := uuid.Parse(c.Param("id"))
 	if err != nil {
 		common.Fail(c, http.StatusBadRequest, err)

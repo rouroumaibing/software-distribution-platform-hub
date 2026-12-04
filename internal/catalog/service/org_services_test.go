@@ -24,16 +24,16 @@ type fakeTreeLookup struct {
 	calls  int
 }
 
-func (f *fakeTreeLookup) ServiceTreeIDByOrg(orgID uuid.UUID) (uuid.UUID, error) {
+func (f *fakeTreeLookup) TreeIDByOrg(orgID uuid.UUID) (uuid.UUID, error) {
 	f.calls++
 	f.gotOrg = orgID
 	return f.treeID, f.err
 }
 
-// ServiceTreeExists 满足扩展后的 ServiceTreeLookup 接口（D-02）。本文件的既有
+// TreeExists 满足扩展后的 ServiceTreeLookup 接口（D-02）。本文件的既有
 // 测试只覆盖 ListByOrg，不走到 Create，故这里恒返回 true（树存在）即可，不影响
 // 既有断言；Create 的拒绝路径由 create_test.go 的独立 fake 覆盖。
-func (f *fakeTreeLookup) ServiceTreeExists(treeID uuid.UUID) (bool, error) {
+func (f *fakeTreeLookup) TreeExists(treeID uuid.UUID) (bool, error) {
 	return true, nil
 }
 
@@ -66,7 +66,7 @@ func TestListByOrg_ResolvesTreeThenListsChildren(t *testing.T) {
 		items: []models.Service{{Key: "user-center", Name: "用户中心"}},
 		total: 1,
 	}
-	svc := NewServiceService(store, nil, lookup)
+	svc := NewCatalog(store, nil, lookup)
 
 	items, total, err := svc.ListByOrg(orgID, common.Pagination{Page: 1, PageSize: 50})
 	if err != nil {
@@ -88,7 +88,7 @@ func TestListByOrg_ResolvesTreeThenListsChildren(t *testing.T) {
 
 func TestListByOrg_PropagatesUnknownOrgInsteadOfEmptyList(t *testing.T) {
 	store := &fakeListingStore{items: nil, total: 0}
-	svc := NewServiceService(store, nil, &fakeTreeLookup{err: gorm.ErrRecordNotFound})
+	svc := NewCatalog(store, nil, &fakeTreeLookup{err: gorm.ErrRecordNotFound})
 
 	if _, _, err := svc.ListByOrg(uuid.New(), common.Pagination{Page: 1, PageSize: 20}); err == nil {
 		t.Fatalf("unknown org must surface as an error, not an empty page")
@@ -99,7 +99,7 @@ func TestListByOrg_PropagatesUnknownOrgInsteadOfEmptyList(t *testing.T) {
 }
 
 func TestListByOrg_MissingLookupFailsLoudly(t *testing.T) {
-	svc := NewServiceService(&fakeListingStore{}, nil, nil)
+	svc := NewCatalog(&fakeListingStore{}, nil, nil)
 
 	_, _, err := svc.ListByOrg(uuid.New(), common.Pagination{Page: 1, PageSize: 20})
 	ae, ok := err.(*common.APIError)

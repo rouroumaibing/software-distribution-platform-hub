@@ -12,7 +12,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// ActiveRunCounter reports in-flight runs under a service, so ServiceService can
+// ActiveRunCounter reports in-flight runs under a service, so Catalog can
 // refuse deletion while a publish is in progress (DELETE-CONTRACT §6.4 #6).
 type ActiveRunCounter interface {
 	CountActiveByService(serviceID uuid.UUID, phases []string) (int64, error)
@@ -28,18 +28,18 @@ type ActiveRunCounter interface {
 // 只有"这个组织对应哪棵树"这一条，把对方模型类型拉进本包会让两个模块的模型变更
 // 互相绑定。*orgrepository.ServiceTreeRepository 结构化满足本接口，无需适配层。
 type ServiceTreeLookup interface {
-	ServiceTreeIDByOrg(orgID uuid.UUID) (uuid.UUID, error)
-	// ServiceTreeExists reports whether a service tree row exists. A deleted tree
+	TreeIDByOrg(orgID uuid.UUID) (uuid.UUID, error)
+	// TreeExists reports whether a service tree row exists. A deleted tree
 	// counts as non-existent (soft-delete aware), matching the FK semantics a
 	// missing row would give. Used by Create to reject a dangling serviceTreeId
 	// before write (D-02, aligned with B-15's parent-liveness guard).
-	ServiceTreeExists(treeID uuid.UUID) (bool, error)
+	TreeExists(treeID uuid.UUID) (bool, error)
 }
 
 // activePhases are run phases that block deletion (functional safety).
 var activePhases = []string{"Pending", "Running", "WaitingApproval"}
 
-// ServiceStore is the persistence surface ServiceService needs. An interface
+// ServiceStore is the persistence surface Catalog needs. An interface
 // (same pattern as StageService's StageStore / ComponentService's
 // ComponentStore) so the delete guard can be unit-tested without Postgres;
 // *repository.ServiceRepository satisfies it as-is.
@@ -51,10 +51,10 @@ type ServiceStore interface {
 	FindByServiceTreeID(uuid.UUID, common.Pagination) ([]models.Service, int64, error)
 }
 
-// ServiceService is the application service for catalog ServiceNode rows
+// Catalog is the application service for catalog ServiceNode rows
 // (业务服务节点 under an org's service tree). The "Service" in the name is the
 // layered-architecture suffix, distinct from the domain ServiceNode type.
-type ServiceService struct {
+type Catalog struct {
 	repo       ServiceStore
 	runCounter ActiveRunCounter
 	treeLookup ServiceTreeLookup
@@ -64,12 +64,12 @@ type ServiceService struct {
 	cascader *cascade.Deleter
 }
 
-func NewServiceService(repo ServiceStore, runCounter ActiveRunCounter, treeLookup ServiceTreeLookup) *ServiceService {
-	return &ServiceService{repo: repo, runCounter: runCounter, treeLookup: treeLookup}
+func NewCatalog(repo ServiceStore, runCounter ActiveRunCounter, treeLookup ServiceTreeLookup) *Catalog {
+	return &Catalog{repo: repo, runCounter: runCounter, treeLookup: treeLookup}
 }
 
 // WithCascade 装配域内级联删除器（main.go 在 DB 就绪后调用）。
-func (s *ServiceService) WithCascade(d *cascade.Deleter) *ServiceService {
+func (s *Catalog) WithCascade(d *cascade.Deleter) *Catalog {
 	s.cascader = d
 	return s
 }
@@ -83,13 +83,13 @@ func (s *ServiceService) WithCascade(d *cascade.Deleter) *ServiceService {
 //
 // treeLookup==nil 时退回不校验（兼容脱库/未装配路径，与 Delete 的 runCounter
 // 守卫同口径）；ServiceTreeID==uuid.Nil 单独报 400。
-func (s *ServiceService) Create(svc *models.Service) error {
+func (s *Catalog) Create(svc *models.Service) error {
 	if svc.ServiceTreeID == uuid.Nil {
 		return common.DomainError(common.KindService, http.StatusBadRequest, 2,
 			"serviceTreeId is required")
 	}
 	if s.treeLookup != nil {
-		ok, err := s.treeLookup.ServiceTreeExists(svc.ServiceTreeID)
+		ok, err := s.treeLookup.TreeExists(svc.ServiceTreeID)
 		if err != nil {
 			return err
 		}
@@ -101,9 +101,9 @@ func (s *ServiceService) Create(svc *models.Service) error {
 	return s.repo.Create(svc)
 }
 
-func (s *ServiceService) Get(id uuid.UUID) (*models.Service, error) { return s.repo.GetByID(id) }
+func (s *Catalog) Get(id uuid.UUID) (*models.Service, error) { return s.repo.GetByID(id) }
 
-func (s *ServiceService) ListByServiceTree(treeID uuid.UUID, p common.Pagination) ([]models.Service, int64, error) {
+func (s *Catalog) ListByServiceTree(treeID uuid.UUID, p common.Pagination) ([]models.Service, int64, error) {
 	return s.repo.FindByServiceTreeID(treeID, p)
 }
 
@@ -113,20 +113,20 @@ func (s *ServiceService) ListByServiceTree(treeID uuid.UUID, p common.Pagination
 // 存在的意义是替调用方省一跳：服务树是 org 的 1:1 影子，前端若只有
 // `/service-trees/:id/services`，每展开一个组织都要先 `GET /orgs/:id/service-tree`
 // 拿到树 id 再列服务。懒加载恰好是"每展开一次多一跳"的场景，省掉的正是这一跳。
-func (s *ServiceService) ListByOrg(orgID uuid.UUID, p common.Pagination) ([]models.Service, int64, error) {
+func (s *Catalog) ListByOrg(orgID uuid.UUID, p common.Pagination) ([]models.Service, int64, error) {
 	if s.treeLookup == nil {
 		// 构造期漏装配会在这里变成 nil panic —— 显式报 500 而不是崩进程。
 		return nil, 0, common.DomainError(common.KindCatalog, http.StatusInternalServerError, 3,
 			"catalog: service-tree lookup is not configured")
 	}
-	treeID, err := s.treeLookup.ServiceTreeIDByOrg(orgID)
+	treeID, err := s.treeLookup.TreeIDByOrg(orgID)
 	if err != nil {
 		return nil, 0, err
 	}
 	return s.repo.FindByServiceTreeID(treeID, p)
 }
 
-func (s *ServiceService) Update(id uuid.UUID, svc *models.Service) error {
+func (s *Catalog) Update(id uuid.UUID, svc *models.Service) error {
 	svc.ID = id
 	return s.repo.Update(svc)
 }
@@ -142,7 +142,7 @@ func (s *ServiceService) Update(id uuid.UUID, svc *models.Service) error {
 //
 // 活跃运行判定与级联删除现处于**同一事务**（STATUS §2 #12）：fast-path 即时 409 +
 // 级联事务内 guard 复检，并发新起的 run 会被 guard 看到、整事务回滚。
-func (s *ServiceService) Delete(id uuid.UUID) error {
+func (s *Catalog) Delete(id uuid.UUID) error {
 	if s.runCounter != nil {
 		n, err := s.runCounter.CountActiveByService(id, activePhases)
 		if err != nil {

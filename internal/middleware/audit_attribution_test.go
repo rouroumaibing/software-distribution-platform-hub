@@ -13,7 +13,7 @@ import (
 // ui-12 5.4 组件级审计下沉：审计行写时反规范化所属组件 + 读端点双通道鉴权。
 // 复用 rbac_test.go 的 fakeLocator（单一 componentID + err 注入）。
 
-func newAuditRouter(sink AuditSink, loc Locator) *gin.Engine {
+func newAuditRouter(sink AuditSink, loc ResourceLocator) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
@@ -46,16 +46,16 @@ func TestAuditMiddleware_DenormalizesComponent(t *testing.T) {
 	if len(sink.entries) != 5 {
 		t.Fatalf("expected 5 audit entries, got %d", len(sink.entries))
 	}
-	// components 直取资源自身 id；pipelines/runs 经 Locator 回查 —— 两类
-	// 来源必须能区分（components 行不等恒等于 Locator 结果）。
+	// components 直取资源自身 id；pipelines/runs 经 ResourceLocator 回查 —— 两类
+	// 来源必须能区分（components 行不等恒等于 ResourceLocator 结果）。
 	if sink.entries[0].ComponentID == nil || *sink.entries[0].ComponentID != compID {
 		t.Errorf("components 资源应直取自身为归属组件，得到 %v", sink.entries[0].ComponentID)
 	}
 	if sink.entries[1].ComponentID == nil || *sink.entries[1].ComponentID != locatedComp {
-		t.Errorf("pipelines 资源应经 Locator 回查归属组件，得到 %v", sink.entries[1].ComponentID)
+		t.Errorf("pipelines 资源应经 ResourceLocator 回查归属组件，得到 %v", sink.entries[1].ComponentID)
 	}
 	if sink.entries[2].ComponentID == nil || *sink.entries[2].ComponentID != locatedComp {
-		t.Errorf("runs 资源应经 Locator 回查归属组件，得到 %v", sink.entries[2].ComponentID)
+		t.Errorf("runs 资源应经 ResourceLocator 回查归属组件，得到 %v", sink.entries[2].ComponentID)
 	}
 	if sink.entries[3].ComponentID != nil {
 		t.Errorf("未知资源类型不应归属，得到 %v", sink.entries[3].ComponentID)
@@ -70,7 +70,7 @@ func TestAuditMiddleware_LocatorFailureStaysUnattributed(t *testing.T) {
 	r := newAuditRouter(sink, &fakeLocator{err: errNoLocator})
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/runs/22222222-2222-2222-2222-222222222222/cancel", nil))
 	if len(sink.entries) != 1 || sink.entries[0].ComponentID != nil {
-		t.Fatalf("Locator 失败应留空归属（best-effort，不影响写行），得到 %+v", sink.entries)
+		t.Fatalf("ResourceLocator 失败应留空归属（best-effort，不影响写行），得到 %+v", sink.entries)
 	}
 }
 

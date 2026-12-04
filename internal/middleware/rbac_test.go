@@ -55,7 +55,7 @@ func (l *fakeLocator) ComponentOfRun(id uuid.UUID) (uuid.UUID, error) {
 // otherwise a subject is stamped so the middleware has an identity to work
 // with. The concrete value is irrelevant — these tests are about *which
 // component* the binding is checked against, not about who is asking.
-func exercise(t *testing.T, req Requirement, loc Locator, checker PermissionChecker, subjectSeed uuid.UUID, pathValue string) *httptest.ResponseRecorder {
+func exercise(t *testing.T, req Requirement, loc ResourceLocator, checker PermissionChecker, subjectSeed uuid.UUID, pathValue string) *httptest.ResponseRecorder {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	r := gin.New()

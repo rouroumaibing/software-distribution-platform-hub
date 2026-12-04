@@ -32,16 +32,16 @@ type createTreeLookup struct {
 	err    error
 }
 
-func (l *createTreeLookup) ServiceTreeIDByOrg(orgID uuid.UUID) (uuid.UUID, error) {
+func (l *createTreeLookup) TreeIDByOrg(orgID uuid.UUID) (uuid.UUID, error) {
 	return uuid.Nil, nil
 }
-func (l *createTreeLookup) ServiceTreeExists(treeID uuid.UUID) (bool, error) {
+func (l *createTreeLookup) TreeExists(treeID uuid.UUID) (bool, error) {
 	return l.exists, l.err
 }
 
 func TestCreate_RejectsUnknownServiceTree(t *testing.T) {
 	store := &createStore{}
-	svc := NewServiceService(store, nil, &createTreeLookup{exists: false})
+	svc := NewCatalog(store, nil, &createTreeLookup{exists: false})
 
 	err := svc.Create(&models.Service{ServiceTreeID: uuid.New(), Key: "svc-x", Name: "Svc X"})
 	ae, ok := err.(*common.APIError)
@@ -58,7 +58,7 @@ func TestCreate_RejectsUnknownServiceTree(t *testing.T) {
 
 func TestCreate_AcceptsLiveServiceTree(t *testing.T) {
 	store := &createStore{}
-	svc := NewServiceService(store, nil, &createTreeLookup{exists: true})
+	svc := NewCatalog(store, nil, &createTreeLookup{exists: true})
 
 	if err := svc.Create(&models.Service{ServiceTreeID: uuid.New(), Key: "svc-y", Name: "Svc Y"}); err != nil {
 		t.Fatalf("want success for a live service tree, got %v", err)

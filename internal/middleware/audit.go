@@ -49,9 +49,9 @@ type AuditSink interface {
 //
 // loc is optional: when wired, each mutating row is denormalized with the
 // owning component id (ui-12 5.4 组件级审计下沉) — "components" resources are
-// their own owner; "pipelines"/"runs" resolve through the same Locator the
+// their own owner; "pipelines"/"runs" resolve through the same ResourceLocator the
 // RBAC route guards use. Unresolvable rows simply stay unattributed.
-func AuditMiddleware(sink AuditSink, loc Locator) gin.HandlerFunc {
+func AuditMiddleware(sink AuditSink, loc ResourceLocator) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Next()
 
@@ -89,7 +89,7 @@ func AuditMiddleware(sink AuditSink, loc Locator) gin.HandlerFunc {
 // owning component, best-effort: unknown resource types, non-UUID ids and
 // locator failures all yield nil (row stays unattributed — attribution feeds
 // the component-scope audit view, not any gate).
-func auditComponentOf(loc Locator, resourceType, resourceID string) *uuid.UUID {
+func auditComponentOf(loc ResourceLocator, resourceType, resourceID string) *uuid.UUID {
 	if loc == nil || resourceID == "" {
 		return nil
 	}

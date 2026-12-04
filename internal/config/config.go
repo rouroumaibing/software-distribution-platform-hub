@@ -315,24 +315,8 @@ func Load() *Config {
 	rps := strictFloat("HUB_RATE_LIMIT_RPS", 0, &issues)
 	burstDefault := int(rps*2) + 1
 	burst := strictInt("HUB_RATE_LIMIT_BURST", burstDefault, &issues)
-
-	mode := AuthMode(strings.TrimSpace(getenv("SDP_AUTH_MODE", "")))
-	if mode == "" {
-		if os.Getenv("KEYCLOAK_ISSUER") == "" {
-			mode = AuthModeDev
-		} else {
-			mode = AuthModeOIDC
-		}
-	}
-
-	var corsOrigins []string
-	if raw := os.Getenv("HUB_CORS_ORIGINS"); raw != "" {
-		for _, part := range strings.Split(raw, ",") {
-			if trimmed := strings.TrimSpace(part); trimmed != "" {
-				corsOrigins = append(corsOrigins, trimmed)
-			}
-		}
-	}
+	mode := parseAuthMode()
+	corsOrigins := parseCORSOrigins()
 
 	return &Config{
 		Addr:                      getenv("HUB_ADDR", ":8080"),
@@ -439,6 +423,32 @@ func Load() *Config {
 
 		parseIssues: issues,
 	}
+}
+
+// parseAuthMode resolves the auth mode: explicit SDP_AUTH_MODE wins; without
+// it, dev mode when no Keycloak issuer is configured, OIDC otherwise.
+func parseAuthMode() AuthMode {
+	mode := AuthMode(strings.TrimSpace(getenv("SDP_AUTH_MODE", "")))
+	if mode == "" {
+		if os.Getenv("KEYCLOAK_ISSUER") == "" {
+			return AuthModeDev
+		}
+		return AuthModeOIDC
+	}
+	return mode
+}
+
+// parseCORSOrigins splits the comma-separated allowlist, dropping empties.
+func parseCORSOrigins() []string {
+	var origins []string
+	if raw := os.Getenv("HUB_CORS_ORIGINS"); raw != "" {
+		for _, part := range strings.Split(raw, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				origins = append(origins, trimmed)
+			}
+		}
+	}
+	return origins
 }
 
 // Validate checks parsed values and explicit-mode invariants. The hub calls

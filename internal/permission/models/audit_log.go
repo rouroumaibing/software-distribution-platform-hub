@@ -23,7 +23,7 @@ type AuditLog struct {
 	Result       string    `gorm:"size:16" json:"result"` // success | failure
 	StatusCode   int       `json:"statusCode"`
 	// 反规范化归属（ui-12 5.4 组件级审计下沉）：写行时由 audit 中间件经
-	// Locator 把 resourceID 映射到所属组件（components 直取 / pipelines、
+	// ResourceLocator 把 resourceID 映射到所属组件（components 直取 / pipelines、
 	// runs 回查）；映射不到留空 —— 组件管理员按本组件过滤查询时只见归属行。
 	ComponentID *uuid.UUID `gorm:"type:uuid;index" json:"componentId,omitempty"`
 	Detail      string     `gorm:"type:text" json:"detail,omitempty"`

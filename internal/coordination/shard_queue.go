@@ -72,11 +72,11 @@ func (o *QueueOptions) fill() {
 	}
 }
 
-// ShardQueueManager owns one bounded queue per assigned shard plus the refill
+// ShardTaskPump owns one bounded queue per assigned shard plus the refill
 // and consume loops. Assignments arrive from the coordinator each renewal
 // tick; any epoch change rebuilds the queues because the projection is
 // rebuilt from the DB on the next refill.
-type ShardQueueManager struct {
+type ShardTaskPump struct {
 	src      ShardSource
 	consumer TaskConsumer
 	opts     QueueOptions
@@ -89,14 +89,14 @@ type ShardQueueManager struct {
 	cancel context.CancelFunc
 }
 
-// NewShardQueueManager builds the manager; loops start via Start.
-func NewShardQueueManager(src ShardSource, consumer TaskConsumer, opts QueueOptions) *ShardQueueManager {
+// NewShardTaskPump builds the manager; loops start via Start.
+func NewShardTaskPump(src ShardSource, consumer TaskConsumer, opts QueueOptions) *ShardTaskPump {
 	opts.fill()
-	return &ShardQueueManager{src: src, consumer: consumer, opts: opts}
+	return &ShardTaskPump{src: src, consumer: consumer, opts: opts}
 }
 
 // Start launches the refill and consume loops; idempotent.
-func (m *ShardQueueManager) Start(ctx context.Context) {
+func (m *ShardTaskPump) Start(ctx context.Context) {
 	m.mu.Lock()
 	if m.cancel != nil {
 		m.mu.Unlock()
@@ -110,7 +110,7 @@ func (m *ShardQueueManager) Start(ctx context.Context) {
 }
 
 // Stop cancels both loops; safe to call multiple times.
-func (m *ShardQueueManager) Stop() {
+func (m *ShardTaskPump) Stop() {
 	m.mu.Lock()
 	cancel := m.cancel
 	m.cancel = nil
@@ -123,7 +123,7 @@ func (m *ShardQueueManager) Stop() {
 // SetAssignment swaps the shard set and mapping epoch (§2.5): any epoch or
 // shard-set change clears all queues — the projection is rebuilt from the DB
 // on the next refill, so clearing never loses work.
-func (m *ShardQueueManager) SetAssignment(shards []int, epoch uint64) {
+func (m *ShardTaskPump) SetAssignment(shards []int, epoch uint64) {
 	sorted := append([]int(nil), shards...)
 	sort.Ints(sorted)
 	m.mu.Lock()
@@ -140,7 +140,7 @@ func (m *ShardQueueManager) SetAssignment(shards []int, epoch uint64) {
 }
 
 // refillLoop re-lists due work on the refill cadence until ctx is cancelled.
-func (m *ShardQueueManager) refillLoop(ctx context.Context) {
+func (m *ShardTaskPump) refillLoop(ctx context.Context) {
 	ticker := time.NewTicker(m.opts.RefillInterval)
 	defer ticker.Stop()
 	for {
@@ -156,7 +156,7 @@ func (m *ShardQueueManager) refillLoop(ctx context.Context) {
 // refillOnce tops the queues up to capacity. A full queue means the refill
 // requests less (or nothing); the skipped due rows remain in the DB and are
 // picked up on a later pass.
-func (m *ShardQueueManager) refillOnce(ctx context.Context) {
+func (m *ShardTaskPump) refillOnce(ctx context.Context) {
 	m.mu.Lock()
 	shards := append([]int(nil), m.shards...)
 	free := 0
@@ -189,7 +189,7 @@ func (m *ShardQueueManager) refillOnce(ctx context.Context) {
 
 // consumeLoop pops one item per tick, rotating across shards — one global
 // rate cap with even per-shard pacing.
-func (m *ShardQueueManager) consumeLoop(ctx context.Context) {
+func (m *ShardTaskPump) consumeLoop(ctx context.Context) {
 	interval := time.Duration(float64(time.Second) / float64(m.opts.ConsumeRate))
 	if interval <= 0 {
 		interval = time.Millisecond
@@ -210,7 +210,7 @@ func (m *ShardQueueManager) consumeLoop(ctx context.Context) {
 
 // popNext scans the shard set round-robin and returns the first ready item,
 // advancing the cursor so successive pops walk all shards evenly.
-func (m *ShardQueueManager) popNext() (TaskRef, bool) {
+func (m *ShardTaskPump) popNext() (TaskRef, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n := len(m.shards)
@@ -234,7 +234,7 @@ func (m *ShardQueueManager) popNext() (TaskRef, bool) {
 
 // consume runs the consumer outside the manager lock. Failures are dropped
 // from memory only — never re-enqueued (§2.5).
-func (m *ShardQueueManager) consume(ctx context.Context, ref TaskRef) {
+func (m *ShardTaskPump) consume(ctx context.Context, ref TaskRef) {
 	cctx, cancel := ctx, context.CancelFunc(func() {})
 	if m.opts.ConsumeTimeout > 0 {
 		cctx, cancel = context.WithTimeout(ctx, m.opts.ConsumeTimeout)

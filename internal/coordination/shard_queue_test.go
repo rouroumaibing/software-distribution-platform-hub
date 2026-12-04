@@ -69,7 +69,7 @@ func TestRefillAndRoundRobinEvenConsumption(t *testing.T) {
 		ShardTask{Shard: 1, Ref: "b"},
 		ShardTask{Shard: 1, Ref: "d"},
 	)
-	m := NewShardQueueManager(src, &fakeConsumer{}, QueueOptions{ConsumeRate: 1000})
+	m := NewShardTaskPump(src, &fakeConsumer{}, QueueOptions{ConsumeRate: 1000})
 	m.SetAssignment([]int{0, 1}, 1)
 
 	m.refillOnce(context.Background())
@@ -101,7 +101,7 @@ func TestConsumeFailureNotReenqueuedUntilRefill(t *testing.T) {
 		ShardTask{Shard: 1, Ref: "good"},
 	)
 	cons := &fakeConsumer{failRefs: map[string]bool{"bad": true}}
-	m := NewShardQueueManager(src, cons, QueueOptions{ConsumeRate: 1000})
+	m := NewShardTaskPump(src, cons, QueueOptions{ConsumeRate: 1000})
 	m.SetAssignment([]int{0, 1}, 1)
 	ctx := context.Background()
 
@@ -134,7 +134,7 @@ func TestRefillRespectsCapacity(t *testing.T) {
 		tasks = append(tasks, ShardTask{Shard: 0, Ref: r})
 	}
 	src.setTasks(tasks...)
-	m := NewShardQueueManager(src, &fakeConsumer{}, QueueOptions{Capacity: 2, ConsumeRate: 1000})
+	m := NewShardTaskPump(src, &fakeConsumer{}, QueueOptions{Capacity: 2, ConsumeRate: 1000})
 	m.SetAssignment([]int{0}, 1)
 	ctx := context.Background()
 
@@ -159,7 +159,7 @@ func TestRefillRespectsCapacity(t *testing.T) {
 func TestEpochChangeClearsQueues(t *testing.T) {
 	src := &fakeSource{}
 	src.setTasks(ShardTask{Shard: 0, Ref: "a"})
-	m := NewShardQueueManager(src, &fakeConsumer{}, QueueOptions{ConsumeRate: 1000})
+	m := NewShardTaskPump(src, &fakeConsumer{}, QueueOptions{ConsumeRate: 1000})
 	m.SetAssignment([]int{0}, 1)
 	m.refillOnce(context.Background())
 

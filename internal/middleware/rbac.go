@@ -14,7 +14,7 @@ var (
 	errNoSubject = errors.New("no RBAC subject on context")
 	errForbidden = errors.New("insufficient permission")
 	errNoParam   = errors.New("route has no resource id path parameter")
-	errNoLocator = errors.New("route carries a non-component id but no Locator is wired")
+	errNoLocator = errors.New("route carries a non-component id but no ResourceLocator is wired")
 )
 
 // Resource names what kind of id a guarded route carries in its path. Most
@@ -36,10 +36,10 @@ const (
 	ResourceRun Resource = "run"
 )
 
-// Locator resolves the ids of non-component resources to the component that
+// ResourceLocator resolves the ids of non-component resources to the component that
 // owns them. RequirePermission only needs it for ResourcePipeline /
 // ResourceRun; ResourceComponent never calls it.
-type Locator interface {
+type ResourceLocator interface {
 	ComponentOfPipeline(pipelineID uuid.UUID) (uuid.UUID, error)
 	ComponentOfRun(runID uuid.UUID) (uuid.UUID, error)
 }
@@ -83,7 +83,7 @@ type Requirement struct {
 // this) and authorization (what can they do on this specific component) are
 // different concerns, and every module's handler decides its own required
 // permission per route rather than one global policy.
-func RequirePermission(checker PermissionChecker, loc Locator, req Requirement) gin.HandlerFunc {
+func RequirePermission(checker PermissionChecker, loc ResourceLocator, req Requirement) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		subject, ok := CurrentSubject(c)
 		if !ok {
@@ -164,7 +164,7 @@ func resourceID(c *gin.Context, param string) (uuid.UUID, error) {
 // locateComponent maps a parsed resource id onto the component whose binding
 // authorizes the request. ResourceComponent needs no lookup — the id already
 // IS the component id.
-func locateComponent(loc Locator, res Resource, id uuid.UUID) (uuid.UUID, error) {
+func locateComponent(loc ResourceLocator, res Resource, id uuid.UUID) (uuid.UUID, error) {
 	switch res {
 	case ResourcePipeline:
 		if loc == nil {
