@@ -9,7 +9,7 @@
 #   错误、全都在启动时才爆。故把"真库跑一遍"固化成脚本，作为迁移类改动的前置门禁。
 #
 # 验证的路径:
-#   Path A 全新安装（= deploy-local.sh 的实际路径）
+#   Path A 全新安装（= pytest 部署用例的实际路径）
 #     AutoMigrate ──► migrations/0006..0016
 #   Path B 老库升级（= 已上线环境升到新版）
 #     migrations/0001..0005 ──► 灌旧数据 ──► migrations/0015 ──► AutoMigrate ──► 0006..0016

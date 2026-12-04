@@ -42,14 +42,14 @@ AutoMigrate 的特性决定了这条分工：**它只加不删**（不删列、�
 
 ## 3. 两条受支持的路径
 
-### Path A —— 全新安装（= `deploy-local.sh` 的实际路径）
+### Path A —— 全新安装（= pytest 部署用例的实际路径）
 
 ```
 起 Postgres ──► 启动 hub（AutoMigrate 建 33 张表）──► psql 0006..0020（全部空操作）
                                                             └─ 也可跑 cmd/hub/conf/import.sh 灌演示数据
 ```
 
-`deploy-local.sh` 本身**不跑 migrations**：全新库里 AutoMigrate 已经给出正确 schema，
+pytest 部署用例本身**不跑 migrations**：全新库里 AutoMigrate 已经给出正确 schema，
 `0006`–`0020` 只是幂等的收敛脚本。
 
 ### Path B —— 老库升级（已上线环境升到新版）

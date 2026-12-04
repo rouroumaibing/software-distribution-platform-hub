@@ -947,7 +947,7 @@ run_stock() {
 # 镜像（工具内置，见 runner build/runner/images/Dockerfile），随组件包部署链
 # 自推入 registry，无独立备货面。
 #
-# tar 命名约定（public-images/ 单一真源，local-kind-dev 与 prod-deployment 共用）：
+# tar 命名约定（public-images/ 单一真源，env 仓与生产备货共用）：
 #   镜像完整引用中的 "/" 编码为 "__"、name 与 tag 间的 ":" 编码为最后一个 "_"；
 #   例：bitnamilegacy__harbor-core_2.13.2-debian-12-r3.tar -> bitnamilegacy/harbor-core:2.13.2-debian-12-r3
 #       quay.io__keycloak__keycloak_26.7.4.tar             -> quay.io/keycloak/keycloak:26.7.4

@@ -53,7 +53,7 @@ type bootstrapBindingStore interface {
 // is called on every component create (owner auto-binding) and on every
 // authorized request (owner override) — a missing built-in therefore denies
 // every component-scoped route, which is why seeding must not depend on a
-// manual SQL import that deploy-local.sh never runs.
+// manual SQL import that the deployment case never runs.
 const (
 	BuiltinComponentViewerRoleName   = "component-viewer"
 	BuiltinComponentEditorRoleName   = "component-editor"

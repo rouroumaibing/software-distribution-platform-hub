@@ -183,7 +183,7 @@ func main() {
 	// auto-binding on component create and the owner override on every
 	// authorized request both resolve "component-admin" by name; without this
 	// seed a rebuilt env denies every component-scoped route (09 SQL is not
-	// imported by deploy-local.sh). Idempotent and fatal on failure, same as
+	// imported by the deployment case). Idempotent and fatal on failure, same as
 	// the platform-role seed.
 	if err := permissionsvc.EnsureBuiltinComponentRoles(componentRoleRepo); err != nil {
 		applog.Fatalf("hub: ensure builtin component roles: %v", err)

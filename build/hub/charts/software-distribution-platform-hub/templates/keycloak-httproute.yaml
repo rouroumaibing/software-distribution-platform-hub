@@ -9,7 +9,7 @@
 # OIDC 正式链路走 https；keycloak 后端以 args 显式 --https-certificate-file 起 HTTPS（8443），
 # 由下方 BackendTLSPolicy 用 hub-keycloak-tls 校验（见 hub values.yaml 的 keycloak.args）。
 #
-# Gateway（GatewayClass/EnvoyProxy/Gateway）归运行方/本地脚手架（local-kind-dev/deploy/gateway-sdp.yaml，
+# Gateway（GatewayClass/EnvoyProxy/Gateway）由运行方持有（pytest 部署用例内嵌模板，
 # 不随仓分发），本 chart 按名字引用（gatewayRoute.name，可 --set 覆盖）——保持独立可装：
 # 没有网关时本路由只是 Pending，不影响 hub/keycloak 自身运行。
 apiVersion: gateway.networking.k8s.io/v1

@@ -5,7 +5,7 @@
 # 共用同一 Gateway（sdp-gateway）与同一对外主机 www.sdpworkflow.com；
 # 两条规则：/api（console/用户面 API）与 /gateway（runner 回流通道——集群外 runner
 # 经网关回连 hub，与 /api 同一 BackendTLSPolicy 后端）。
-# Gateway（GatewayClass/EnvoyProxy/Gateway）归运行方/本地脚手架（local-kind-dev/deploy/gateway-sdp.yaml，
+# Gateway（GatewayClass/EnvoyProxy/Gateway）由运行方持有（pytest 部署用例内嵌模板，
 # 不随仓分发），本 chart 按名字引用（gatewayRoute.name，可 --set 覆盖）——保持独立可装：
 # 没有网关时本路由只是 Pending，不影响 hub 自身运行。
 # parentRefs 不指定 sectionName => 同时挂 http/https listener。

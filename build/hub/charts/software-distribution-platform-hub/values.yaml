@@ -165,14 +165,14 @@ packageVersions:
 # 对外路由（Envoy Gateway / Gateway API）：本 chart 带两条 HTTPRoute ——
 #   - templates/httproute.yaml：hub API 路由（PathPrefix /api -> hub svc:8080，ClusterIP 明文后端）；
 #   - templates/keycloak-httproute.yaml：keycloak 路由（/keycloak 前缀 -> hub-keycloak-http:80）。
-# Gateway 级资源（GatewayClass/EnvoyProxy/Gateway）归运行方/本地脚手架（local-kind-dev/deploy/，
+# Gateway 级资源（GatewayClass/EnvoyProxy/Gateway）由运行方持有（pytest 部署用例 / env 仓，
 # 不随仓分发）——本 chart 按名字引用，保持独立可装；名字可 helm --set gatewayRoute.name=... 覆盖。
 gatewayRoute:
   enabled: true
   name: sdp-gateway
   hostname: www.sdpworkflow.com
   # BackendTLSPolicy 校验 hub 后端证书用的 CA secret（与 console 同构：generic 三 key）。
-  # 由 deploy-local.sh 基于 cert-build 的 hub 证书创建；生产由运维手工创建。
+  # 由 pytest 部署用例基于 cert-build 的 hub 证书创建；生产由运维手工创建。
   caSecretName: "hub-tls"
   # /gateway 规则的 stream idle 超时（BackendTrafficPolicy，挂该 rule）：runner 回流
   # WS 长连允许的最大静默期，超过即被网关掐断。默认继承 listener 5m，显式拉长为 1h
@@ -199,7 +199,7 @@ keycloak:
     # 可替换后端（与 basic chart 的 imageAddr 同级设计）：目标仓库不可达时整组覆盖，
     # 例 --set keycloak.image.repository=swr.cn-north-4.myhuaweicloud.com/<project>/keycloak
     # （tag 沿用此处版本；部署用例经 helm_extra_sets / helm --set 直接覆盖 repository）。
-    # 默认走 harbor（deploy-local.sh 预推 + 节点从 harbor 拉，标准 443 三方一致）。
+    # 默认走 harbor（部署用例预推 + 节点从 harbor 拉，标准 443 三方一致）。
     repository: harbor.sdpworkflow.com/sdp/keycloak
     tag: "26.7.4"
   # 对外前端地址（KC26 hostname v2 支持完整 URL，含 scheme/port/路径）：设了它 issuer 与所有
