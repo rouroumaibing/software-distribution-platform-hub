@@ -7,11 +7,19 @@
 //   - LOG_FILE: if set, logs rotate to this file via lumberjack; otherwise they
 //     go to stderr (suitable for container stdout capture).
 //   - LOG_LEVEL: silent | error | warn | info | debug → klog verbosity (-v).
+//   - LOG_FORMAT: text (default) | json. JSON 模式是 O-35 的统一采集 schema：
+//     单行 JSON {"time","level","component","scope","msg"}，time=RFC3339、
+//     scope=klog 头部的 file:line（采集侧可聚合成包路径）。runner 侧
+//     pkg/logging 保持同 schema（component=runner）。trace_id 为预留字段：
+//     运行级关联 ID 尚无统一注入点，缺省不输出。
 package logger
 
 import (
+	"encoding/json"
 	"flag"
 	"os"
+	"strings"
+	"time"
 
 	"gopkg.in/natefinch/lumberjack.v2"
 	"k8s.io/klog/v2"
@@ -25,14 +33,38 @@ func Init() {
 	fs := flag.NewFlagSet("klog", flag.ContinueOnError)
 	klog.InitFlags(fs)
 
+	jsonOut := strings.EqualFold(os.Getenv("LOG_FORMAT"), "json")
+
+	if jsonOut {
+		// one_output=false（klog 默认）会让 Warning/Error 经 fallthrough 依次
+		// 写 file[当前档] 与 file[Info]——SetOutput 把所有档都指向同一 writer，
+		// 每条日志即重复两行；one_output=true 恢复单投递（flags 绑定 klog
+		// 全局状态，任意 flagset 上设置都生效）。
+		_ = fs.Set("one_output", "true")
+	}
+
 	if lf := os.Getenv("LOG_FILE"); lf != "" {
-		klog.SetOutput(&lumberjack.Logger{
+		w := &lumberjack.Logger{
 			Filename:   lf,
 			MaxSize:    50, // MB per file
 			MaxBackups: 20,
 			MaxAge:     28, // days
 			Compress:   true,
-		})
+		}
+		if jsonOut {
+			klog.SetOutput(&jsonLineWriter{out: w, component: "hub"})
+		} else {
+			klog.SetOutput(w)
+		}
+	} else if jsonOut {
+		// 无 LOG_FILE 时 klog 默认直写 stderr；JSON 模式必须经包装器改写行格式，
+		// 否则容器 stdout 采集到的是 klog 文本头。
+		klog.SetOutput(&jsonLineWriter{out: os.Stderr, component: "hub"})
+	}
+	if jsonOut {
+		// SetOutput 只换 output 目标；toStderr 仍 true 会绕过 writer 直写
+		// stderr——必须同时 LogToStderr(false) 才真正走 JSON 包装器。
+		klog.LogToStderr(false)
 	}
 
 	if lvl := os.Getenv("LOG_LEVEL"); lvl != "" {
@@ -80,3 +112,71 @@ func Fatalf(format string, args ...any) { klog.Fatalf(format, args...) }
 
 // Flush flushes any buffered log lines. Call before process exit.
 func Flush() { klog.Flush() }
+
+// jsonLineWriter wraps a writer and rewrites each klog-formatted line into
+// the O-35 single-line JSON schema. Severity is recovered from the leading
+// klog I/W/E/F prefix; scope comes from the header's file:line tail.
+type jsonLineWriter struct {
+	out       writer
+	component string
+}
+
+// writer is the minimal io.Writer surface jsonLineWriter needs (keeps the
+// struct testable without lumberjack).
+type writer interface {
+	Write(p []byte) (int, error)
+}
+
+func (w *jsonLineWriter) Write(p []byte) (int, error) {
+	if _, err := w.out.Write(renderJSONLine(w.component, p)); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// renderJSONLine converts one klog text line into the unified JSON schema.
+// Unparsable lines fall back to level=info with the raw text as msg — 采集侧
+// 宁可收到宽松字段也不能丢行。
+func renderJSONLine(component string, line []byte) []byte {
+	text := strings.TrimSpace(string(line))
+	level := "info"
+	if len(text) >= 1 {
+		switch text[0] {
+		case 'I':
+			level = "info"
+		case 'W':
+			level = "warn"
+		case 'E', 'F':
+			level = "error"
+		}
+	}
+	msg, scope := splitKlogLine(text)
+	rec := map[string]string{
+		"time":      time.Now().UTC().Format(time.RFC3339),
+		"level":     level,
+		"component": component,
+		"scope":     scope,
+		"msg":       msg,
+	}
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return []byte(text + "\n")
+	}
+	return append(b, '\n')
+}
+
+// splitKlogLine peels the klog header (Lmmdd hh:mm:ss.uuuuuu threadid file:line]
+// ...) off and recovers the caller scope from the file:line tail.
+func splitKlogLine(text string) (msg, scope string) {
+	idx := strings.Index(text, "] ")
+	if idx < 0 {
+		return text, ""
+	}
+	header := text[:idx]
+	rest := text[idx+2:]
+	// header tail after the last space = "file:line]"
+	if sp := strings.LastIndex(header, " "); sp >= 0 {
+		scope = strings.TrimSuffix(header[sp+1:], "]")
+	}
+	return rest, scope
+}

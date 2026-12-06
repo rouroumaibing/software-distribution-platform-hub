@@ -153,6 +153,8 @@ jobServiceAccount: sdp-deploy
 
 log:
   level: info
+  # json = O-35 统一采集 schema（单行 JSON）；空 = klog 文本（兼容旧行为）。
+  format: ""
 
 # 平台发布版本配套（ConfigMap package-versions 的取值来源）。
 # 由 build/hub/build.sh 按 build/hub/versions.yaml 在打包时渲染 —— 勿手改（改了会被构建覆盖）。

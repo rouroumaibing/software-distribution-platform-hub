@@ -95,6 +95,10 @@ spec:
               value: "postgres://{{ .Values.postgres.user }}:{{ .Values.postgres.pwd | urlquery }}@{{ .Values.postgres.host }}:{{ .Values.postgres.port }}/{{ .Values.postgres.dbname }}?sslmode={{ .Values.postgres.sslmode }}"
             - name: LOG_LEVEL
               value: {{ .Values.log.level }}
+            # O-35：json = 统一采集 schema（单行 {"time","level","component","scope","msg"}）；
+            # 空/text = klog 文本（兼容旧行为）。
+            - name: LOG_FORMAT
+              value: {{ .Values.log.format | default "" | quote }}
             - name: ARTIFACT_STORE_DRIVER
               value: {{ .Values.artifact.driver }}
             {{- if eq .Values.artifact.driver "s3" }}
