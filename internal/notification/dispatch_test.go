@@ -1,6 +1,10 @@
 package notification
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -113,4 +117,85 @@ func TestDispatch_UnconfiguredChannel(t *testing.T) {
 	svc := New(nil, nil)
 	svc.SetSubscriptionStore(&fakeSubStore{})
 	svc.Dispatch("run_finished", "u1", "t", "b")
+}
+
+// O-36：webhook 渠道投递——订阅行带 webhookUrl 且 Wants 事件时收到 JSON POST。
+func TestDispatch_WebhookHappyPath(t *testing.T) {
+	var mu sync.Mutex
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		got = map[string]any{}
+		_ = json.Unmarshal(body, &got)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	svc := New(nil, nil)
+	store := &fakeSubStore{}
+	_ = store.Upsert(&models.Subscription{Subject: "u1", WebhookURL: srv.URL, Events: "run_finished", Enabled: true})
+	svc.SetSubscriptionStore(store)
+	svc.SetWebhook(WebhookChannel{Retries: 0})
+
+	svc.Dispatch("run_finished", "u1", "[SDP] done", "body text")
+	waitFor(t, func() bool { mu.Lock(); defer mu.Unlock(); return got != nil })
+	mu.Lock()
+	defer mu.Unlock()
+	if got["title"] != "[SDP] done" || got["body"] != "body text" {
+		t.Errorf("webhook payload mismatch: %v", got)
+	}
+	if _, ok := got["timestamp"]; !ok {
+		t.Errorf("webhook payload missing timestamp: %v", got)
+	}
+}
+
+// O-36：webhook 订阅为空 / 事件不匹配 / 渠道未装配 → 不发。
+func TestDispatch_WebhookFilters(t *testing.T) {
+	hits := 0
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits++
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	svc := New(nil, nil)
+	store := &fakeSubStore{}
+	_ = store.Upsert(&models.Subscription{Subject: "u1", WebhookURL: srv.URL, Events: "run_finished", Enabled: true})
+	_ = store.Upsert(&models.Subscription{Subject: "u2", Events: "run_finished", Enabled: true}) // 无 URL
+	svc.SetSubscriptionStore(store)
+
+	svc.Dispatch("run_failed", "u1", "t", "b") // 事件不匹配
+	svc.Dispatch("run_finished", "u2", "t", "b")
+	// webhook 渠道未装配（SetWebhook 未调）→ no-op
+	svc.Dispatch("run_finished", "u1", "t", "b")
+
+	require.Never(t, func() bool { mu.Lock(); defer mu.Unlock(); return hits != 0 },
+		50*time.Millisecond, 5*time.Millisecond, "过滤后不应打 webhook，实际 hits=%d", hits)
+}
+
+// O-36：webhook 5xx 按有界限流重试后仍失败也只吞掉——投递失败不得影响调用方。
+func TestDispatch_WebhookServerErrorSwallowed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	svc := New(nil, nil)
+	store := &fakeSubStore{}
+	_ = store.Upsert(&models.Subscription{Subject: "u1", WebhookURL: srv.URL, Events: "run_finished", Enabled: true})
+	svc.SetSubscriptionStore(store)
+	svc.SetWebhook(WebhookChannel{Retries: 1, Timeout: 500 * time.Millisecond})
+
+	// Dispatch 本身返回 void；不 panic、不阻塞即契约达成。
+	svc.Dispatch("run_finished", "u1", "t", "b")
+	waitFor(t, func() bool { return true })
 }

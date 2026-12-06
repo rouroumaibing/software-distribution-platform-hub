@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -101,7 +102,7 @@ func (h *Handler) GetSubscription(c *gin.Context) {
 
 // PutSubscription godoc
 //
-//	@Summary	更新我的通知订阅（邮箱渠道 + 事件白名单 + 总开关）
+//	@Summary	更新我的通知订阅（邮箱/webhook 渠道 + 事件白名单 + 总开关）
 //	@Accept		json
 //	@Produce	json
 //	@Param		body	body	models.Subscription	true	"subject 字段忽略，取身份主体"
@@ -121,6 +122,14 @@ func (h *Handler) PutSubscription(c *gin.Context) {
 	if in.Email != "" && !strings.Contains(in.Email, "@") {
 		common.Fail(c, http.StatusBadRequest, errors.New("email 格式非法"))
 		return
+	}
+	// O-36：webhook 渠道入口校验——只收 http/https，防 SSRF 到非 web scheme。
+	if in.WebhookURL != "" {
+		u, err := url.Parse(in.WebhookURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			common.Fail(c, http.StatusBadRequest, errors.New("webhookUrl 必须是合法的 http/https URL"))
+			return
+		}
 	}
 	if err := validateEvents(in.Events); err != nil {
 		common.Fail(c, http.StatusBadRequest, err)

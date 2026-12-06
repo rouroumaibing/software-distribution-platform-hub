@@ -30,6 +30,6 @@ func (s *GormSubscriptionStore) Get(subject string) (models.Subscription, error)
 func (s *GormSubscriptionStore) Upsert(sub *models.Subscription) error {
 	return s.db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "subject"}},
-		DoUpdates: clause.AssignmentColumns([]string{"email", "events", "enabled", "updated_at"}),
+		DoUpdates: clause.AssignmentColumns([]string{"email", "webhook_url", "events", "enabled", "updated_at"}),
 	}).Create(sub).Error
 }

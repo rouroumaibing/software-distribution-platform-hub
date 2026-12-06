@@ -374,6 +374,9 @@ func main() {
 	} else {
 		notificationSvc.SetMailer(notification.NoopMailer{})
 	}
+	// O-36：webhook 渠道全局装配——投递与否由订阅行 webhookUrl 决定（无需
+	// 全局开关；PutSubscription 已校验 http/https scheme）。
+	notificationSvc.SetWebhook(notification.WebhookChannel{})
 
 	// Business-policy assembly lives in wire.go. Every optional collaborator
 	// and switch is passed at construction; nil no longer carries a meaning.

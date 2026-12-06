@@ -44,6 +44,7 @@ type Service struct {
 	reads     ReadCursor
 	subs      SubscriptionStore
 	mailer    Mailer
+	webhook   Channel
 }
 
 func New(approvals ApprovalSource, runs RunLinkSource) *Service {
@@ -78,6 +79,10 @@ func (s *Service) SetSubscriptionStore(store SubscriptionStore) { s.subs = store
 // SetMailer wires the email channel (nil or NoopMailer = 渠道未配置).
 func (s *Service) SetMailer(m Mailer) { s.mailer = m }
 
+// SetWebhook wires the webhook channel (O-36；nil = 渠道未配置。是否投递由
+// 订阅行自己的 webhookUrl 决定，渠道实例恒可全局装配).
+func (s *Service) SetWebhook(c Channel) { s.webhook = c }
+
 // SubscriptionOf reads the subject's subscription (zero-value = 未订阅).
 func (s *Service) SubscriptionOf(subject string) (models.Subscription, error) {
 	if s.subs == nil {
@@ -94,19 +99,28 @@ func (s *Service) UpsertSubscription(sub *models.Subscription) error {
 	return s.subs.Upsert(sub)
 }
 
-// Dispatch fans one platform event out to the subject's subscription channels.// Email is best-effort: send failures are logged and swallowed — the caller
-// (run status write / approval seeding) must never fail because mail did.
+// Dispatch fans one platform event out to the subject's subscription channels
+// (O-36：邮件 + webhook 按订阅行各自的地址/URL 独立投递). Every channel is
+// best-effort: send failures are logged and swallowed — the caller
+// (run status write / approval seeding) must never fail because delivery did.
 func (s *Service) Dispatch(evt, subject, title, body string) {
-	if s == nil || s.subs == nil || s.mailer == nil {
+	if s == nil || s.subs == nil {
 		return
 	}
 	sub, err := s.subs.Get(subject)
-	if err != nil || !sub.Enabled || sub.Email == "" || !sub.Wants(evt) {
+	if err != nil || !sub.Enabled || !sub.Wants(evt) {
 		return
 	}
-	go func(to, subj, msg string) {
-		_ = s.mailer.Send(to, subj, msg) // 失败仅留日志（log 在 service 顶部注入困难，安全吞掉）
-	}(sub.Email, title, body)
+	if s.mailer != nil && sub.Email != "" {
+		go func(to, subj, msg string) {
+			_ = s.mailer.Send(to, subj, msg) // 失败仅留日志（log 在 service 顶部注入困难，安全吞掉）
+		}(sub.Email, title, body)
+	}
+	if s.webhook != nil && sub.WebhookURL != "" {
+		go func(url, subj, msg string) {
+			_ = s.webhook.Send(url, subj, msg)
+		}(sub.WebhookURL, title, body)
+	}
 }
 
 // List 返回当前未读/待办通知。limit 越界时夹到 [1,100] 并默认 50。

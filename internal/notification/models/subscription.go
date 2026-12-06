@@ -9,8 +9,9 @@ import (
 // keeps no user table (D3), so the email address is declared BY the subject —
 // it is the destination the subject typed in, not a directory lookup.
 //
-// 决策 #5 收敛：本期渠道只做「邮件」；站内通知中心已存在
-// （聚合型、无需订阅），企业 IM/Webhook 渠道留作后续适配器插件。
+// 渠道形态（O-36 扩展）：邮件 + webhook 双渠道；站内通知中心已存在
+// （聚合型、无需订阅），企业 IM 经 webhook URL（飞书/钉钉/Slack 兼容入口）
+// 接入，不再新增渠道适配器枚举。
 type Subscription struct {
 	// Subject is the authenticated principal (Keycloak sub / dev user) —
 	// same stable identity every binding keys on.
@@ -19,6 +20,10 @@ type Subscription struct {
 	// Email is the destination address for email-channel deliveries. Empty =
 	// 站内 only（不发邮件）.
 	Email string `gorm:"size:256" json:"email"`
+
+	// WebhookURL is the destination URL for webhook-channel deliveries
+	// (O-36). Empty = 不发 webhook。接收方只需能收一个 JSON POST。
+	WebhookURL string `gorm:"size:512" json:"webhookUrl"`
 
 	// Events is the comma-separated event-type whitelist. Supported values:
 	//   approval_required / run_finished / run_failed
