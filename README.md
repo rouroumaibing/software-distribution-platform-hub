@@ -71,10 +71,10 @@
 **再生成**（改了 handler 的 swagger 注解后）：
 
 ```bash
-# 前置：需要 swag CLI。本机当前未装 swag，且 go.sum 缺 github.com/urfave/cli/v2，
-# 因此 `go run github.com/swaggo/swag/cmd/swag` 暂不可用 —— 先 `brew install swag`（或补 go.sum 条目）
-swag init --generalInfo cmd/hub/main.go --parseInternal --output docs
+GOPROXY=https://goproxy.cn,direct go run github.com/swaggo/swag/cmd/swag@latest init -g cmd/hub/main.go -o docs
 ```
+
+注意：注解里的类型引用走 swag 注册表的**短包名键**（如 `service.CreateTokenInput`）——本仓有十几个同名 `package service`，别名（`permsvc.X`）与完整 import path 两种写法 swag 都解析不到，会报 `cannot find type definition`；类型名跨包唯一时短名引用即为正确写法。
 
 生成后连同 `docs/` 一起提交 —— 它是**入库的构建输入**，不是可丢弃产物。裁决依据见 `software-distribution-platform-docs/BUILD-ARTIFACTS.md` 附 C（F-1 双向钢人论证）。
 

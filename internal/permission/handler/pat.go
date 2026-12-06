@@ -41,7 +41,7 @@ func (h *PATHandler) List(c *gin.Context) {
 //
 //	@Summary	创建访问令牌（明文仅此一次返回）
 //	@Accept		json
-//	@Param		body	body	permsvc.CreateTokenInput	true	"名称 + scopes(read|write) + 可选过期"
+//	@Param		body	body	service.CreateTokenInput	true	"名称 + scopes(read|write) + 可选过期"
 //	@Success	200	{object}	common.Envelope
 //	@Router		/me/tokens [post]
 func (h *PATHandler) Create(c *gin.Context) {

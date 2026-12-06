@@ -12,6 +12,34 @@
     "host": "localhost:8080",
     "basePath": "/api/v1",
     "paths": {
+        "/agent-ops": {
+            "get": {
+                "description": "Platform-level ledger listing; optional `status` filter (e.g. pending_approval for the approval center). Newest first, paged.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "agent-ops"
+                ],
+                "summary": "List agent ops across all targets (platform scope)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "lifecycle status filter",
+                        "name": "status",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
         "/agent-ops/{id}": {
             "get": {
                 "description": "Returns the ledger row (id, opType, status, detail, message) — the polling fallback for environments where SSE is impractical.",
@@ -35,13 +63,13 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "404": {
                         "description": "Not Found",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -76,7 +104,318 @@
                     "404": {
                         "description": "Not Found",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/agent-ops/{opId}/approve": {
+            "post": {
+                "description": "Releases a pending_approval upgrade op → queued → dispatched to the live Runner. Requires ops:manage.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "agent-ops"
+                ],
+                "summary": "Approve a gated upgrade op (platform ops role)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Agent op ID (UUID)",
+                        "name": "opId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/agent-ops/{opId}/reject": {
+            "post": {
+                "description": "Closes a pending_approval upgrade op without dispatching it. Optional JSON body {reason}. Requires ops:manage.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "agent-ops"
+                ],
+                "summary": "Reject a gated upgrade op (platform ops role)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Agent op ID (UUID)",
+                        "name": "opId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/artifacts": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "summary": "跨组件制品检索（§6.2）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "版本子串",
+                        "name": "version",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "storage key 子串",
+                        "name": "name",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "限定组件",
+                        "name": "componentId",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "image/binary/archive/generic",
+                        "name": "type",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "RFC3339 下界",
+                        "name": "since",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "RFC3339 上界",
+                        "name": "until",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "unscanned/scanning/scanned",
+                        "name": "scanStatus",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "true/false",
+                        "name": "signed",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/artifacts/{id}/scan-result": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "summary": "回写制品扫描结果（S-2 双通道推端点）",
+                "parameters": [
+                    {
+                        "description": "扫描器聚合结果，全量覆盖",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/service.ScanResultInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/components/{id}/dependencies": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "summary": "依赖列表（§6.1）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "upstream（默认：我依赖谁）| downstream（谁依赖我）",
+                        "name": "direction",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "summary": "声明依赖（§6.1）",
+                "parameters": [
+                    {
+                        "description": "被依赖组件",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "dependsOnId": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "consumes": [
+                    "application/json"
+                ],
+                "summary": "解除依赖（§6.1）",
+                "parameters": [
+                    {
+                        "description": "被依赖组件",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "dependsOnId": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/components/{id}/versions": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "components"
+                ],
+                "summary": "列出组件可部署版本",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "组件 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "返回上限（默认 50，最大 100）",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/common.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/definitions/service.DeployableVersion"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
                         }
                     }
                 }
@@ -109,7 +448,7 @@
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_environment_service.ExecRequest"
+                            "$ref": "#/definitions/service.ExecRequest"
                         }
                     }
                 ],
@@ -117,19 +456,255 @@
                     "202": {
                         "description": "Accepted",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "404": {
                         "description": "Not Found",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/me/tokens": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "summary": "我的访问令牌（§6.4，掩码列表）",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "summary": "创建访问令牌（明文仅此一次返回）",
+                "parameters": [
+                    {
+                        "description": "名称 + scopes(read|write) + 可选过期",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/service.CreateTokenInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/me/tokens/{id}": {
+            "delete": {
+                "summary": "吊销访问令牌（高危：不可恢复）",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/notifications": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "notification"
+                ],
+                "summary": "通知中心列表",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/common.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/definitions/notification.Notification"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/notifications/read-mark": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "notification"
+                ],
+                "summary": "推进通知已读游标",
+                "parameters": [
+                    {
+                        "description": "空 body = 服务端当前时间",
+                        "name": "body",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/models.ReadMark"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/notifications/subscription": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "summary": "我的通知订阅（§5.2）",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/common.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/models.Subscription"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "summary": "更新我的通知订阅（邮箱/webhook 渠道 + 事件白名单 + 总开关）",
+                "parameters": [
+                    {
+                        "description": "subject 字段忽略，取身份主体",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/models.Subscription"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/common.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/models.Subscription"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/ops/health": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "summary": "平台健康（§6.3）",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/ops/quota": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "summary": "用量统计（§6.3，v1 按目标维度）",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/ops/runners": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "summary": "Runner 聚合视图（§6.3）",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -164,13 +739,13 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -205,19 +780,19 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "404": {
                         "description": "Not Found",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -260,19 +835,19 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "404": {
                         "description": "Not Found",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -308,19 +883,19 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "404": {
                         "description": "Not Found",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -360,19 +935,19 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -403,7 +978,7 @@
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_run_models.TriggerRequest"
+                            "$ref": "#/definitions/models.TriggerRequest"
                         }
                     }
                 ],
@@ -411,19 +986,19 @@
                     "201": {
                         "description": "Created",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -470,7 +1045,7 @@
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/internal_run_handler.ApprovalDecisionRequest"
+                            "$ref": "#/definitions/handler.ApprovalDecisionRequest"
                         }
                     }
                 ],
@@ -478,19 +1053,185 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/platform/settings/change-window": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "summary": "读取变更窗口配置（§5.1）",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/common.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/platform.ChangeWindow"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "summary": "保存变更窗口配置（§5.1 特性开关 + 时段）",
+                "parameters": [
+                    {
+                        "description": "enabled=false 时窗口字段仅存档",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/platform.ChangeWindow"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/common.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/platform.ChangeWindow"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/platform/settings/object-storage": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "summary": "读取当前对象存储配置（凭据不回显）",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/common.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/objectstore.PublicView"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "summary": "保存并立即生效对象存储配置",
+                "parameters": [
+                    {
+                        "description": "空凭据字段表示沿用已存凭据",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/objectstore.Config"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/common.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/objectstore.PublicView"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        "/platform/settings/object-storage/test": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "summary": "校验对象存储连通性（不落库、不切换）",
+                "parameters": [
+                    {
+                        "description": "待校验配置",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/objectstore.Config"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -529,13 +1270,13 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -563,19 +1304,19 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "404": {
                         "description": "Not Found",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -604,25 +1345,25 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "404": {
                         "description": "Not Found",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "409": {
                         "description": "Conflict",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -651,19 +1392,19 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "404": {
                         "description": "Not Found",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -692,25 +1433,25 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "404": {
                         "description": "Not Found",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -739,19 +1480,19 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "404": {
                         "description": "Not Found",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -779,19 +1520,19 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -839,19 +1580,19 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "404": {
                         "description": "Not Found",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -887,25 +1628,25 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "404": {
                         "description": "Not Found",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -945,7 +1686,7 @@
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/internal_run_handler.RolloutControlRequest"
+                            "$ref": "#/definitions/handler.RolloutControlRequest"
                         }
                     }
                 ],
@@ -953,19 +1694,19 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -994,7 +1735,7 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -1023,19 +1764,66 @@
                     "202": {
                         "description": "Accepted",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "404": {
                         "description": "Not Found",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/targets/{id}/join-bundle": {
+            "post": {
+                "description": "Returns gatewayUrl / apiBaseUrl / caPem / caFingerprint (RFC7469 SPKI SHA256) / per-target one-time enrollToken (ADR-0002). Consumed on a trusted channel (operator session or provisioning pipeline), never by the target itself. 501 when the hub lacks HUB_PUBLIC_URL or a readable TLS CA.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "targets"
+                ],
+                "summary": "Issue a runner install bundle for the target",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Target ID (UUID)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "501": {
+                        "description": "Not Implemented",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -1064,19 +1852,19 @@
                     "202": {
                         "description": "Accepted",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     },
                     "404": {
                         "description": "Not Found",
                         "schema": {
-                            "$ref": "#/definitions/github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope"
+                            "$ref": "#/definitions/common.Envelope"
                         }
                     }
                 }
@@ -1084,7 +1872,7 @@
         }
     },
     "definitions": {
-        "github_com_rouroumaibing_software-distribution-platform-hub_internal_common.Envelope": {
+        "common.Envelope": {
             "type": "object",
             "properties": {
                 "data": {},
@@ -1102,63 +1890,7 @@
                 }
             }
         },
-        "github_com_rouroumaibing_software-distribution-platform-hub_internal_environment_service.ExecRequest": {
-            "type": "object",
-            "properties": {
-                "command": {
-                    "type": "string"
-                },
-                "script": {
-                    "type": "string"
-                }
-            }
-        },
-        "github_com_rouroumaibing_software-distribution-platform-hub_internal_run_models.TriggerRequest": {
-            "type": "object",
-            "properties": {
-                "commitSha": {
-                    "description": "CommitSHA records the resolved commit for audit display.",
-                    "type": "string"
-                },
-                "params": {
-                    "description": "Params are substituted into task command/args/env by the runner.",
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/v1alpha1.Param"
-                    }
-                },
-                "repoPath": {
-                    "type": "string"
-                },
-                "repoRef": {
-                    "type": "string"
-                },
-                "repoUrl": {
-                    "description": "RepoURL/RepoRef/RepoPath describe the source checkout for script tasks.\nThe hub resolves Ref to a concrete commit SHA at trigger time.",
-                    "type": "string"
-                },
-                "targetId": {
-                    "description": "TargetID overrides target selection. If nil/empty, the hub picks the\nfirst online target. Ignored when TargetIDs is set.",
-                    "type": "string"
-                },
-                "targetIds": {
-                    "description": "TargetIDs fans the trigger out to multiple environments: one independent\nPipelineRun is created per listed target (each keeps the 1:1 run↔target\ninvariant). Targets only need to EXIST, not be online — the durable\ndispatch queue delivers each run once its Runner reconnects.\nWhen set, TargetID is ignored.",
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "targetNamespace": {
-                    "description": "TargetNamespace is the K8s namespace the runner creates Jobs in.\nDefaults to \"sdp-run\" when empty.",
-                    "type": "string"
-                },
-                "triggeredBy": {
-                    "description": "TriggeredBy is the hub-side user/system identity starting the run.",
-                    "type": "string"
-                }
-            }
-        },
-        "internal_run_handler.ApprovalDecisionRequest": {
+        "handler.ApprovalDecisionRequest": {
             "type": "object",
             "properties": {
                 "approved": {
@@ -1172,10 +1904,14 @@
                 "reason": {
                     "description": "Reason is free text for the audit trail (stored by the Runner).",
                     "type": "string"
+                },
+                "ticket": {
+                    "description": "Ticket links the decision to a change ticket (ui-12 §4.4); it lands on\nthe hub audit row only (runner-side relay is a registered non-goal).",
+                    "type": "string"
                 }
             }
         },
-        "internal_run_handler.RolloutControlRequest": {
+        "handler.RolloutControlRequest": {
             "type": "object",
             "properties": {
                 "action": {
@@ -1185,17 +1921,255 @@
                 "operator": {
                     "description": "Operator optionally overrides the identity recorded on the Runner;\ndefaults to the authenticated user (or the dev user in dev mode).",
                     "type": "string"
+                },
+                "reason": {
+                    "description": "Reason / Ticket are the structured high-risk-operation context (ui-12\n§4.4): promote/rollback are gated on a mandatory reason in the console\nand both fields land on the hub audit row.",
+                    "type": "string"
+                },
+                "ticket": {
+                    "type": "string"
                 }
             }
         },
-        "v1alpha1.Param": {
+        "models.ReadMark": {
             "type": "object",
             "properties": {
+                "readAt": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.Subscription": {
+            "type": "object",
+            "properties": {
+                "createdAt": {
+                    "type": "string"
+                },
+                "email": {
+                    "description": "Email is the destination address for email-channel deliveries. Empty =\n站内 only（不发邮件）.",
+                    "type": "string"
+                },
+                "enabled": {
+                    "description": "Enabled is the master switch（静默 = Enabled=false，保留配置不删除）.",
+                    "type": "boolean"
+                },
+                "events": {
+                    "description": "Events is the comma-separated event-type whitelist. Supported values:\n  approval_required / run_finished / run_failed\nEmpty defaults to \"approval_required\" (the action-item baseline).",
+                    "type": "string"
+                },
+                "subject": {
+                    "description": "Subject is the authenticated principal (Keycloak sub / dev user) —\nsame stable identity every binding keys on.",
+                    "type": "string"
+                },
+                "updatedAt": {
+                    "type": "string"
+                },
+                "webhookUrl": {
+                    "description": "WebhookURL is the destination URL for webhook-channel deliveries\n(O-36). Empty = 不发 webhook。接收方只需能收一个 JSON POST。",
+                    "type": "string"
+                }
+            }
+        },
+        "models.TriggerRequest": {
+            "type": "object"
+        },
+        "notification.Notification": {
+            "type": "object",
+            "properties": {
+                "body": {
+                    "type": "string"
+                },
+                "createdAt": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "link": {
+                    "description": "前端路由（SPA 内跳转）",
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "type": {
+                    "description": "当前仅 \"approval\"",
+                    "type": "string"
+                }
+            }
+        },
+        "objectstore.Config": {
+            "type": "object",
+            "properties": {
+                "accessKey": {
+                    "type": "string"
+                },
+                "autoCreateBucket": {
+                    "type": "boolean"
+                },
+                "bucket": {
+                    "type": "string"
+                },
+                "driver": {
+                    "type": "string"
+                },
+                "endpoint": {
+                    "type": "string"
+                },
+                "profile": {
+                    "type": "string"
+                },
+                "region": {
+                    "type": "string"
+                },
+                "secretKey": {
+                    "type": "string"
+                },
+                "secure": {
+                    "type": "boolean"
+                },
+                "sessionToken": {
+                    "type": "string"
+                }
+            }
+        },
+        "objectstore.PublicView": {
+            "type": "object",
+            "properties": {
+                "accessKey": {
+                    "type": "string"
+                },
+                "autoCreateBucket": {
+                    "type": "boolean"
+                },
+                "bucket": {
+                    "type": "string"
+                },
+                "credentialsSet": {
+                    "type": "boolean"
+                },
+                "driver": {
+                    "type": "string"
+                },
+                "endpoint": {
+                    "type": "string"
+                },
+                "profile": {
+                    "type": "string"
+                },
+                "region": {
+                    "type": "string"
+                },
+                "revision": {
+                    "type": "string"
+                },
+                "secretKey": {
+                    "type": "string"
+                },
+                "secure": {
+                    "type": "boolean"
+                },
+                "sessionToken": {
+                    "type": "string"
+                }
+            }
+        },
+        "platform.ChangeWindow": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "description": "Enabled is the feature switch. false（默认）= 完全放行，窗口字段仅存档。",
+                    "type": "boolean"
+                },
+                "end": {
+                    "type": "string"
+                },
+                "start": {
+                    "description": "Start/End are \"HH:MM\" 24h clock bounds, inclusive start / exclusive end.\nStart \u003e End 表示跨零点窗口（如 22:00–06:00）。",
+                    "type": "string"
+                },
+                "weekdays": {
+                    "description": "Weekdays lists allowed weekdays, 0=周日…6=周六（time.Weekday 数值）。\n空 = 每天都允许（只受时段约束）。",
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                }
+            }
+        },
+        "service.CreateTokenInput": {
+            "type": "object",
+            "required": [
+                "name"
+            ],
+            "properties": {
+                "expiresAt": {
+                    "type": "string"
+                },
                 "name": {
                     "type": "string"
                 },
-                "value": {
+                "scopes": {
+                    "description": "read | write（默认 write）",
                     "type": "string"
+                }
+            }
+        },
+        "service.DeployableVersion": {
+            "type": "object",
+            "properties": {
+                "artifactRef": {
+                    "type": "string"
+                },
+                "publishedAt": {
+                    "type": "string"
+                },
+                "source": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "service.ExecRequest": {
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string"
+                },
+                "script": {
+                    "type": "string"
+                }
+            }
+        },
+        "service.ScanResultInput": {
+            "type": "object",
+            "properties": {
+                "sbomSummary": {
+                    "type": "string"
+                },
+                "scanStatus": {
+                    "description": "scanned（默认）",
+                    "type": "string"
+                },
+                "sevCritical": {
+                    "type": "integer"
+                },
+                "sevHigh": {
+                    "type": "integer"
+                },
+                "sevLow": {
+                    "type": "integer"
+                },
+                "sevMedium": {
+                    "type": "integer"
+                },
+                "signature": {
+                    "type": "string"
+                },
+                "signed": {
+                    "type": "boolean"
                 }
             }
         }
