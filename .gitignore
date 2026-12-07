@@ -34,6 +34,13 @@ coverage/
 # ===== 本地服务运行时（pid/日志，勿提交） =====
 .run/
 
+# ===== 本地 artifact store 运行时（勿提交） =====
+# data/artifacts/ 是 ARTIFACT_STORE_LOCAL_ROOT 默认根：上传的制品、.tmp 暂存、
+# .store-id 身份标记（首次启动 uuid.NewString() 生成、之后读取复用——每个存储
+# 实例一份，非固定值，commit 了会污染其他实例的对照）。云上该根挂 PVC，本地
+# 这份纯属运行状态。
+/data/
+
 # ===== 打包输出（build/hub/build.sh 生成） =====
 output/
 
