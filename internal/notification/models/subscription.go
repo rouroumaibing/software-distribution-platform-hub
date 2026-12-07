@@ -11,7 +11,7 @@ import (
 //
 // 渠道形态（O-36 扩展）：邮件 + webhook 双渠道；站内通知中心已存在
 // （聚合型、无需订阅），企业 IM 经 webhook URL（飞书/钉钉/Slack 兼容入口）
-// 接入，不再新增渠道适配器枚举。
+// 接入，不新增渠道适配器枚举。
 type Subscription struct {
 	// Subject is the authenticated principal (Keycloak sub / dev user) —
 	// same stable identity every binding keys on.

@@ -941,9 +941,9 @@ run_stock() {
 #   2. postgres（hub/keycloak 数据库）：离线 tar（public-images/ 或 PG_TAR 覆盖）load 后重打 tag
 #   3. public-images/ 全量（--only tars）：目录内每个 tar load 后按文件名还原的
 #      镜像引用重打 tag 推送（harbor bitnamilegacy/* 等"归档仓库"镜像的离线备货主路径，
-#      不再依赖 docker.io/bitnamilegacy 归档仓库可达性）
+#      不依赖 docker.io/bitnamilegacy 归档仓库可达性）
 #
-# runner Job 镜像（git/curl/helm/kubectl）不再备货：Job 镜像已统一为 runner 自身
+# runner Job 镜像（git/curl/helm/kubectl）不备货：Job 镜像已统一为 runner 自身
 # 镜像（工具内置，见 runner build/runner/images/Dockerfile），随组件包部署链
 # 自推入 registry，无独立备货面。
 #
@@ -1122,7 +1122,7 @@ run_cleanup_harbor() {
 #   - harbor 命名空间下的 Gateway `harbor-gateway` 与 HTTPRoute（harbor / harbor-http-redirect，释放 ELB）
 #   - harbor 命名空间下的 TLS Secret `harbor-tls`（helm 卸载不清理）
 #   - kube-system 下的 `harbor-ca-trust` DaemonSet（每节点写 /etc/hosts 域名映射与 certs.d/hosts.toml；
-#     harbor 移除后不再需要，留之会在新节点纳管时写入失效的域名映射）
+#     harbor 移除后无需保留，留之会在新节点纳管时写入失效的域名映射）
 #
 # 不可逆选项（默认关闭，需显式开启）：
 #   --delete-pvc         删除 harbor 下 PVC（registry 50Gi + postgres 8Gi + trivy 5Gi + redis 8Gi + jobservice 1Gi）；
@@ -1419,7 +1419,7 @@ run_cleanup_platform() {
 #
 # 不可逆选项（默认关闭，需显式开启）：
 #   --delete-crds        删除集群级平台 CRD（pipelineruns/rollouts/taskruns.pipeline.sdp.io）
-#                        会级联删除全部 CR；仅在确认不再需要平台 API 时开启
+#                        会级联删除全部 CR；仅在确认无需平台 API 时开启
 #   --delete-pvc         删除 sdp-workflow 下的 PVC（data-postgres-0 20Gi、hub-artifacts 10Gi）——数据不可逆
 #   --delete-namespace   删除整个 sdp-workflow 命名空间（级联删除其中所有资源与 PVC）
 #

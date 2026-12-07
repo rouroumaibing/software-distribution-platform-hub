@@ -149,7 +149,7 @@ func TestRefillRespectsCapacity(t *testing.T) {
 		t.Fatalf("queue length = %d, want capacity 2", qlen)
 	}
 
-	// 队满：本轮不再拉取， Due 行留 DB。
+	// 队满：本轮不拉取， Due 行留 DB。
 	m.refillOnce(ctx)
 	if src.callCount() != 1 {
 		t.Fatalf("full queue must skip the refill, calls = %d", src.callCount())
