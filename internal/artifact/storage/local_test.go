@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -299,5 +300,73 @@ func TestLocalCleanTmp(t *testing.T) {
 	}
 	if _, err := os.Stat(fresh); err != nil {
 		t.Fatalf("fresh file removed: %v", err)
+	}
+}
+
+// TestLocalStoreIDConcurrentFirstStart: multi-replica first boot on a shared
+// RWX volume — every replica sees "no .store-id" at the same instant. The
+// O_EXCL create must let exactly one winner through and make every loser
+// converge on the winner's UUID (§7 多副本首启竞态).
+func TestLocalStoreIDConcurrentFirstStart(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "artifacts")
+	const replicas = 8
+
+	ids := make([]string, replicas)
+	errs := make([]error, replicas)
+	var wg sync.WaitGroup
+	for i := 0; i < replicas; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			l, err := NewLocal(root, "secret", "http://hub.test")
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			ids[i] = l.StoreID()
+		}(i)
+	}
+	wg.Wait()
+
+	for i := range errs {
+		if errs[i] != nil {
+			t.Fatalf("replica %d: NewLocal: %v", i, errs[i])
+		}
+	}
+	for i := 1; i < replicas; i++ {
+		if ids[i] != ids[0] {
+			t.Fatalf("replica %d store id %q diverged from %q", i, ids[i], ids[0])
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(root, ".store-id"))
+	if err != nil {
+		t.Fatalf("marker unreadable: %v", err)
+	}
+	if strings.TrimSpace(string(data)) != ids[0] {
+		t.Fatalf("marker %q != converged id %q", string(data), ids[0])
+	}
+}
+
+// TestLocalStoreIDRecoversEmptyMarker: a zero-length marker is crash residue,
+// not an identity — the next start must replace it instead of failing forever
+// (O_EXCL would never succeed over an existing file).
+func TestLocalStoreIDRecoversEmptyMarker(t *testing.T) {
+	oldWait := storeIDContentWait
+	storeIDContentWait = 50 * time.Millisecond
+	t.Cleanup(func() { storeIDContentWait = oldWait })
+
+	root := filepath.Join(t.TempDir(), "artifacts")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".store-id"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	l, err := NewLocal(root, "secret", "http://hub.test")
+	if err != nil {
+		t.Fatalf("NewLocal over empty marker: %v", err)
+	}
+	if l.StoreID() == "" {
+		t.Fatal("store id empty after recovery")
 	}
 }

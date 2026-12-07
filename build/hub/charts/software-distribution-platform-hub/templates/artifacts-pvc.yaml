@@ -1,17 +1,67 @@
 {{- if .Values.artifact.pvcEnabled }}
 {{- $replicas := int .Values.basic.replicaCount }}
-{{- if and (gt $replicas 1) (eq .Values.artifact.driver "filesystem") (not (has "ReadWriteMany" .Values.artifact.accessModes)) }}
-{{- fail "多副本 + filesystem 驱动要求共享盘：把 artifact.accessModes 设为 [ReadWriteMany] 并用 sharedStorageClassName 指向集群的 RWX 存储类；或启用 artifact.nfsServer（形态 B）；或 driver=s3 且 pvcEnabled=false（客户自备 S3）。RWO 盘跨节点时第二副本会因卷挂载冲突起不来。" }}
+{{- $source := .Values.artifact.source | default "pvc" }}
+{{- if not (has $source (list "pvc" "nfs")) }}
+{{- fail "artifact.source 只支持 pvc | nfs（pvc=动态供给；nfs=预置静态 PV/PVC，nfs.server/path 必填）。" }}
 {{- end }}
+{{- if eq $source "nfs" }}
+{{- if or (not .Values.artifact.nfs.server) (not .Values.artifact.nfs.path) }}
+{{- fail "artifact.source=nfs 要求 artifact.nfs.server 与 artifact.nfs.path 都非空（预置静态 PV 的挂载目标）。" }}
+{{- end }}
+{{- else }}
+{{- /* source=pvc：RWO×多副本组合不自洽的既有 fail-fast 只挂动态供给路径
+        （NFS 预置静态卷恒 RWX，多副本天然共享，无需该护栏）。*/}}
+{{- if and (gt $replicas 1) (eq .Values.artifact.driver "filesystem") (not (has "ReadWriteMany" .Values.artifact.accessModes)) }}
+{{- fail "多副本 + filesystem 驱动要求共享盘：source=nfs（预置静态 NFS PV/PVC，填 artifact.nfs.server/path）；或把 artifact.accessModes 设为 [ReadWriteMany] 并用 sharedStorageClassName 指向集群的 RWX 存储类；或启用 artifact.nfsServer（形态 B）；或 driver=s3 且 pvcEnabled=false（客户自备 S3）。RWO 盘跨节点时第二副本会因卷挂载冲突起不来。" }}
+{{- end }}
+{{- end }}
+{{- /* PVC 名两态同名（<component>-artifacts）：deployment-hub.yaml 的挂载
+        引用零改动。*/}}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: {{ .Values.basic.component }}-artifacts
   namespace: {{ .Values.namespace }}
 spec:
+  {{- if eq $source "nfs" }}
+  # 预置静态绑定：storageClassName 置空 + volumeName 指向下面的静态 PV，
+  # 绕开动态供给（不依赖 StorageClass provisioner）。
+  volumeName: {{ .Values.artifact.nfs.pvName | default (printf "%s-artifacts-nfs" .Values.basic.component) }}
+  storageClassName: ""
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: {{ .Values.artifact.nfs.storage | default .Values.artifact.storage }}
+  {{- else }}
   accessModes: {{ .Values.artifact.accessModes }}
   storageClassName: {{ .Values.artifact.sharedStorageClassName | default .Values.artifact.storageClassName }}
   resources:
     requests:
       storage: {{ .Values.artifact.storage }}
+  {{- end }}
+---
+{{- if eq $source "nfs" }}
+# 预置静态 PV：数据真身在 NFS 服务端目录，PV 对象只描述挂载关系。
+# reclaimPolicy=Retain + helm.sh/resource-policy=keep：release 升级/卸载不删
+# PV 对象（删了它会孤儿化 PVC 并让重装时的同名重建失去数据面关联）。
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: {{ .Values.artifact.nfs.pvName | default (printf "%s-artifacts-nfs" .Values.basic.component) }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  capacity:
+    storage: {{ .Values.artifact.nfs.storage | default .Values.artifact.storage }}
+  accessModes:
+    - ReadWriteMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  mountOptions:
+{{ toYaml .Values.artifact.nfs.mountOptions | indent 4 }}
+  nfs:
+    server: {{ .Values.artifact.nfs.server }}
+    path: {{ .Values.artifact.nfs.path }}
+{{- end }}
 {{- end }}

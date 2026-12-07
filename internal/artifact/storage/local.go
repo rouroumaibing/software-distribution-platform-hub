@@ -84,21 +84,103 @@ func NewLocal(root, signSecret, publicBase string) (*Local, error) {
 }
 
 // ensureStoreID reads the store identity marker, creating it on first start.
+//
+// 创建是原子的（O_EXCL）：多副本共享 RWX 卷时同时首启，两个副本都可能看到
+// "文件不存在"，普通 WriteFile（O_CREATE|O_TRUNC）会让后写者覆盖先写者的
+// UUID——败者内存里留着与盘上不一致的身份。O_EXCL 让恰好一个副本创建成功，
+// 其余副本重读胜出者的 id 收敛到同一值（object-storage-switch.md §7 多副本
+// 首启竞态）。
+//
+// 败者的重读可能撞上"文件已在、内容未落"的窗口（胜者刚 create 还没写完）：
+// 先短等写者落盘再判定，不能把空文件直接当残骸改写——否则又回到互相覆盖。
+// 只有空状态持续超过 waitStoreIDContent 的时限（真正的崩溃残骸）才截断重写；
+// 残骸路径若仍有并发改写，盘上最后一份内容为准，错配方由 wiring 层的 DB
+// 比对拦下（fail-closed）。首次初始化的 DB 登记由 wiring 层用集群租约串行化
+// （cmd/hub/wire.go ensureFsStoreIdentity），本函数只保证盘上身份收敛。
 func ensureStoreID(rfs *os.Root) (string, error) {
-	data, err := rfs.ReadFile(storeIDFile)
-	if err == nil {
-		id := strings.TrimSpace(string(data))
-		if id != "" {
+	for attempt := 0; attempt < 3; attempt++ {
+		data, err := rfs.ReadFile(storeIDFile)
+		if err == nil {
+			if id := strings.TrimSpace(string(data)); id != "" {
+				return id, nil
+			}
+			// 空文件 = 胜者正在写，或上次写入中断的残骸。先等写者。
+			if id := waitStoreIDContent(rfs); id != "" {
+				return id, nil
+			}
+			// 时限内仍是空：O_EXCL 在残骸上永远失败，截断重写。
+			id := uuid.NewString()
+			if err := rewriteStoreID(rfs, id); err != nil {
+				return "", err
+			}
 			return id, nil
 		}
-	} else if !os.IsNotExist(err) {
-		return "", fmt.Errorf("storage: read %s: %w", storeIDFile, err)
+		if !os.IsNotExist(err) {
+			return "", fmt.Errorf("storage: read %s: %w", storeIDFile, err)
+		}
+		// 文件不存在：O_EXCL 竞争创建，恰好一个副本胜出。
+		id := uuid.NewString()
+		f, cerr := rfs.OpenFile(storeIDFile, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if os.IsExist(cerr) {
+			continue // 对手副本先到：回环重读它的 id
+		}
+		if cerr != nil {
+			return "", fmt.Errorf("storage: create %s: %w", storeIDFile, cerr)
+		}
+		if err := writeStoreIDContent(f, id); err != nil {
+			return "", err
+		}
+		return id, nil
 	}
-	id := uuid.NewString()
-	if err := rfs.WriteFile(storeIDFile, []byte(id+"\n"), 0o644); err != nil {
-		return "", fmt.Errorf("storage: write %s: %w", storeIDFile, err)
+	return "", fmt.Errorf("storage: %s creation race did not converge after retries", storeIDFile)
+}
+
+// waitStoreIDContent waits for a concurrently-created marker to receive its
+// content (the winner's O_EXCL create and content write are back-to-back,
+// microseconds apart; the wait only pays off against scheduler stalls).
+var storeIDContentWait = 5 * time.Second
+
+func waitStoreIDContent(rfs *os.Root) string {
+	deadline := time.Now().Add(storeIDContentWait)
+	for time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		data, err := rfs.ReadFile(storeIDFile)
+		if err == nil {
+			if id := strings.TrimSpace(string(data)); id != "" {
+				return id
+			}
+		} else if !os.IsNotExist(err) {
+			return "" // 读错误交由调用方整体失败，这里只认"仍为空"
+		}
 	}
-	return id, nil
+	return ""
+}
+
+// writeStoreIDContent writes and syncs one marker file (NFS: fsync before
+// close — object-storage-switch.md §6, a crash must not leave a hole marker).
+func writeStoreIDContent(f *os.File, id string) error {
+	if _, err := f.WriteString(id + "\n"); err != nil {
+		f.Close()
+		return fmt.Errorf("storage: write %s: %w", storeIDFile, err)
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return fmt.Errorf("storage: fsync %s: %w", storeIDFile, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("storage: close %s: %w", storeIDFile, err)
+	}
+	return nil
+}
+
+// rewriteStoreID replaces the (empty) marker file with id. Only reached after
+// waitStoreIDContent timed out, i.e. no active writer existed for seconds.
+func rewriteStoreID(rfs *os.Root, id string) error {
+	f, err := rfs.OpenFile(storeIDFile, os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return fmt.Errorf("storage: rewrite %s: %w", storeIDFile, err)
+	}
+	return writeStoreIDContent(f, id)
 }
 
 // probeWritable writes and removes a scratch file through the root handle.

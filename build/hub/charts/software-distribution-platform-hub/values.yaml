@@ -102,6 +102,13 @@ artifact:
   # PVC 挂载开关：driver=filesystem 时把 <localRoot> 挂到 artifacts PVC。
   # s3 驱动无需挂载，置 false。
   pvcEnabled: true
+  # 卷供给方式（仅 driver=filesystem 且 pvcEnabled=true 时生效）：
+  #   pvc = 动态供给：按 accessModes/storageClassName 建动态 PVC（原行为）；
+  #   nfs = 预置静态 PV/PVC：chart 按 artifact.nfs.* 渲染一个静态 PV 与一个
+  #        volumeName 绑定的静态 PVC（RWX），不做动态供给、不按副本建卷，
+  #        多副本共享同一 PVC。挂载参数走 PV mountOptions（可控），kubelet
+  #        挂载 NFS 需要**每个集群节点**装 nfs-utils（部署用例有预检）。
+  source: pvc               # pvc | nfs
   publicUrl: https://www.sdpworkflow.com:8443
   # 单次流式上传的请求体上限（字节）。
   maxSize: 2147483648       # 2Gi
@@ -115,6 +122,24 @@ artifact:
   storageClassName: ""
   sharedStorageClassName: ""
   accessModes: ["ReadWriteOnce"]
+  # 外部 NFS 预置静态卷（source=nfs 时生效；server/path 缺任一即渲染失败）。
+  # 注意事项：hub 容器对 NFS 的属主取决于服务端 squashing（root_squash 下
+  # root 写入映射为匿名 UID，需保证导出目录对该 UID 可写）；NFS server 是
+  # 单点；换盘/换路径不做字节迁移（.store-id 与 DB 比对会拦住错配启动）。
+  nfs:
+    server: ""              # NFS 服务端地址（source=nfs 必填）
+    path: ""                # 导出路径（source=nfs 必填）
+    # PV 声明容量 / PVC 申请量（NFS 不强制容量，仅展示面）；空 = 取 artifact.storage
+    storage: ""
+    # 静态 PV 名；空 = <component>-artifacts-nfs。测试/运维可对齐已有命名锚定断言
+    pvName: ""
+    # 可控挂载参数（渲染进 PV mountOptions）。默认 NFSv4.1（只走 2049 端口面，
+    # 不依赖 rpcbind/mountd）+ hard（制品写入不允许静默降级为 soft 容错）。
+    mountOptions:
+      - vers=4.1
+      - hard
+      - timeo=600
+      - retrans=2
   # s3 驱动 bootstrap 配置：**客户自备**的 S3 兼容存储（自有 MinIO / OBS /
   # OSS / COS / AWS S3）。留空表示暂不启用，由管理员经平台设置页面配置。
   s3:

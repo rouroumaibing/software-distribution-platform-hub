@@ -12,6 +12,7 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	config "github.com/rouroumaibing/software-distribution-platform-hub/internal/config"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/coordination"
 	pipelinerepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/repository"
 	pipelinesvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/service"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/platform"
@@ -66,11 +67,98 @@ func objectDeleterFromDrivers(local *artifactstorage.Local, s3 *artifactstorage.
 	return nil
 }
 
+// artifactIdentityDeps carries what the filesystem bootstrap needs for the §7
+// cross-restart identity check: the platform settings database (restricted
+// key accessors, internal/platform.SettingStore) and the coordination handle
+// that serializes the first registration. A nil db opts out — tests only;
+// production wiring always supplies it.
+type artifactIdentityDeps struct {
+	db    *gorm.DB
+	coord *coordination.Coordinator
+}
+
+// artifactIdentityLeaseWait bounds how long a standby replica waits for the
+// master to register a first-start store identity. The lease election itself
+// resolves within a renewal cycle or two (2s renewal / 10s TTL), so 30s
+// leaves headroom without hanging a boot that will never converge.
+const artifactIdentityLeaseWait = 30 * time.Second
+
+// fsIdentityAccess abstracts the restricted platform_settings accessors
+// (internal/platform.Load/SaveArtifactFsIdentity) so the decision below is
+// testable without a database. save must be compare-and-set: same value is an
+// idempotent success, a conflicting value is an error.
+type fsIdentityAccess struct {
+	load func() (id string, found bool, err error)
+	save func(id string) error
+}
+
+func platformFsIdentityAccess(db *gorm.DB) fsIdentityAccess {
+	return fsIdentityAccess{
+		load: func() (string, bool, error) { return platform.LoadArtifactFsIdentity(db) },
+		save: func(id string) error { return platform.SaveArtifactFsIdentity(db, id) },
+	}
+}
+
+// ensureFsStoreIdentity enforces object-storage-switch.md §7: the volume's
+// `.store-id` and the platform_settings record must agree before the hub
+// serves artifacts.
+//
+//   - record present + equal → pass.
+//   - record present + different → refuse (swapped volume / stale mount).
+//   - record read failure → refuse (identity unverifiable; fail-closed).
+//   - no record → first start. isMaster == nil (single instance, coordination
+//     off) registers immediately; otherwise the replica holding the cluster
+//     lease registers, and standbys poll for the record to appear. Every
+//     replica derived the same file id from the atomically created marker
+//     (storage.ensureStoreID), so the CAS registration is value-idempotent —
+//     the lease only serializes who writes, not what is written.
+//
+// A standby that never sees the lease or the record within wait is refused:
+// proceeding would mean serving artifacts off a volume nobody verified.
+func ensureFsStoreIdentity(access fsIdentityAccess, isMaster func() bool, fileID string, wait time.Duration) error {
+	mismatch := func(dbID string) error {
+		return fmt.Errorf("volume .store-id=%s, platform settings record=%s — empty or swapped volume would silently lose artifacts", fileID, dbID)
+	}
+	id, found, err := access.load()
+	if err != nil {
+		return fmt.Errorf("identity record cannot be read: %w", err)
+	}
+	if found {
+		if id != fileID {
+			return mismatch(id)
+		}
+		return nil
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		if isMaster == nil || isMaster() {
+			if err := access.save(fileID); err != nil {
+				return fmt.Errorf("identity registration failed: %w", err)
+			}
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("identity not registered and this replica never held the coordination lease within %s; the lease-holding replica must initialize the store first", wait)
+		}
+		// 记录可能已被 master 写入：先查再睡，命中即按已登记路径收口。
+		if id, found, err := access.load(); err == nil && found {
+			if id != fileID {
+				return mismatch(id)
+			}
+			return nil
+		}
+		time.Sleep(time.Second)
+	}
+}
+
 // wireArtifactStorage assembles the configured object store plus the concrete
 // driver pointers used by routes and by retention GC. The default is the
 // filesystem backend (PVC-backed; "local" is kept as a compat alias) — the
 // platform ships no object store; "s3" points at customer-provided storage.
-func wireArtifactStorage(cfg *config.Config) artifactWiring {
+// identityDeps carries the §7 cross-restart identity inputs (platform_settings
+// accessors + coordination handle); nil db means the caller opts out, which
+// only tests should do — production wiring always passes it.
+func wireArtifactStorage(cfg *config.Config, identityDeps artifactIdentityDeps) artifactWiring {
 	var w artifactWiring
 	driver := cfg.ArtifactStoreDriver
 	if driver == "" {
@@ -121,6 +209,21 @@ func wireArtifactStorage(cfg *config.Config) artifactWiring {
 		}
 		if err := store.Check(context.Background()); err != nil {
 			applog.Fatalf("hub: artifact storage root %s failed the startup check: %v", cfg.ArtifactStoreLocalRoot, err)
+		}
+		// §7 启动自检第 2 条：.store-id 与平台设置记录比对。盘上文件由驱动
+		// 原子创建（多副本首启收敛到同一 UUID），这里的 DB 比对拦住"空卷
+		// 静默新建"——记录存在而文件不在（错挂空卷）或两者不一致（换卷）
+		// 都拒绝启动。首个登记经集群租约串行化。
+		if identityDeps.db != nil {
+			access := platformFsIdentityAccess(identityDeps.db)
+			var isMaster func() bool
+			if identityDeps.coord != nil {
+				coord := identityDeps.coord
+				isMaster = func() bool { return coord.Role() == coordination.RoleMaster }
+			}
+			if err := ensureFsStoreIdentity(access, isMaster, store.StoreID(), artifactIdentityLeaseWait); err != nil {
+				applog.Fatalf("hub: artifact store identity check failed: %v", err)
+			}
 		}
 		w.local = store
 		w.client = store

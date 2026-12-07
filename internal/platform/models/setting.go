@@ -19,3 +19,11 @@ func (Setting) TableName() string { return "platform_settings" }
 
 // SettingKeyChangeWindow is the §5.1 变更窗口 key. Value = ChangeWindow JSON.
 const SettingKeyChangeWindow = "change_window"
+
+// SettingKeyArtifactFsIdentity is the filesystem artifact store identity key
+// (object-storage-switch.md §7): the UUID stored in the store root's
+// `.store-id` marker is mirrored here on first start, and later starts refuse
+// to boot when the file and this record disagree (an empty/remounted volume
+// must fail loudly, not silently start a fresh store). Value = the raw UUID
+// string, not JSON.
+const SettingKeyArtifactFsIdentity = "artifact_fs_identity"

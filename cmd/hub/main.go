@@ -286,7 +286,11 @@ func main() {
 	// --- artifact object storage (G5) ----------------------------------------
 	// Driver comes from ARTIFACT_STORE_DRIVER; local mode requires an explicit
 	// ARTIFACT_STORE_SIGN_SECRET, separate from the runner gateway token.
-	artifactWire := wireArtifactStorage(cfg)
+	// settingStore 提前到此处：filesystem 驱动的 §7 身份比对（.store-id ↔
+	// platform_settings）在装配时就要读/写受限 key，后续登录模式、变更窗口、
+	// BFF 会话层复用同一个实例。
+	settingStore := platform.NewGormSettingStore(gdb)
+	artifactWire := wireArtifactStorage(cfg, artifactIdentityDeps{db: gdb, coord: coord})
 	artifactSvc := artifactsvc.NewArtifactService(artifactRepo, artifactWire.client, cfg.ArtifactStoreURLExpiry)
 	wireArtifactBackground(ctx, cfg, artifactRepo, artifactWire, coordGate(coord))
 
@@ -335,7 +339,7 @@ func main() {
 
 	// Platform settings back both the change-window guard and the BFF session
 	// layer; the login-mode service reads protocol mode from the same store.
-	settingStore := platform.NewGormSettingStore(gdb)
+	// （构造已前移到 artifact 装配段——§7 身份比对需要它，实例唯一。）
 	loginMode := auth.NewSettingLoginMode(settingStore, cfg.LoginModeSeed)
 
 	// Admin-switchable artifact object store. The chart bootstrap profile is
