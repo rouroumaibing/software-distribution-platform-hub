@@ -757,6 +757,8 @@ func main() {
 	notificationHandler := notification.NewHandler(notificationSvc)
 	scoped := api.Group("/")
 	scoped.GET("/notifications", notificationHandler.List)
+	// 通知 SSE（PERFORMANCE-100X P-1）：回放 + 变化推送，无终态常驻；轮询端点保留兜底。
+	scoped.GET("/notifications/stream", notificationHandler.Stream)
 	scoped.POST("/notifications/read-mark", notificationHandler.ReadMark)
 	scoped.GET("/notifications/subscription", notificationHandler.GetSubscription)
 	scoped.PUT("/notifications/subscription", notificationHandler.PutSubscription)
@@ -777,6 +779,9 @@ func main() {
 	scoped.GET("/runs/:id/log", pipelineRunHandler.GetLogs)
 	// 运行级日志 SSE（ui-12 §5.5 / N-27）：回放历史 + 轮询增量，run 终态关闭。
 	scoped.GET("/runs/:id/log/stream", pipelineRunHandler.StreamLogs)
+	// 进度 SSE（PERFORMANCE-100X P-1）：回放当前快照 + 变化推送，终态关闭；
+	// 轮询端点 /runs/:id/progress 保留为降级兜底。
+	scoped.GET("/runs/:id/progress/stream", pipelineRunHandler.StreamProgress)
 	scoped.GET("/runs/:id/tasks/:name/log", pipelineRunHandler.GetLogs)
 	scoped.POST("/pipelines/:id/runs/:runId/tasks/:taskName/decision", wrap(middleware.ResourcePipeline, "id", permmodels.ActionApprovalApprove, pipelineRunHandler.Approve)...)
 	scoped.POST("/runs/:id/tasks/:name/rollout", pipelineRunHandler.ControlRollout)

@@ -26,6 +26,8 @@ func NewReleaseHandler(svc *service.ReleaseService) *ReleaseHandler {
 func (h *ReleaseHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.POST("/releases", h.Create)
 	rg.GET("/releases", h.List)
+	// 灰度快照 SSE（PERFORMANCE-100X P-1）：回放 + 变化推送；List 保留为降级兜底。
+	rg.GET("/releases/snapshot/stream", h.StreamSnapshots)
 	rg.GET("/releases/:id", h.Get)
 	rg.PUT("/releases/:id", h.Update)
 	rg.DELETE("/releases/:id", h.Delete)
