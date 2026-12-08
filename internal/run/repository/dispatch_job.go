@@ -68,10 +68,19 @@ func (r *DispatchJobRepository) MarkDispatched(id uuid.UUID) error {
 // (ADR-002 decision A). last_error is kept for observability; next_retry_at
 // is cleared since pending jobs are not swept.
 func (r *DispatchJobRepository) MarkPending(id uuid.UUID) error {
+	// Roll the attempt counter back: MarkDispatching increments on every CAS
+	// win, but ErrNoRunner is "no route right now" (offline = queued, ADR-002
+	// decision A) — an offline round must not consume the retry budget, only
+	// genuine delivery failures (MarkFailed) may. Without the rollback, a
+	// flapping target accumulates attempts across offline rounds and one real
+	// transient failure can age the job into dead prematurely.
 	return r.DB.Model(&models.DispatchJob{}).
 		Where("id = ?", id).
-		Updates(map[string]any{"state": models.DispatchJobPending, "next_retry_at": nil}).
-		Error
+		Updates(map[string]any{
+			"state":         models.DispatchJobPending,
+			"next_retry_at": nil,
+			"attempts":      gorm.Expr("GREATEST(attempts - 1, 0)"),
+		}).Error
 }
 
 func (r *DispatchJobRepository) MarkFailed(id uuid.UUID, lastErr string, nextRetryAt time.Time) error {
@@ -94,6 +103,29 @@ func (r *DispatchJobRepository) ListDueRetry(now time.Time) ([]models.DispatchJo
 	var jobs []models.DispatchJob
 	err := r.DB.Where("state = ? AND next_retry_at <= ?", models.DispatchJobFailed, now).
 		Order("next_retry_at asc").Find(&jobs).Error
+	return jobs, err
+}
+
+// ListStaleDispatching returns jobs stuck in dispatching with no state change
+// since cutoff: the hub won the delivery CAS but died (or lost the outcome)
+// before MarkDispatched/MarkFailed landed. Nothing else re-examines the
+// dispatching state, so without this scan a crash window loses the job forever.
+func (r *DispatchJobRepository) ListStaleDispatching(cutoff time.Time) ([]models.DispatchJob, error) {
+	var jobs []models.DispatchJob
+	err := r.DB.Where("state = ? AND updated_at < ?", models.DispatchJobDispatching, cutoff).
+		Order("updated_at asc").Find(&jobs).Error
+	return jobs, err
+}
+
+// ListStaleDispatched returns dispatched jobs with no state change since
+// cutoff. Dispatched means "handed off", not "applied": a claim response lost
+// in transit, a WS write into a dead TCP peer, or a runner that went offline
+// right after the handoff all leave the run parked in its pre-apply phase
+// forever (neither claim nor reconnect drain re-examines dispatched jobs).
+func (r *DispatchJobRepository) ListStaleDispatched(cutoff time.Time) ([]models.DispatchJob, error) {
+	var jobs []models.DispatchJob
+	err := r.DB.Where("state = ? AND updated_at < ?", models.DispatchJobDispatched, cutoff).
+		Order("updated_at asc").Find(&jobs).Error
 	return jobs, err
 }
 

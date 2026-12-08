@@ -69,6 +69,12 @@ type DispatchJobStore interface {
 	MarkFailed(id uuid.UUID, lastErr string, nextRetryAt time.Time) error
 	MarkDead(id uuid.UUID, lastErr string) error
 	ListDueRetry(now time.Time) ([]models.DispatchJob, error)
+	// ListStaleDispatching / ListStaleDispatched feed the lost-delivery reaper:
+	// post-CAS states whose outcome is unknown (hub restart between CAS win and
+	// the terminal mark, claim response lost in transit, WS write into a dead
+	// peer). Nothing else re-examines these states; see sweepOnce.
+	ListStaleDispatching(cutoff time.Time) ([]models.DispatchJob, error)
+	ListStaleDispatched(cutoff time.Time) ([]models.DispatchJob, error)
 	// ListPending returns offline-released jobs waiting for a delivery route,
 	// oldest-first, capped at limit. Feeds the pending-delivery pump.
 	ListPending(limit int) ([]models.DispatchJob, error)
@@ -213,6 +219,11 @@ type PipelineRunOptions struct {
 	// to pending, and only the connection-owning replica can push it.
 	// <= 0 uses the 1s default.
 	PendingDeliveryInterval time.Duration
+	// DeliveryLostTimeout bounds how long a job may sit in a post-CAS state
+	// (dispatching/dispatched) before the sweeper reclaims it as lost. 0 uses
+	// the 5m default. Runner-side apply is idempotent, so reaping and
+	// redelivering a round whose outcome was never confirmed is safe.
+	DeliveryLostTimeout time.Duration
 }
 
 // Summary renders the effective policy for the startup log.
@@ -257,6 +268,7 @@ type PipelineRunService struct {
 	jobServiceAccount   string
 	sweepInterval       time.Duration
 	pendingDeliverIntvl time.Duration
+	deliveryLostTimeout time.Duration
 	rolloutStore        RolloutSnapshotStore
 
 	// sweepGate 为 nil 时后台扫描无条件执行（单实例 / 双集群开关关闭）。
@@ -343,6 +355,10 @@ func NewPipelineRunServiceWithOptions(
 	if pendingDeliverIntvl <= 0 {
 		pendingDeliverIntvl = time.Second
 	}
+	deliveryLostTimeout := opts.DeliveryLostTimeout
+	if deliveryLostTimeout <= 0 {
+		deliveryLostTimeout = 5 * time.Minute
+	}
 	s := &PipelineRunService{
 		repo:                repo,
 		taskRepo:            taskRepo,
@@ -357,6 +373,7 @@ func NewPipelineRunServiceWithOptions(
 		componentMeta:       componentMeta,
 		sweepInterval:       sweepInterval,
 		pendingDeliverIntvl: pendingDeliverIntvl,
+		deliveryLostTimeout: deliveryLostTimeout,
 		jobServiceAccount:   opts.JobServiceAccount,
 		runConcurrencyLimit: opts.RunConcurrencyLimit,
 		policySummary:       opts.Summary(),
@@ -1313,6 +1330,7 @@ func (s *PipelineRunService) SweepPending(ctx context.Context) {
 }
 
 func (s *PipelineRunService) sweepOnce(ctx context.Context) {
+	s.reapLost()
 	jobs, err := s.dispatchRepo.ListDueRetry(time.Now())
 	if err != nil {
 		applog.Infof("run: dispatch sweep list failed: %v", err)
@@ -1321,6 +1339,62 @@ func (s *PipelineRunService) sweepOnce(ctx context.Context) {
 	for i := range jobs {
 		if err := s.tryDeliver(ctx, jobs[i].ID); err != nil {
 			applog.Infof("run: dispatch sweep delivery failed for job %s: %v", jobs[i].ID, err)
+		}
+	}
+}
+
+// reapLost reclaims delivery rounds whose outcome is unknown — the post-CAS
+// states no other code path re-examines:
+//
+//   - stale dispatching: the hub won the delivery CAS but died (or lost the
+//     DB write) before a terminal mark landed;
+//   - stale dispatched: the handoff completed but the payload provably never
+//     landed — the run is still in its pre-apply phase. This covers a claim
+//     response lost in transit, a WS write into a dead TCP peer, and the
+//     runner going offline right after the handoff (reconnect drain only
+//     redelivers pending jobs, so without the reaper such a run parks in
+//     Pending forever).
+//
+// Reaped rounds re-enter the normal failed→retry cycle. Runner-side apply is
+// idempotent (create-or-update on the PipelineRun CR), so a round that in
+// fact landed and is redelivered collapses to a no-op. The consumed attempt
+// is honest: the outcome was never confirmed.
+func (s *PipelineRunService) reapLost() {
+	cutoff := time.Now().Add(-s.deliveryLostTimeout)
+
+	stuck, err := s.dispatchRepo.ListStaleDispatching(cutoff)
+	if err != nil {
+		applog.Infof("run: lost-delivery reaper list (dispatching) failed: %v", err)
+	} else {
+		for i := range stuck {
+			next := time.Now().Add(dispatchBackoff(stuck[i].Attempts))
+			if err := s.dispatchRepo.MarkFailed(stuck[i].ID, "dispatch round lost before confirmation (hub restart?)", next); err != nil {
+				applog.Infof("run: lost-delivery reaper mark-failed %s failed: %v", stuck[i].ID, err)
+			} else {
+				applog.Infof("run: reaped stale dispatching job %s (run %s)", stuck[i].ID, stuck[i].PipelineRunID)
+			}
+		}
+	}
+
+	handedOff, err := s.dispatchRepo.ListStaleDispatched(cutoff)
+	if err != nil {
+		applog.Infof("run: lost-delivery reaper list (dispatched) failed: %v", err)
+		return
+	}
+	for i := range handedOff {
+		run, err := s.repo.GetByID(handedOff[i].PipelineRunID)
+		if err != nil {
+			applog.Infof("run: lost-delivery reaper run lookup %s failed: %v", handedOff[i].PipelineRunID, err)
+			continue
+		}
+		if run.Phase != runnerapi.PipelineRunPending {
+			continue // the runner demonstrably applied it; nothing to recover
+		}
+		next := time.Now().Add(dispatchBackoff(handedOff[i].Attempts))
+		if err := s.dispatchRepo.MarkFailed(handedOff[i].ID, "handoff never landed: run still pre-apply after timeout", next); err != nil {
+			applog.Infof("run: lost-delivery reaper requeue %s failed: %v", handedOff[i].ID, err)
+		} else {
+			applog.Infof("run: reaped stale dispatched job %s (run %s phase %s) for redelivery", handedOff[i].ID, handedOff[i].PipelineRunID, run.Phase)
 		}
 	}
 }

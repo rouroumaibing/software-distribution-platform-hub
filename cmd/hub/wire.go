@@ -424,6 +424,7 @@ func wirePipelineRuntime(ctx context.Context, cfg *config.Config, deps runServic
 		RunConcurrencyLimit: cfg.RunConcurrencyLimit,
 
 		PendingDeliveryInterval: cfg.PendingDeliveryInterval,
+		DeliveryLostTimeout:     cfg.DispatchDeliveryTimeout,
 	}
 	runSvc, err := runsvc.NewPipelineRunServiceWithOptions(deps.runRepo, deps.taskRepo,
 		deps.pipelineRepo, deps.stageRepo, deps.taskTemplateRepo, deps.targetSvc,

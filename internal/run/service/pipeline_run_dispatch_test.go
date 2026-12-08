@@ -148,6 +148,11 @@ func (s *fakeDispatchStore) MarkPending(id uuid.UUID) error {
 	j := s.jobs[id]
 	j.State = models.DispatchJobPending
 	j.NextRetryAt = nil
+	// Mirror the repository rollback: an offline round must not consume the
+	// retry budget (invariants.md §A2).
+	if j.Attempts > 0 {
+		j.Attempts--
+	}
 	return nil
 }
 
@@ -178,6 +183,32 @@ func (s *fakeDispatchStore) ListDueRetry(now time.Time) ([]models.DispatchJob, e
 	for _, id := range s.order {
 		j := s.jobs[id]
 		if j.State == models.DispatchJobFailed && j.NextRetryAt != nil && !j.NextRetryAt.After(now) {
+			out = append(out, *j)
+		}
+	}
+	return out, nil
+}
+
+func (s *fakeDispatchStore) ListStaleDispatching(cutoff time.Time) ([]models.DispatchJob, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []models.DispatchJob
+	for _, id := range s.order {
+		j := s.jobs[id]
+		if j.State == models.DispatchJobDispatching && j.UpdatedAt.Before(cutoff) {
+			out = append(out, *j)
+		}
+	}
+	return out, nil
+}
+
+func (s *fakeDispatchStore) ListStaleDispatched(cutoff time.Time) ([]models.DispatchJob, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []models.DispatchJob
+	for _, id := range s.order {
+		j := s.jobs[id]
+		if j.State == models.DispatchJobDispatched && j.UpdatedAt.Before(cutoff) {
 			out = append(out, *j)
 		}
 	}

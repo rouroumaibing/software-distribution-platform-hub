@@ -197,6 +197,14 @@ type Config struct {
 	// to the run service 1s default.
 	PendingDeliveryInterval time.Duration
 
+	// DispatchDeliveryTimeout bounds how long a dispatch job may sit in a
+	// post-CAS state (dispatching/dispatched) before the lost-delivery reaper
+	// reclaims it (DISPATCH_DELIVERY_TIMEOUT seconds). Covers the hub-restart
+	// window between the delivery CAS and the terminal mark, and handoffs
+	// whose payload provably never landed (run still pre-apply). Zero falls
+	// back to the run service 5m default.
+	DispatchDeliveryTimeout time.Duration
+
 	// --- data lifecycle retention (O-37) ------------------------------------
 	// All thresholds default to 0 (disabled). A non-negative value is
 	// validated at startup; negative retention values are rejected.
@@ -394,6 +402,7 @@ func Load() *Config {
 		RunSweepInterval:        time.Duration(getenvInt("RUN_SWEEP_INTERVAL", 0)) * time.Second,
 		RunConcurrencyLimit:     getenvInt("RUN_CONCURRENCY_LIMIT", 0),
 		PendingDeliveryInterval: time.Duration(getenvInt("SDP_PENDING_DELIVERY_INTERVAL", 1)) * time.Second,
+		DispatchDeliveryTimeout: time.Duration(getenvInt("DISPATCH_DELIVERY_TIMEOUT", 0)) * time.Second,
 
 		// 数据生命周期保留：默认全关，解析错误由 Validate 报告。
 		AuditLogRetentionDays:    strictInt("HUB_AUDIT_LOG_RETENTION_DAYS", 0, &issues),
