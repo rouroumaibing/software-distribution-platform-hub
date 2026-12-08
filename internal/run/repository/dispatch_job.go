@@ -61,6 +61,19 @@ func (r *DispatchJobRepository) MarkDispatched(id uuid.UUID) error {
 		Error
 }
 
+// MarkPending releases a claimed job back to pending without consuming the
+// retry budget: ErrNoRunner (target offline) is "no route right now", not a
+// delivery failure — the reconnect drain (DrainTarget) redelivers it, so the
+// job must never age into dead on account of the target being offline
+// (ADR-002 decision A). last_error is kept for observability; next_retry_at
+// is cleared since pending jobs are not swept.
+func (r *DispatchJobRepository) MarkPending(id uuid.UUID) error {
+	return r.DB.Model(&models.DispatchJob{}).
+		Where("id = ?", id).
+		Updates(map[string]any{"state": models.DispatchJobPending, "next_retry_at": nil}).
+		Error
+}
+
 func (r *DispatchJobRepository) MarkFailed(id uuid.UUID, lastErr string, nextRetryAt time.Time) error {
 	return r.DB.Model(&models.DispatchJob{}).
 		Where("id = ?", id).

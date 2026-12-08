@@ -56,6 +56,10 @@ type DispatchJobStore interface {
 	ListPendingByTarget(targetID uuid.UUID) ([]models.DispatchJob, error)
 	MarkDispatching(id uuid.UUID) (int64, error)
 	MarkDispatched(id uuid.UUID) error
+	// MarkPending releases a claimed job back to pending without consuming
+	// the retry budget — used when delivery failed only because the target
+	// was offline (ErrNoRunner); the reconnect drain redelivers it.
+	MarkPending(id uuid.UUID) error
 	MarkFailed(id uuid.UUID, lastErr string, nextRetryAt time.Time) error
 	MarkDead(id uuid.UUID, lastErr string) error
 	ListDueRetry(now time.Time) ([]models.DispatchJob, error)
@@ -1172,6 +1176,14 @@ func (s *PipelineRunService) tryDeliver(ctx context.Context, jobID uuid.UUID) er
 	}
 
 	if err := s.dispatcher.Dispatch(ctx, job.TargetID, &payload); err != nil {
+		if errors.Is(err, gateway.ErrNoRunner) {
+			// Offline is "no route right now", not a delivery failure: release
+			// the job back to pending so the reconnect drain delivers it
+			// (ADR-002 decision A: offline = queued, never ages into dead).
+			// The retry budget only counts genuine delivery failures.
+			_ = s.dispatchRepo.MarkPending(jobID)
+			return err
+		}
 		newAttempts := job.Attempts + 1
 		if newAttempts >= MaxDispatchAttempts {
 			_ = s.dispatchRepo.MarkDead(jobID, err.Error())
@@ -1294,10 +1306,12 @@ func (s *PipelineRunService) sweepOnce(ctx context.Context) {
 const MaxDispatchAttempts = 10
 
 // dispatchBackoff returns the wait before the next retry, growing
-// exponentially from 30s and capped at 5m.
+// exponentially from 5s and capped at 2m. The offline case never reaches
+// this path (ErrNoRunner releases the job back to pending), so the backoff
+// only paces genuine transient delivery failures — kept short to converge fast.
 func dispatchBackoff(attempts int) time.Duration {
-	const base = 30 * time.Second
-	const max = 5 * time.Minute
+	const base = 5 * time.Second
+	const max = 2 * time.Minute
 	d := base * time.Duration(1<<uint(attempts-1))
 	if d > max {
 		d = max

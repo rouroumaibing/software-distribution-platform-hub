@@ -133,6 +133,17 @@ func (s *fakeDispatchStore) MarkDispatched(id uuid.UUID) error {
 	return nil
 }
 
+// MarkPending releases a claimed job back to pending without consuming the
+// retry budget (offline-target path, see repository.MarkPending).
+func (s *fakeDispatchStore) MarkPending(id uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.jobs[id]
+	j.State = models.DispatchJobPending
+	j.NextRetryAt = nil
+	return nil
+}
+
 func (s *fakeDispatchStore) MarkFailed(id uuid.UUID, lastErr string, next time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
