@@ -189,6 +189,34 @@ spec:
                   fieldPath: status.podIP
           image: {{ .Values.image.imageAddr }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # 三类探针分工：startup 探 /healthz（进程起即过，给启动留 60s 余量）；
+          # readiness 探 /readyz（DB ping，挂了就从网关后端池摘除，不接流量）；
+          # liveness 探 /healthz（纯进程存活，刻意不碰 DB——外部依赖故障
+          # 不触发重启风暴）。端点见 hub internal/health 包。
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: https
+              scheme: HTTPS
+            periodSeconds: 2
+            failureThreshold: 30
+            timeoutSeconds: 2
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: https
+              scheme: HTTPS
+            periodSeconds: 2
+            failureThreshold: 3
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: https
+              scheme: HTTPS
+            periodSeconds: 10
+            failureThreshold: 3
+            timeoutSeconds: 2
           resources:
             requests:
               cpu: {{ .Values.resources.resources_cpu_requests }}

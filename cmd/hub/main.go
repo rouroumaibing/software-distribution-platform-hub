@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	_ "github.com/rouroumaibing/software-distribution-platform-hub/docs"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/health"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/metrics"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/notification"
 	swaggerFiles "github.com/swaggo/files"
@@ -583,6 +584,13 @@ func main() {
 	r.Use(metrics.GinMiddleware())
 	metrics.SetBuildInfo("dev", "dev", runtime.Version())
 	r.GET("/metrics", metrics.GinHandler())
+
+	// Kubernetes probe endpoints (see internal/health package doc):
+	// /healthz = liveness (process only), /readyz = readiness (DB ping,
+	// 503 when unreachable so the gateway backend pool drops this replica).
+	// Unauthenticated and outside swagger, same stance as /metrics.
+	r.GET("/healthz", health.Live)
+	r.GET("/readyz", health.Ready(gdb))
 
 	// 防御纵深标准件（O-34/O-35）：全站安全响应头。挂根引擎，覆盖 API、网关与
 	// /metrics 全部路径；纯注入、零状态、不挡请求。

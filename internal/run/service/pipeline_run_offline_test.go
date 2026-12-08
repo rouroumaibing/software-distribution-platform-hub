@@ -93,8 +93,12 @@ func TestOfflineDispatchReleasesJobPending(t *testing.T) {
 	if j.NextRetryAt != nil {
 		t.Fatalf("pending job must not carry a backoff deadline, got %v", j.NextRetryAt)
 	}
-	if j.Attempts != 1 {
-		t.Fatalf("attempts should reflect the real delivery attempt, got %d", j.Attempts)
+	// A2 (invariants audit, docs shared/invariants.md §A): an offline round is
+	// "no route right now" (ADR-002 decision A), not a genuine delivery
+	// failure, so the CAS increment is rolled back on release — the budget
+	// must read 0 after an offline cycle, never aging the job toward dead.
+	if j.Attempts != 0 {
+		t.Fatalf("offline round must leave the retry budget untouched, got %d", j.Attempts)
 	}
 }
 
