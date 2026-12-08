@@ -97,6 +97,19 @@ func (r *DispatchJobRepository) ListDueRetry(now time.Time) ([]models.DispatchJo
 	return jobs, err
 }
 
+// ListPending returns offline-released jobs waiting for a delivery route,
+// oldest-first, capped at limit. Feeds the pending-delivery pump: the gateway
+// connection registry is per-pod, so when the trigger-time push lands on a
+// replica that does not hold the target's connection, the connection-owning
+// replica must pick the job up promptly instead of leaving it to the Runner's
+// claim poll.
+func (r *DispatchJobRepository) ListPending(limit int) ([]models.DispatchJob, error) {
+	var jobs []models.DispatchJob
+	err := r.DB.Where("state = ?", models.DispatchJobPending).
+		Order("created_at asc").Limit(limit).Find(&jobs).Error
+	return jobs, err
+}
+
 // LatestByRun returns the most recently created dispatch job for a run, used by
 // Redispatch to copy the last payload for a retry.
 func (r *DispatchJobRepository) LatestByRun(pipelineRunID uuid.UUID) (*models.DispatchJob, error) {

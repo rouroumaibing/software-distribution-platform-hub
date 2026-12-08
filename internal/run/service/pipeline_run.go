@@ -32,6 +32,12 @@ var ErrNoOnlineTarget = errors.New("no online target available to run this pipel
 // decoupled from the gateway package.
 type Dispatcher interface {
 	Dispatch(ctx context.Context, targetID uuid.UUID, payload *runnerapi.ApplyPipelineRunPayload) error
+	// HasLocalConn reports whether the dispatcher holds a live connection for
+	// the target on THIS instance. The gateway's connection registry is
+	// per-pod state; the pending-delivery pump consults it so only the
+	// connection-owning replica attempts cross-pod delivery, and replicas
+	// without the connection skip without any database writes.
+	HasLocalConn(targetID uuid.UUID) bool
 	// Approve relays an approver's decision for a paused Approval task to the
 	// Runner owning the run's target.
 	Approve(ctx context.Context, targetID uuid.UUID, payload *runnerapi.ApproveTaskPayload) error
@@ -63,6 +69,9 @@ type DispatchJobStore interface {
 	MarkFailed(id uuid.UUID, lastErr string, nextRetryAt time.Time) error
 	MarkDead(id uuid.UUID, lastErr string) error
 	ListDueRetry(now time.Time) ([]models.DispatchJob, error)
+	// ListPending returns offline-released jobs waiting for a delivery route,
+	// oldest-first, capped at limit. Feeds the pending-delivery pump.
+	ListPending(limit int) ([]models.DispatchJob, error)
 	// LatestByRun returns the most recently created dispatch job for a run,
 	// used by Redispatch to copy the last payload for a retry.
 	LatestByRun(pipelineRunID uuid.UUID) (*models.DispatchJob, error)
@@ -195,6 +204,15 @@ type PipelineRunOptions struct {
 	RunConcurrencyLimit int
 	// SweepInterval <= 0 uses the 15s default.
 	SweepInterval time.Duration
+	// PendingDeliveryInterval is the cadence of the per-instance pending
+	// dispatch delivery pump: pending (offline-released) jobs whose target
+	// connection is held by THIS instance are delivered promptly instead of
+	// waiting for the Runner's claim poll. Needed because the gateway
+	// connection registry is per-pod state and the hub runs multi-replica:
+	// a trigger landing on a replica without the connection releases the job
+	// to pending, and only the connection-owning replica can push it.
+	// <= 0 uses the 1s default.
+	PendingDeliveryInterval time.Duration
 }
 
 // Summary renders the effective policy for the startup log.
@@ -238,6 +256,7 @@ type PipelineRunService struct {
 	artifactRegistry    ArtifactRegistry
 	jobServiceAccount   string
 	sweepInterval       time.Duration
+	pendingDeliverIntvl time.Duration
 	rolloutStore        RolloutSnapshotStore
 
 	// sweepGate 为 nil 时后台扫描无条件执行（单实例 / 双集群开关关闭）。
@@ -320,6 +339,10 @@ func NewPipelineRunServiceWithOptions(
 	if sweepInterval <= 0 {
 		sweepInterval = 15 * time.Second
 	}
+	pendingDeliverIntvl := opts.PendingDeliveryInterval
+	if pendingDeliverIntvl <= 0 {
+		pendingDeliverIntvl = time.Second
+	}
 	s := &PipelineRunService{
 		repo:                repo,
 		taskRepo:            taskRepo,
@@ -333,6 +356,7 @@ func NewPipelineRunServiceWithOptions(
 		approvalRepo:        approvalRepo,
 		componentMeta:       componentMeta,
 		sweepInterval:       sweepInterval,
+		pendingDeliverIntvl: pendingDeliverIntvl,
 		jobServiceAccount:   opts.JobServiceAccount,
 		runConcurrencyLimit: opts.RunConcurrencyLimit,
 		policySummary:       opts.Summary(),
@@ -1297,6 +1321,59 @@ func (s *PipelineRunService) sweepOnce(ctx context.Context) {
 	for i := range jobs {
 		if err := s.tryDeliver(ctx, jobs[i].ID); err != nil {
 			applog.Infof("run: dispatch sweep delivery failed for job %s: %v", jobs[i].ID, err)
+		}
+	}
+}
+
+// pendingDeliveryBatch bounds one pump scan so a backlog of pending jobs
+// can't turn a tick into an unbounded query.
+const pendingDeliveryBatch = 100
+
+// RunPendingDelivery delivers pending (offline-released) dispatch jobs whose
+// target connection is held by THIS instance, every interval until ctx is
+// cancelled. It runs on EVERY replica — deliberately NOT behind sweepGate:
+// the gateway connection registry is per-pod state, so when a trigger lands
+// on a replica that does not hold the target's connection, the job is
+// released to pending and only the connection-owning replica (master or
+// standby alike) can push it. Replicas without the connection skip via the
+// local HasLocalConn check without any database writes; MarkDispatching
+// occupancy collapses the pump against the claim path, trigger-time push,
+// reconnect drain and the failed-job sweeper, so a job is still delivered
+// exactly once. This closes the multi-replica delivery gap where a push
+// landing on the wrong replica degraded start latency to the Runner's claim
+// poll interval (~30s).
+func (s *PipelineRunService) RunPendingDelivery(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = s.pendingDeliverIntvl
+	}
+	if interval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.pumpPendingOnce(ctx)
+		}
+	}
+}
+
+func (s *PipelineRunService) pumpPendingOnce(ctx context.Context) {
+	jobs, err := s.dispatchRepo.ListPending(pendingDeliveryBatch)
+	if err != nil {
+		applog.Infof("run: pending delivery list failed: %v", err)
+		return
+	}
+	for i := range jobs {
+		job := jobs[i]
+		if !s.dispatcher.HasLocalConn(job.TargetID) {
+			continue // connection lives on another replica; zero DB writes
+		}
+		if err := s.tryDeliver(ctx, job.ID); err != nil {
+			applog.Infof("run: pending delivery failed for job %s: %v", job.ID, err)
 		}
 	}
 }

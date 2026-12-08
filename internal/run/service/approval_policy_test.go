@@ -152,6 +152,8 @@ type recordingDispatcher struct {
 func (d *recordingDispatcher) Dispatch(context.Context, uuid.UUID, *runnerapi.ApplyPipelineRunPayload) error {
 	return nil
 }
+
+func (d *recordingDispatcher) HasLocalConn(uuid.UUID) bool { return false }
 func (d *recordingDispatcher) Approve(_ context.Context, targetID uuid.UUID, p *runnerapi.ApproveTaskPayload) error {
 	if d.approveErr != nil {
 		return d.approveErr

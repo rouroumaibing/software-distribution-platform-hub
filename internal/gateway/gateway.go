@@ -331,6 +331,20 @@ func (h *HubServer) Dispatch(ctx context.Context, targetID uuid.UUID, payload *r
 	return ws.WriteJSON(msg)
 }
 
+// HasLocalConn reports whether THIS instance holds the live WebSocket
+// connection for a target. The connection registry is per-pod state: with the
+// hub deployed as multiple replicas behind one Service, a push attempt from a
+// replica that does not hold the connection always yields ErrNoRunner. The
+// pending-delivery pump uses this to let only the connection-owning replica
+// pick up offline-released dispatch jobs, so the other replicas skip without
+// touching the database.
+func (h *HubServer) HasLocalConn(targetID uuid.UUID) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	_, ok := h.conns[targetID]
+	return ok
+}
+
 // Approve sends an ApproveTaskPayload to the Runner managing targetID,
 // relaying an approver's decision for a paused Approval task. It returns
 // ErrNoRunner if that target has no live connection, so the caller can

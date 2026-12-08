@@ -26,6 +26,13 @@ type fakeDispatcher struct {
 	fail        bool
 	dispatched  []uuid.UUID
 	lastPayload *runnerapi.ApplyPipelineRunPayload
+	localConns  map[uuid.UUID]bool // nil = no target has a local connection
+}
+
+func (f *fakeDispatcher) HasLocalConn(targetID uuid.UUID) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.localConns[targetID]
 }
 
 func (f *fakeDispatcher) Dispatch(ctx context.Context, targetID uuid.UUID, payload *runnerapi.ApplyPipelineRunPayload) error {
@@ -172,6 +179,22 @@ func (s *fakeDispatchStore) ListDueRetry(now time.Time) ([]models.DispatchJob, e
 		j := s.jobs[id]
 		if j.State == models.DispatchJobFailed && j.NextRetryAt != nil && !j.NextRetryAt.After(now) {
 			out = append(out, *j)
+		}
+	}
+	return out, nil
+}
+
+func (s *fakeDispatchStore) ListPending(limit int) ([]models.DispatchJob, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []models.DispatchJob
+	for _, id := range s.order {
+		j := s.jobs[id]
+		if j.State == models.DispatchJobPending {
+			out = append(out, *j)
+		}
+		if len(out) >= limit {
+			break
 		}
 	}
 	return out, nil

@@ -25,6 +25,8 @@ type controlDispatcher struct {
 func (d *controlDispatcher) Dispatch(context.Context, uuid.UUID, *runnerapi.ApplyPipelineRunPayload) error {
 	return nil
 }
+
+func (d *controlDispatcher) HasLocalConn(uuid.UUID) bool { return false }
 func (d *controlDispatcher) Approve(context.Context, uuid.UUID, *runnerapi.ApproveTaskPayload) error {
 	return nil
 }

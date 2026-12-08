@@ -422,6 +422,8 @@ func wirePipelineRuntime(ctx context.Context, cfg *config.Config, deps runServic
 		NotifySink:          deps.notifySink,
 		JobServiceAccount:   cfg.JobServiceAccount,
 		RunConcurrencyLimit: cfg.RunConcurrencyLimit,
+
+		PendingDeliveryInterval: cfg.PendingDeliveryInterval,
 	}
 	runSvc, err := runsvc.NewPipelineRunServiceWithOptions(deps.runRepo, deps.taskRepo,
 		deps.pipelineRepo, deps.stageRepo, deps.taskTemplateRepo, deps.targetSvc,
@@ -437,6 +439,9 @@ func wirePipelineRuntime(ctx context.Context, cfg *config.Config, deps runServic
 	}
 
 	go runSvc.SweepPending(ctx)
+	// 每实例 pending 投递泵：刻意不挂 sweepGate（连接注册表是 Pod 本地态，
+	// 连接持有方可能是 standby）——见 RunPendingDelivery 注释。
+	go runSvc.RunPendingDelivery(ctx, cfg.PendingDeliveryInterval)
 	go runSvc.RunApprovalTimeouts(ctx, cfg.ApprovalTimeoutInterval)
 	go runSvc.RunBackground(ctx, cfg.RunSweepInterval)
 

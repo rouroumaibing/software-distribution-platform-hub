@@ -188,6 +188,15 @@ type Config struct {
 	// run service DefaultRunConcurrencyLimit.
 	RunConcurrencyLimit int
 
+	// PendingDeliveryInterval is the cadence of the per-instance pending
+	// dispatch delivery pump (SDP_PENDING_DELIVERY_INTERVAL seconds). The
+	// gateway connection registry is per-pod state: when a trigger lands on
+	// a replica that does not hold the target's WS connection, the job waits
+	// in pending state and the connection-owning replica delivers it within
+	// this interval instead of the Runner's 30s claim poll. Zero falls back
+	// to the run service 1s default.
+	PendingDeliveryInterval time.Duration
+
 	// --- data lifecycle retention (O-37) ------------------------------------
 	// All thresholds default to 0 (disabled). A non-negative value is
 	// validated at startup; negative retention values are rejected.
@@ -382,8 +391,9 @@ func Load() *Config {
 		ArtifactOrphanGrace:      time.Duration(getenvInt("ARTIFACT_ORPHAN_GRACE_SECONDS", 0)) * time.Second,
 		ArtifactGCBatch:          getenvInt("ARTIFACT_GC_BATCH", 0),
 		// 默认 0 = 关闭（见字段注释）：O-39 超时清扫 + O-41 排队唤醒显式开启。
-		RunSweepInterval:    time.Duration(getenvInt("RUN_SWEEP_INTERVAL", 0)) * time.Second,
-		RunConcurrencyLimit: getenvInt("RUN_CONCURRENCY_LIMIT", 0),
+		RunSweepInterval:        time.Duration(getenvInt("RUN_SWEEP_INTERVAL", 0)) * time.Second,
+		RunConcurrencyLimit:     getenvInt("RUN_CONCURRENCY_LIMIT", 0),
+		PendingDeliveryInterval: time.Duration(getenvInt("SDP_PENDING_DELIVERY_INTERVAL", 1)) * time.Second,
 
 		// 数据生命周期保留：默认全关，解析错误由 Validate 报告。
 		AuditLogRetentionDays:    strictInt("HUB_AUDIT_LOG_RETENTION_DAYS", 0, &issues),

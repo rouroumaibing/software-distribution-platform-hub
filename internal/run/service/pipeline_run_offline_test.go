@@ -21,6 +21,13 @@ type offlineDispatcher struct {
 	mu         sync.Mutex
 	fail       bool
 	dispatched []uuid.UUID
+	localConns map[uuid.UUID]bool // nil = no target has a local connection
+}
+
+func (d *offlineDispatcher) HasLocalConn(targetID uuid.UUID) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.localConns[targetID]
 }
 
 func (d *offlineDispatcher) Dispatch(_ context.Context, targetID uuid.UUID, _ *runnerapi.ApplyPipelineRunPayload) error {

@@ -46,13 +46,15 @@ type DispatchJob struct {
 	// stored so redelivery needs no re-derivation of the spec.
 	Payload datatypes.JSON `gorm:"type:jsonb;not null" json:"-"`
 
-	State DispatchJobState `gorm:"size:32;not null;default:pending;index;index:idx_dispatch_jobs_target_state_created,priority:2" json:"state"`
+	// (state, created_at) 复合索引：pending-delivery 泵的查询形状
+	// （WHERE state='pending' ORDER BY created_at，跨副本投递泵）。
+	State DispatchJobState `gorm:"size:32;not null;default:pending;index;index:idx_dispatch_jobs_target_state_created,priority:2;index:idx_dispatch_jobs_state_created,priority:1" json:"state"`
 
 	Attempts    int        `gorm:"not null;default:0" json:"attempts"`
 	LastError   string     `gorm:"size:512" json:"lastError,omitempty"`
 	NextRetryAt *time.Time `json:"nextRetryAt,omitempty"`
 
-	CreatedAt time.Time `gorm:"index:idx_dispatch_jobs_target_state_created,priority:3" json:"createdAt"`
+	CreatedAt time.Time `gorm:"index:idx_dispatch_jobs_target_state_created,priority:3;index:idx_dispatch_jobs_state_created,priority:2" json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
