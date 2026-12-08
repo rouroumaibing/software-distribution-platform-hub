@@ -110,6 +110,12 @@ type Config struct {
 	// compatibility alias), "s3" (any customer-provided S3-compatible
 	// store), or "" (= filesystem). The platform ships no object store.
 	ArtifactStoreDriver string
+	// ArtifactIdentityEnforce gates the §7 filesystem identity startup check
+	// （.store-id ↔ platform_settings 记录比对）。chart 是拓扑真源：制品根挂
+	// 持久卷（PVC/NFS）时置 true；pvcEnabled=false 的过渡态下制品根是每容器
+	// 临时目录、随容器重建漂移，比对在拓扑上不可能通过，置 false 跳过
+	// （外部 DB 残留记录由部署流程复位）。
+	ArtifactIdentityEnforce bool
 	// ArtifactStoreMaxSize caps one streaming upload body in bytes (the
 	// PUT /runs/{id}/artifacts/{name} endpoint). 0 = unbounded.
 	ArtifactStoreMaxSize int64
@@ -357,6 +363,7 @@ func Load() *Config {
 		ArtifactStoreBucket:           os.Getenv("ARTIFACT_STORE_BUCKET"),
 		ArtifactStoreRegion:           os.Getenv("ARTIFACT_STORE_REGION"),
 		ArtifactStoreSecure:           getenvBool("ARTIFACT_STORE_SECURE", false),
+		ArtifactIdentityEnforce:       getenvBool("SDP_ARTIFACT_IDENTITY_ENFORCE", true),
 		ArtifactStoreAutoCreateBucket: getenvBool("ARTIFACT_STORE_AUTO_CREATE_BUCKET", false),
 		ArtifactStoreLocalRoot:        getenv("ARTIFACT_STORE_LOCAL_ROOT", "./data/artifacts"),
 		ArtifactStorePublicURL:        getenv("ARTIFACT_STORE_PUBLIC_URL", "http://localhost:8080"),

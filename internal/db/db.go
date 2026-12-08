@@ -142,6 +142,11 @@ func Open(cfg Config) (*gorm.DB, error) {
 	); err != nil {
 		return nil, err
 	}
+	// 外部库既有表可能是无唯一约束旧形态（AutoMigrate 改不了既有约束），
+	// 补唯一索引保住 KV 语义（同 key 并发写入收敛为一行）。
+	if err := ensurePlatformSettingsKeyUnique(gdb); err != nil {
+		return nil, err
+	}
 
 	logger.Infof("db: connected (pool idle=%d open=%d life=%s), auto-migrate complete", idle, open, life)
 	return gdb, nil

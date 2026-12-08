@@ -101,6 +101,12 @@ spec:
               value: {{ .Values.log.format | default "" | quote }}
             - name: ARTIFACT_STORE_DRIVER
               value: {{ .Values.artifact.driver }}
+            # §7 身份自检开关（hub SDP_ARTIFACT_IDENTITY_ENFORCE）：chart 是部署
+            # 拓扑真源——制品根挂持久卷（PVC/NFS）时保持比对；pvcEnabled=false
+            # 时制品根为每容器临时目录、随容器重建漂移，比对在拓扑上不可能
+            # 通过，显式关闭。
+            - name: SDP_ARTIFACT_IDENTITY_ENFORCE
+              value: {{ ternary "true" "false" .Values.artifact.pvcEnabled | quote }}
             {{- if eq .Values.artifact.driver "s3" }}
             - name: ARTIFACT_STORE_ENDPOINT
               value: {{ .Values.artifact.s3.endpoint | quote }}

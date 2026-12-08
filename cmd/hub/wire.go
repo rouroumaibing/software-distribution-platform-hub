@@ -214,7 +214,10 @@ func wireArtifactStorage(cfg *config.Config, identityDeps artifactIdentityDeps) 
 		// 原子创建（多副本首启收敛到同一 UUID），这里的 DB 比对拦住"空卷
 		// 静默新建"——记录存在而文件不在（错挂空卷）或两者不一致（换卷）
 		// 都拒绝启动。首个登记经集群租约串行化。
-		if identityDeps.db != nil {
+		// 拓扑例外（SDP_ARTIFACT_IDENTITY_ENFORCE=false，chart 在 pvcEnabled=false
+		// 时注入）：制品根是每容器临时目录，身份随容器重建漂移，比对不可能
+		// 通过——无持久卷即无可保护之物，跳过比对。
+		if cfg.ArtifactIdentityEnforce && identityDeps.db != nil {
 			access := platformFsIdentityAccess(identityDeps.db)
 			var isMaster func() bool
 			if identityDeps.coord != nil {
