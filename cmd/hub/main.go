@@ -512,6 +512,10 @@ func main() {
 	targetHandler := targethandler.NewTargetHandler(targetSvc)
 	// 接入编排（§9.9）：install/upgrade 取版本矩阵里的 runner 版本。
 	targetHandler.SetAgentOps(agentOpSvc, cfg.PackageVersionRunner)
+	// agent-op pending 泵（M-4 同族）：审批落在非连接持有副本时直推必失败
+	// 且无重连兜底（连接早已建立，DrainTarget 不再触发）——每副本跑泵，
+	// 仅连接持有副本实际推送，standby 零 DB 写。
+	go agentOpSvc.RunPendingDelivery(ctx, cfg.PendingDeliveryInterval)
 	// 安装引导（ADR-0002）：配置了对外地址才启用 join-bundle，否则端点 501。
 	if cfg.PublicURL != "" {
 		targetHandler.SetJoinBundle(targetsvc.NewJoinBundleIssuer(

@@ -113,7 +113,10 @@ func (f *fakeAgentOpRepo) ListByStatus(status string) ([]models.AgentOp, error) 
 type fakeDispatcher struct {
 	dispatched []*models.AgentOp
 	err        error
+	hasConn    bool
 }
+
+func (f *fakeDispatcher) HasLocalConn(targetID uuid.UUID) bool { return f.hasConn }
 
 func (f *fakeDispatcher) Dispatch(op *models.AgentOp) error {
 	if f.err != nil {
@@ -376,5 +379,57 @@ func TestSweepApprovalTimeouts_AutoRejectsStale(t *testing.T) {
 	}
 	if repo.ops[fresh.ID].Status != models.AgentOpPendingApproval {
 		t.Fatalf("fresh op must stay pending, got %q", repo.ops[fresh.ID].Status)
+	}
+}
+
+// pending 泵（M-4 同族）：审批落在非连接持有副本时直推必失败且无重连兜底。
+// 三行为：持连接 → 派发；install 刻意留守；standby（无本地连接）零动作。
+func TestRunPendingDeliveryPump(t *testing.T) {
+	disp := &fakeDispatcher{hasConn: true}
+	repo := newFakeAgentOpRepo()
+	svc := NewAgentOpService(repo)
+	svc.SetDispatcher(disp)
+
+	exec := &models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpExec, Status: models.AgentOpQueued}
+	upg := &models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpUpgrade, Status: models.AgentOpQueued}
+	inst := &models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpInstall, Status: models.AgentOpQueued}
+	for _, op := range []*models.AgentOp{exec, upg, inst} {
+		repo.ops[op.ID] = op
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go svc.RunPendingDelivery(ctx, 20*time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(disp.dispatched) >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	got := map[uuid.UUID]bool{}
+	for _, op := range disp.dispatched {
+		got[op.ID] = true
+	}
+	if !got[exec.ID] || !got[upg.ID] {
+		t.Fatalf("queued exec+upgrade must be pumped, got %d ops", len(disp.dispatched))
+	}
+	if got[inst.ID] {
+		t.Fatal("install must stay queued by design (§9.9)")
+	}
+
+	// standby 剪枝：HasLocalConn=false 时泵不派发
+	disp2 := &fakeDispatcher{}
+	repo2 := newFakeAgentOpRepo()
+	svc2 := NewAgentOpService(repo2)
+	svc2.SetDispatcher(disp2)
+	standby := &models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpExec, Status: models.AgentOpQueued}
+	repo2.ops[standby.ID] = standby
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	go svc2.RunPendingDelivery(ctx2, 20*time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
+	if len(disp2.dispatched) != 0 {
+		t.Fatal("standby replica must not push ops whose conn lives elsewhere")
 	}
 }

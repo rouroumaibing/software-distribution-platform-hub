@@ -42,6 +42,12 @@ type agentOpDispatcher struct {
 	credRepo *credrepo.CredentialRepository
 }
 
+// HasLocalConn satisfies targetsvc.OpDispatcher's pruning hook: the pending
+// delivery pump only attempts ops whose WS connection this replica holds.
+func (d *agentOpDispatcher) HasLocalConn(targetID uuid.UUID) bool {
+	return d.gw.HasLocalConn(targetID)
+}
+
 // Dispatch satisfies targetsvc.OpDispatcher.
 func (d *agentOpDispatcher) Dispatch(op *targetmodels.AgentOp) error {
 	switch op.OpType {

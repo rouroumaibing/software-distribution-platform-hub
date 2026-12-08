@@ -46,6 +46,11 @@ type AgentOpStore interface {
 // feature; the dispatcher leaves them queued by design.
 type OpDispatcher interface {
 	Dispatch(op *models.AgentOp) error
+	// HasLocalConn reports whether THIS hub replica holds the target's live
+	// WS connection. The pending-delivery pump uses it to skip ops whose
+	// connection lives on another replica (zero DB writes on the standby),
+	// mirroring the dispatch-job pending pump (run service, M-3/M-4).
+	HasLocalConn(targetID uuid.UUID) bool
 }
 
 // AgentOpService records hub-issued agent operations and drives their
@@ -64,6 +69,42 @@ func NewAgentOpService(repo AgentOpStore) *AgentOpService {
 // SetDispatcher wires the gateway dispatch hook (optional — unit tests run
 // dispatcher-less and ops stay queued).
 func (s *AgentOpService) SetDispatcher(d OpDispatcher) { s.dispatcher = d }
+
+// RunPendingDelivery is the agent-op sibling of the dispatch-job pending pump
+// (run service M-3/M-4): a multi-replica hub holds conns in Pod-local memory,
+// so an approve that lands on a standby replica cannot push and the op sits
+// queued forever (the connect-time drain only fires on reconnect, which may
+// never come). Every replica runs this loop; each tick pushes only ops whose
+// connection is held locally, so the conn-holder replica delivers and the
+// standby no-ops. Same cadence knob as the run-side pump.
+func (s *AgentOpService) RunPendingDelivery(ctx context.Context, interval time.Duration) {
+	if s.dispatcher == nil || interval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			ops, err := s.repo.ListByStatus(models.AgentOpQueued)
+			if err != nil {
+				continue // transient DB error; next tick retries
+			}
+			for i := range ops {
+				op := &ops[i]
+				if op.OpType != models.AgentOpExec && op.OpType != models.AgentOpUpgrade {
+					continue // install stays queued by design (§9.9)
+				}
+				if !s.dispatcher.HasLocalConn(op.TargetID) {
+					continue // connection lives on another replica
+				}
+				s.tryDispatch(op)
+			}
+		}
+	}
+}
 
 // SetStream wires the SSE fan-out hub (optional — nil simply skips publishing).
 func (s *AgentOpService) SetStream(st *OpStream) { s.stream = st }
