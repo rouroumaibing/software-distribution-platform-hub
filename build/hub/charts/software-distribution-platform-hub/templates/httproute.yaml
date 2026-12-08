@@ -69,10 +69,20 @@ spec:
 ---
 # O-42 G1：/gateway（runner 回流 WS 长连）的显式超时 Policy。只声明 streamIdleTimeout
 # （一条流允许的最大静默期，WS 升级后的关键超时；connectionIdleTimeout/requestTimeout
-# 等保持 EG 默认，不对 /api 语义施加额外限制）。sectionName 精确挂 /gateway 规则
-# （route rule 级 = 最高优先级），/api 规则不受影响。字段落 EG v1.6 BackendTrafficPolicy
-# timeout.http.*（字段面以 v1.6 文档核对为准）。默认 1h，可 --set 覆盖。
+# 等保持 EG 默认）。默认 1h，可 --set 覆盖。
+#
+# 字段面按 gatewayRoute.wsIdlePolicy 分模式：
+# - client（默认）：ClientTrafficPolicy 挂 Gateway（gatewayRoute.name），网关级生效。
+#   streamIdleTimeout 自 EG v1.0 起实现于 ClientTrafficPolicy timeout.http.*；
+#   而同一字段在 BackendTrafficPolicy 到 v1.7 为止始终未实现（Go 类型里声明了，
+#   但 EG 生成 CRD 时剥离未实现字段——实测 v1.6.1/v1.7.0 官方 CRD 均无此字段，
+#   apply 报 "field not declared in schema"）。网关级意味着 /api 也继承 1h 流空闲：
+#   流空闲只统计活跃流的无活动时长（普通请求秒级完成、SSE 按秒级推送），不构成风险。
+# - backend：EG v1.8 起 BackendTrafficPolicy timeout.http.streamIdleTimeout 已实现，
+#   可切回路由级精确挂 /gateway 规则（/api 完全不受影响）。EG 升级到 v1.8+ 后
+#   --set gatewayRoute.wsIdlePolicy=backend 即可。
 {{- if .Values.gatewayRoute.enabled }}
+{{- if eq .Values.gatewayRoute.wsIdlePolicy "backend" }}
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: BackendTrafficPolicy
 metadata:
@@ -87,4 +97,19 @@ spec:
   timeout:
     http:
       streamIdleTimeout: {{ .Values.gatewayRoute.streamIdleTimeout }}
+{{- else }}
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: hub-gateway-ws-idle
+  namespace: {{ .Values.namespace }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: {{ .Values.gatewayRoute.name }}
+  timeout:
+    http:
+      streamIdleTimeout: {{ .Values.gatewayRoute.streamIdleTimeout }}
+{{- end }}
 {{- end }}

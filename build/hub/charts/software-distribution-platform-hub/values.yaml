@@ -201,10 +201,14 @@ gatewayRoute:
   # BackendTLSPolicy 校验 hub 后端证书用的 CA secret（与 console 同构：generic 三 key）。
   # 由 pytest 部署用例基于 cert-build 的 hub 证书创建；生产由运维手工创建。
   caSecretName: "hub-tls"
-  # /gateway 规则的 stream idle 超时（BackendTrafficPolicy，挂该 rule）：runner 回流
+  # /gateway 规则的 stream idle 超时（WS idle Policy，见 wsIdlePolicy）：runner 回流
   # WS 长连允许的最大静默期，超过即被网关掐断。默认继承 listener 5m，显式拉长为 1h
   # 消除长 idle 掐断（runner 重连对账自愈，但抖动 + 事件窗口可免则免）。
   streamIdleTimeout: 3600s
+  # WS idle Policy 落点：client = ClientTrafficPolicy 挂 Gateway（EG v1.0+ 全版本可用，
+  # 网关级生效）；backend = BackendTrafficPolicy 挂 /gateway 路由规则（EG v1.8+ 才实现
+  # 该字段，路由级精确生效）。EG <1.8 必须用 client，否则 helm apply 直接 schema 失败。
+  wsIdlePolicy: client
 
 # Keycloak 子 chart：官方 codecentric/keycloakx 7.3.2 / appVersion 26.7.4（干净通用版，非华为 CCE fork），
 # 已 vendor 进 charts/keycloak（固定版本，随 hub 一并安装）；console 本期仍 authDisabled，keycloak 先随 hub 起好。
