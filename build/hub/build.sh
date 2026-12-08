@@ -221,9 +221,10 @@ function build_hub(){
     pushd "${PROJECT_ROOT}" > /dev/null
     echo "== go build (linux/${arch}) ${component} =="
     # -buildvcs=false：从 tar/artifact 展开的无 .git 源码构建时，Go 默认的 VCS 戳记
-    # 会直接报错退出；版本信息已由 ldflags -X main.version 注入，无需 VCS 戳记。
+    # 会直接报错退出；版本信息由 ldflags 注入——buildVersion 同样取 imageTag（SemVer.stamp），
+    # 与版本矩阵/镜像 tag 同一命名空间（runner 侧同型裁定）。
     GOOS=linux GOARCH=${arch} go build -buildvcs=false -trimpath \
-        -ldflags "-s -w -X main.buildDate=${buildDate} -X main.version=${version}" \
+        -ldflags "-s -w -X main.buildDate=${buildDate} -X main.buildVersion=${imageTag}" \
         -o "${OUTPUTDIR}/staging/${component}" ./cmd/hub
     popd > /dev/null
     if [ -f "${OUTPUTDIR}/staging/${component}" ]; then

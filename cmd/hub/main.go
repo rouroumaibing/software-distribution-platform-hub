@@ -84,6 +84,15 @@ import (
 	targetsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/service"
 )
 
+// Build identity, injected via -ldflags -X at package time (build/hub/build.sh).
+// buildVersion mirrors the deployable image tag (SemVer.stamp) so /metrics and
+// the version matrix tell the same story as the artifact that is running; the
+// "dev" defaults keep plain `go build` runs honest.
+var (
+	buildVersion = "dev"
+	buildDate    = "dev"
+)
+
 // @title           Software Distribution Platform Hub API
 // @version         1.0
 // @description     Control plane API for the K8s software distribution platform: orgs, catalogs, components, pipelines, runs, targets and permissions, plus a Runner WebSocket gateway.
@@ -582,7 +591,7 @@ func main() {
 	// single scrape job covers both control-plane and runner. The middleware
 	// records per-request counters and latency; /metrics exposes them.
 	r.Use(metrics.GinMiddleware())
-	metrics.SetBuildInfo("dev", "dev", runtime.Version())
+	metrics.SetBuildInfo(buildVersion, buildDate, runtime.Version())
 	r.GET("/metrics", metrics.GinHandler())
 
 	// Kubernetes probe endpoints (see internal/health package doc):
