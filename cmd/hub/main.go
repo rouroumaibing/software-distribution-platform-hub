@@ -821,6 +821,10 @@ func main() {
 	scoped.POST("/components/:id/dependencies", wrap(middleware.ResourceComponent, "id", permmodels.ActionComponentManage, dependencyHandler.Add)...)
 	scoped.DELETE("/components/:id/dependencies", wrap(middleware.ResourceComponent, "id", permmodels.ActionComponentManage, dependencyHandler.Remove)...)
 	scoped.GET("/components/:id/dependencies", wrap(middleware.ResourceComponent, "id", permmodels.ActionComponentRead, dependencyHandler.List)...)
+	// PLANS #30：组件粒度 UI 降级的唯一真源（自报告，UX 用途非安全边界）——
+	// 与强制点走同一 ResolveComponentActions，UI 降级与服务端 403 永不背离。
+	capabilitiesHandler := permhandler.NewCapabilitiesHandler(bindingSvc)
+	scoped.GET("/components/:id/capabilities", wrap(middleware.ResourceComponent, "id", permmodels.ActionComponentRead, capabilitiesHandler.Get)...)
 
 	// Runner gateway WebSocket endpoint.
 	r.GET(cfg.GatewayPath, gw.ServeWS)
