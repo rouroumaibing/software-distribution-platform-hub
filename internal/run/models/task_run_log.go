@@ -17,11 +17,11 @@ import (
 // over a single WebSocket connection per target.
 type TaskRunLog struct {
 	ID            uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
-	PipelineRunID uuid.UUID `gorm:"type:uuid;not null;index" json:"pipelineRunId"`
-	TaskName      string    `gorm:"size:128;not null;index" json:"taskName"`
+	PipelineRunID uuid.UUID `gorm:"type:uuid;not null;index;index:idx_task_run_logs_run_task_created,priority:1" json:"pipelineRunId"`
+	TaskName      string    `gorm:"size:128;not null;index;index:idx_task_run_logs_run_task_created,priority:2" json:"taskName"`
 	Stream        string    `gorm:"size:16" json:"stream,omitempty"` // "stdout" | "stderr"
 	Chunk         string    `gorm:"type:text;not null" json:"chunk"`
-	CreatedAt     time.Time `json:"createdAt"`
+	CreatedAt     time.Time `gorm:"index:idx_task_run_logs_run_task_created,priority:3" json:"createdAt"`
 }
 
 // RunLevelLogBucket is the pseudo task name used for chunks a Runner streams

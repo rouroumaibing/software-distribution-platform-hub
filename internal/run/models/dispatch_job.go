@@ -38,19 +38,21 @@ type DispatchJob struct {
 
 	PipelineRunID uuid.UUID `gorm:"type:uuid;not null;index" json:"pipelineRunId"`
 	// TargetID is the target environment id (== the Runner's registered target id).
-	TargetID uuid.UUID `gorm:"type:uuid;not null;index" json:"targetId"`
+	// (target_id, state, created_at) 复合索引：ListPendingByTarget 的查询形状
+	// （ADR-002 §2 决策 B 按查询形状定索引的裁定）。
+	TargetID uuid.UUID `gorm:"type:uuid;not null;index;index:idx_dispatch_jobs_target_state_created,priority:1" json:"targetId"`
 
 	// Payload is the exact ApplyPipelineRunPayload the Runner must receive,
 	// stored so redelivery needs no re-derivation of the spec.
 	Payload datatypes.JSON `gorm:"type:jsonb;not null" json:"-"`
 
-	State DispatchJobState `gorm:"size:32;not null;default:pending;index" json:"state"`
+	State DispatchJobState `gorm:"size:32;not null;default:pending;index;index:idx_dispatch_jobs_target_state_created,priority:2" json:"state"`
 
 	Attempts    int        `gorm:"not null;default:0" json:"attempts"`
 	LastError   string     `gorm:"size:512" json:"lastError,omitempty"`
 	NextRetryAt *time.Time `json:"nextRetryAt,omitempty"`
 
-	CreatedAt time.Time `json:"createdAt"`
+	CreatedAt time.Time `gorm:"index:idx_dispatch_jobs_target_state_created,priority:3" json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 

@@ -26,7 +26,9 @@ type PipelineRun struct {
 
 	// Bridges this row to the live K8s object: kubectl get pipelinerun
 	// {CRName} -n {CRNamespace} --context {target}.
-	CRName      string `gorm:"size:256;not null" json:"crName"`
+	// (cr_name, target_id) 复合索引：GetByCRNameTarget 是每次 runner 状态
+	// 回流（ApplyStatus）的热点查询，无索引时退化为全表扫。
+	CRName      string `gorm:"size:256;not null;index:idx_pipeline_runs_cr_target,priority:1" json:"crName"`
 	CRNamespace string `gorm:"size:128;not null" json:"crNamespace"`
 
 	CommitSHA string         `gorm:"size:64" json:"commitSha,omitempty"`
