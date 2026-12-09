@@ -223,6 +223,19 @@ alerting:
     # 约定随集群监控栈而异（如 CCE 轻量监控插件要求 role=operator-prometheus），
     # 经部署参数注入，chart 保持平台无关（本键默认空 = 无附加标签）。
     labels: {}
+  # hub /metrics 抓取声明（ServiceMonitor）：前提与 rules 同边界（prometheus-operator
+  # CRD 在位），默认 false。endpoint 指向本 chart 的 Service（selector app=component，
+  # portName=svc ports 的 name 字段，见 templates/service.yaml）；hub 后端为 TLS，
+  # scheme=https 时 ServiceMonitor 带 insecureSkipVerify（自签 CA，网关外集群内抓取）。
+  metrics:
+    enabled: false
+    portName: https
+    path: /metrics
+    scheme: https
+    interval: 30s
+    # ServiceMonitor 附加 label：监控栈 serviceMonitorSelector 有标签要求时注入
+    # （CCE 全栈为全捡无要求，默认空）。
+    labels: {}
 
 # Keycloak 子 chart：官方 codecentric/keycloakx 7.3.2 / appVersion 26.7.4（干净通用版，非华为 CCE fork），
 # 已 vendor 进 charts/keycloak（固定版本，随 hub 一并安装）；console 本期仍 authDisabled，keycloak 先随 hub 起好。

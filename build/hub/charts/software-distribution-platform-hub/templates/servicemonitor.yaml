@@ -1,0 +1,33 @@
+{{- if .Values.alerting.metrics.enabled }}
+# hub 自身 /metrics 的抓取声明（真源=hub 进程内 Gin 路由 B-09，端点=主端口同路 HTTPS）。
+# 前提与 PrometheusRule 同边界：目标集群已安装 prometheus-operator（monitoring.coreos.com/v1
+# ServiceMonitor CRD 在位），enabled=true 而 CRD 缺失时 helm 部署失败，故默认 false。
+# 本 CCE 等监控栈的 serviceMonitorSelector 为全捡（无 label 要求）；labels 通道保留给
+# 要求特定标签的监控栈，经部署参数注入（与 alerting.rules.labels 同约定）。
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .Values.basic.component }}-metrics
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: {{ .Values.basic.component }}
+    {{- range $k, $v := .Values.alerting.metrics.labels }}
+    {{ $k }}: {{ $v }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app: {{ .Values.basic.component }}
+  namespaceSelector:
+    matchNames:
+      - {{ .Values.namespace }}
+  endpoints:
+    - port: {{ .Values.alerting.metrics.portName }}
+      path: {{ .Values.alerting.metrics.path }}
+      scheme: {{ .Values.alerting.metrics.scheme }}
+      interval: {{ .Values.alerting.metrics.interval }}
+      {{- if eq .Values.alerting.metrics.scheme "https" }}
+      tlsConfig:
+        insecureSkipVerify: true
+      {{- end }}
+{{- end }}

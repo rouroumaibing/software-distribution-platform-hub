@@ -1,0 +1,62 @@
+# sdp 平台告警投递配置（AlertmanagerConfig CR 通道）。
+#
+# 落点与语义：
+# - 本文件是模板，真源落点=目标集群：在平台命名空间（默认 sdp-workflow）apply
+#   为 AlertmanagerConfig CR。不进 chart：投递目标（webhook/邮件/IM）是环境级
+#   配置，属集群监控栈边界，不随版本包分发（与 Gateway 级资源同边界）。
+# - 生效前提（本仓 chart 之外的两个 selector 约定，来自目标 Alertmanager CR
+#   的 alertmanagerConfigSelector/alertmanagerConfigNamespaceSelector，部署前
+#   先 kubectl get alertmanager -n <monitoring-ns> -o yaml 核对）：
+#   1. CR 须带 alertmanagerConfigSelector 要求的标签（CCE 监控插件为
+#      alertmanager-instance: alertmanager）；
+#   2. namespaceSelector 为 {}（全 ns）或包含平台命名空间。
+# - 路由树：平台规则按 severity 分流（critical/warning 两个 group，规则内容
+#   见同目录 sdp-alerts.yaml）；receiver 实现按环境填写，模板给出常用三种
+#   形态（webhook/邮件/通用 IM），填好目标后去掉注释。
+# - 验证：apply 后 POST 测试告警到 Alertmanager /api/v2/alerts（用例
+#   test_alertmanager_ingests_then_releases_sdp_e2e_test_alert 门控收发链路；
+#   真实投递由目标系统收到为准）。
+apiVersion: monitoring.coreos.com/v1
+kind: AlertmanagerConfig
+metadata:
+  name: sdp-alert-delivery
+  namespace: sdp-workflow  # 与 chart namespace 一致
+  labels:
+    alertmanager-instance: alertmanager  # CCE 监控插件的 alertmanagerConfigSelector 约定
+spec:
+  route:
+    groupBy: [alertname, severity]
+    groupWait: 30s
+    groupInterval: 5m
+    repeatInterval: 12h
+    receiver: sdp-critical  # 默认兜底 receiver（未被 match 命中的告警）
+    routes:
+      - matchers:
+          - name: severity
+            value: critical
+        receiver: sdp-critical
+      - matchers:
+          - name: severity
+            value: warning
+        receiver: sdp-warning
+  receivers:
+    # ---- critical：平台核心链路故障（RunnerOffline/TargetDown 等），须强投递 ----
+    - name: sdp-critical
+      # 形态 A：通用 webhook（IM 机器人/网关转接）
+      # webhookConfigs:
+      #   - url: https://<your-webhook-target>
+      #     sendResolved: true
+      # 形态 B：邮件
+      # emailConfigs:
+      #   - to: <ops@example.com>
+      #     from: <alert@example.com>
+      #     smarthost: <smtp.example.com:587>
+      #     authUsername: <user>
+      #     authPassword:
+      #       name: sdp-smtp-secret   # Opaque，key=authPassword
+      #       key: authPassword
+    # ---- warning：先行的灰度层（RunnerFlapping/PipelineFailBurst 等） ----
+    - name: sdp-warning
+      # webhookConfigs:
+      #   - url: https://<your-webhook-target>
+      #     sendResolved: true
