@@ -43,7 +43,7 @@ func (r *PipelineRunRepository) PipelineIDOf(ctx context.Context, runID uuid.UUI
 // 「最近运行」一列需要"该组件下所有流水线的运行，按时间倒序取头几条"，一次查询
 // 就能在客户端按 pipeline_id 分组取最新，避免对每条流水线各发一次请求（N+1）。
 // JOIN 而非 EXISTS：两张表都是软删，JOIN 与既有聚合查询保持同一写法。
-func (r *PipelineRunRepository) FindAll(p common.Pagination, phase string, componentID uuid.UUID, createdAfter *time.Time, triggeredBy string) ([]models.PipelineRun, int64, error) {
+func (r *PipelineRunRepository) FindAll(p common.Pagination, phase string, componentID uuid.UUID, createdAfter *time.Time, triggeredBy, assignee, subject string) ([]models.PipelineRun, int64, error) {
 	return r.List(p, func(db *gorm.DB) *gorm.DB {
 		if componentID != uuid.Nil {
 			db = db.Joins("JOIN pipelines p ON p.id = pipeline_runs.pipeline_id").
@@ -57,6 +57,13 @@ func (r *PipelineRunRepository) FindAll(p common.Pagination, phase string, compo
 		}
 		if triggeredBy != "" {
 			db = db.Where("pipeline_runs.triggered_by = ?", triggeredBy)
+		}
+		// assignee=me（N-2 收口）：EXISTS 而非 JOIN —— 一个 run 可有多条审批记录，
+		// JOIN 会产生重复行。内层谓词与 ListCenter("pending") 共用 assigneePendingClause，
+		// 两处行为差异 = 缺陷（plans/ASSIGNEE-ME-PENDING-APPROVAL-2026-12-09.md §4.1）。
+		if assignee == "me" && subject != "" {
+			clause, args := assigneePendingClause(subject)
+			db = db.Where("EXISTS (SELECT 1 FROM pipeline_approvals pa WHERE pa.run_id = pipeline_runs.id AND pa.status = 'Pending' AND "+clause+")", args...)
 		}
 		return db.Order("pipeline_runs.created_at desc")
 	})

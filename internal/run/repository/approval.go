@@ -55,9 +55,20 @@ func (r *PipelineApprovalRepository) ListPending(limit int) ([]models.PipelineAp
 	return items, err
 }
 
+// assigneePendingClause 是「待我审批」的公共谓词：空指派 = 任意审批人；非空指派按
+// JSON 成员精确引号匹配（subject 含引号不存在 —— 主体是 token sub）。审批中心
+// ListCenter("pending") 与 PipelineRunRepository.FindAll(assignee=me) 共用本函数，
+// 两处行为差异 = 缺陷（plans/ASSIGNEE-ME-PENDING-APPROVAL-2026-12-09.md §2/§4.1）。
+func assigneePendingClause(subject string) (string, []any) {
+	return `(assignee = '' OR assignee LIKE ?)`, []any{`%"` + subject + `"%`}
+}
+
 // ListCenter serves the approval center (ui-12 §5.1): pending-assigned-to-me /
-// initiated-by-me / decided-by-me. `assignee` matches the JSON assignee list
-// with an exact-quoted LIKE (subject 含引号不存在 —— 主体是 token sub)。
+// initiated-by-me / decided-by-me.
+//   - pending:   assignee 谓词（assigneePendingClause，与 /runs?assignee=me 共用）
+//   - initiated: 按 requested_by_sub（认证层身份快照）匹配 —— requestedBy 是展示名/
+//     来源串（cron:<name> 等），不能作身份键（plans/INITIATED-BY-ME-2026-12-09.md §4.3）
+//   - decided:   approver 落库即 token sub（handler 缺省取 CurrentSubject），不变
 func (r *PipelineApprovalRepository) ListCenter(view, subject string, limit int) ([]models.PipelineApproval, error) {
 	var items []models.PipelineApproval
 	q := r.DB.Order("created_at desc")
@@ -65,11 +76,11 @@ func (r *PipelineApprovalRepository) ListCenter(view, subject string, limit int)
 	case "pending":
 		q = q.Where("status = ?", "Pending")
 		if subject != "" {
-			// 空指派 = 任意审批人；非空指派按精确引号匹配成员。
-			q = q.Where("assignee = '' OR assignee LIKE ?", `%"`+subject+`"%`)
+			clause, args := assigneePendingClause(subject)
+			q = q.Where(clause, args...)
 		}
 	case "initiated":
-		q = q.Where("requested_by = ?", subject)
+		q = q.Where("requested_by_sub = ?", subject)
 	case "decided":
 		q = q.Where("approver = ? AND status <> ?", subject, "Pending")
 	}

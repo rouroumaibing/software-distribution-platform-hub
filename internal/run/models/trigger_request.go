@@ -45,7 +45,21 @@ type TriggerRequest struct {
 	TimeoutSeconds int64 `json:"timeoutSeconds,omitempty"`
 
 	// TriggeredBy is the hub-side user/system identity starting the run.
+	// 展示列：手动触发时 hub 会用 preferred_username 覆盖（见 TriggeredByName），
+	// 脚本/curl 直传的值仅作展示兜底 —— 身份判定不读它。
 	TriggeredBy string `json:"triggeredBy,omitempty"`
+
+	// TriggeredBySub is the authenticated identity snapshot (token sub), stamped
+	// by the hub handler from the auth context, or the svc: service principal by
+	// the trigger service. json:"-": never accepted from the request body —
+	// identity comes only from the authentication layer
+	// (plans/INITIATED-BY-ME-2026-12-09.md §3 公理 1).
+	TriggeredBySub string `json:"-"`
+
+	// TriggeredByName is the display-name snapshot (preferred_username) stamped
+	// alongside TriggeredBySub by the hub handler; empty when the token carries
+	// none. json:"-" for the same reason.
+	TriggeredByName string `json:"-"`
 
 	// TriggerSource is the invocation channel: manual | cron | webhook | event.
 	// Not client-settable (json:"-") — the handler stamps "manual"; the

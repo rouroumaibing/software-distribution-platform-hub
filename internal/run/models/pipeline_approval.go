@@ -21,7 +21,11 @@ type PipelineApproval struct {
 	PipelineID  uuid.UUID `gorm:"type:uuid;index" json:"pipelineId,omitempty"`
 	Status      string    `gorm:"size:16;not null" json:"status"` // Pending|Approved|Rejected|Cancelled
 	RequestedBy string    `gorm:"size:128;not null" json:"requestedBy"`
-	Approver    string    `gorm:"size:128" json:"approver,omitempty"`
+	// RequestedBySub 是发起时的身份快照（token sub），从所属 run 的 triggered_by_sub
+	// 复制；requestedBy 是展示名/来源串（可空），身份判定（审批中心「我发起的」/
+	// 自审留痕 requested_by_sub == approver）一律以本列为准。
+	RequestedBySub string `gorm:"size:128;not null;default:''" json:"requestedBySub,omitempty"`
+	Approver       string `gorm:"size:128" json:"approver,omitempty"`
 	// Assignee 是策略指派的**待决人列表**（JSON 数组字符串，如
 	// `["alice","bob"]`）；空 = 任意持有 approval:approve 权限者皆可决。
 	// 审批中心 `assignee=me` 视图按该字段过滤（ui-12 §5.1）。

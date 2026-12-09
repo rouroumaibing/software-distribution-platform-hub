@@ -211,6 +211,11 @@ func TestTick_FiresDueCronAndStamps(t *testing.T) {
 	if call.req.TriggerSource != "cron" || call.req.TriggeredBy != "cron:every-minute" {
 		t.Fatalf("TriggerSource/TriggeredBy 不符: %+v", call.req)
 	}
+	// 服务主体（plans/INITIATED-BY-ME-2026-12-09.md §3）：自动触发的身份列写
+	// svc:<source>:<name>，不对应任何用户 ——「我发起的」查不到属预期。
+	if call.req.TriggeredBySub != "svc:cron:every-minute" {
+		t.Fatalf("TriggeredBySub 应为服务主体，得到 %q", call.req.TriggeredBySub)
+	}
 	if call.pipelineID != trig.PipelineID {
 		t.Fatalf("触发 pipeline 不符")
 	}

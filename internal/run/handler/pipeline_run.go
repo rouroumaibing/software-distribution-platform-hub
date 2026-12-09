@@ -52,6 +52,12 @@ func (h *PipelineRunHandler) Trigger(c *gin.Context) {
 		common.Fail(c, http.StatusBadRequest, err)
 		return
 	}
+	// 身份快照由认证层注入（plans/INITIATED-BY-ME-2026-12-09.md §4.2）：请求体里的
+	// triggeredBy 只作展示兜底，身份判定（「我发起的」/ 自审留痕）一律以服务端写入的
+	// triggered_by_sub 为准 —— 客户端不可声明身份（公理 1），与审批决策 approver 的
+	// 缺省取值同一手法。
+	req.TriggeredBySub, _ = middleware.CurrentSubject(c)
+	req.TriggeredByName = middleware.CurrentPreferredUsername(c)
 	runs, err := h.svc.Trigger(pipelineID, &req)
 	if err != nil {
 		// AbortWithError 归一化错误：缺失/软删的 pipeline (gorm.ErrRecordNotFound)
@@ -117,6 +123,7 @@ func (h *PipelineRunHandler) ListByPipeline(c *gin.Context) {
 // @Tags runs
 // @Produce json
 // @Param phase query string false "filter by phase, e.g. Failed / Running / Succeeded"
+// @Param assignee query string false "assignee=me: only runs whose approval is Pending and assigned to (or unassigned for) the caller; other values are rejected with 400"
 // @Param page query int false "page (default 1)"
 // @Param pageSize query int false "page size (default 20, max 100)"
 // @Success 200 {object} common.Envelope
@@ -146,7 +153,19 @@ func (h *PipelineRunHandler) ListAll(c *gin.Context) {
 		}
 		createdAfter = &t
 	}
-	items, total, err := h.svc.ListAll(p, c.Query("phase"), componentID, createdAfter, c.Query("triggeredBy"))
+	// ?assignee=me（N-2 收口，plans/ASSIGNEE-ME-PENDING-APPROVAL-2026-12-09.md §4.1）：
+	// 身份过滤只从 token 取主体，客户端不能指定他人（防越权查询）；非法值显式 400
+	// 而非静默忽略 —— 静默会让"点了筛选没生效"伪装成成功。
+	assignee := c.Query("assignee")
+	if assignee != "" && assignee != "me" {
+		common.Fail(c, http.StatusBadRequest, fmt.Errorf("assignee only supports \"me\""))
+		return
+	}
+	var subject string
+	if assignee != "" {
+		subject, _ = middleware.CurrentSubject(c)
+	}
+	items, total, err := h.svc.ListAll(p, c.Query("phase"), componentID, createdAfter, c.Query("triggeredBy"), assignee, subject)
 	if err != nil {
 		common.Fail(c, http.StatusInternalServerError, err)
 		return

@@ -152,7 +152,8 @@ func (s *Service) List(ctx context.Context, subject string, limit int) ([]Notifi
 		if perr == nil && pid != uuid.Nil {
 			link = "/pipelines/" + pid.String() + "/runs/" + a.RunID.String()
 		}
-		// RequestedBy 是 token sub，可能带 issuer 后缀；前端只展示，这里不做裁剪。
+		// RequestedBy 是展示名/来源串（cron:<name> 等），非身份键；身份在
+		// requested_by_sub（token sub / svc: 服务主体）。前端只展示，这里不做裁剪。
 		body := "有一条等待审批的运行"
 		if a.RequestedBy != "" {
 			body = "发起人 " + a.RequestedBy + " 发起的运行等待您审批"

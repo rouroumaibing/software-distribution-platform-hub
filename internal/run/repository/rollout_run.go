@@ -55,6 +55,29 @@ func (r *RolloutRunRepository) List(p common.Pagination, pipelineRunID *uuid.UUI
 		return nil, 0, err
 	}
 	err := q.Offset(p.Offset()).Limit(p.Limit()).Order("id desc").Find(&items).Error
+	if err == nil && len(items) > 0 {
+		// 回填所属运行：RolloutRun 自身只存 taskRunId，console 发布列表据此下钻灰度控制台。
+		taskIDs := make([]uuid.UUID, len(items))
+		for i := range items {
+			taskIDs[i] = items[i].TaskRunID
+		}
+		var links []struct {
+			ID            uuid.UUID `gorm:"column:id"`
+			PipelineRunID uuid.UUID `gorm:"column:pipeline_run_id"`
+		}
+		if e := r.DB.Model(&models.TaskRun{}).
+			Where("id IN ?", taskIDs).
+			Select("id, pipeline_run_id").
+			Scan(&links).Error; e == nil {
+			byTask := make(map[uuid.UUID]uuid.UUID, len(links))
+			for _, l := range links {
+				byTask[l.ID] = l.PipelineRunID
+			}
+			for i := range items {
+				items[i].PipelineRunID = byTask[items[i].TaskRunID]
+			}
+		}
+	}
 	return items, total, err
 }
 

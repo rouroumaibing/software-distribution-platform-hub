@@ -44,6 +44,11 @@ type PipelineRun struct {
 	// task-level timeoutSeconds semantics at the run level.
 	TimeoutSeconds int64  `gorm:"not null;default:0" json:"timeoutSeconds,omitempty"`
 	TriggeredBy    string `gorm:"size:128" json:"triggeredBy,omitempty"`
+	// TriggeredBySub 是认证层注入的身份快照（token sub；自动触发为 svc: 服务主体），
+	// 与 triggeredBy（展示名/来源串）分离（plans/INITIATED-BY-ME-2026-12-09.md §3）：
+	// 展示列可空可变，身份判定（审批中心「我发起的」/ 自审留痕）一律以本列为准。
+	// 只由 hub handler / trigger service 写入，请求体不接受客户端值。
+	TriggeredBySub string `gorm:"size:128;not null;default:''" json:"triggeredBySub,omitempty"`
 	// TriggerSource is the invocation channel (manual/cron/webhook/event) —
 	// the structured half of the 运行列表「触发方式」column (ui-12 §4.3).
 	TriggerSource string `gorm:"size:16;not null;default:manual" json:"triggerSource,omitempty"`

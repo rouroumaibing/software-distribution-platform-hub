@@ -281,8 +281,12 @@ func (s *TriggerService) fire(trig *models.PipelineTrigger, source string) error
 		return fmt.Errorf("trigger: RunStarter 未装配")
 	}
 	req := &runmodels.TriggerRequest{
-		TriggeredBy:   source + ":" + trig.Name,
-		TriggerSource: source,
+		TriggeredBy: source + ":" + trig.Name,
+		// 服务主体（plans/INITIATED-BY-ME-2026-12-09.md §3）：自动触发没有人类身份，
+		// triggered_by_sub 写 svc:<source>:<name> —— 不对应任何用户，「我发起的」自然
+		// 查不到，符合预期；展示列沿用 source:<name> 文案。
+		TriggeredBySub: "svc:" + source + ":" + trig.Name,
+		TriggerSource:  source,
 	}
 	runs, err := s.starter.Trigger(trig.PipelineID, req)
 	if err != nil {

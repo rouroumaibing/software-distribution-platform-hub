@@ -97,7 +97,9 @@ type PipelineRunStore interface {
 	// FindAll 的 phase / componentID / createdAfter / triggeredBy 都是可选过滤（零值 = 不过滤）。
 	// createdAfter 支持 N-1 运行时间窗过滤（STATUS §2 #15）。
 	// triggeredBy 支持运行中心触发人筛选（console P2，2026-10-08）。
-	FindAll(p common.Pagination, phase string, componentID uuid.UUID, createdAfter *time.Time, triggeredBy string) ([]models.PipelineRun, int64, error)
+	// assignee="me"（subject=token sub）按审批中心同一身份谓词筛"待我审批"（N-2 收口，
+	// plans/ASSIGNEE-ME-PENDING-APPROVAL-2026-12-09.md §4.1）。
+	FindAll(p common.Pagination, phase string, componentID uuid.UUID, createdAfter *time.Time, triggeredBy, assignee, subject string) ([]models.PipelineRun, int64, error)
 	// FindTimedOut returns non-terminal runs whose timeout has elapsed as of
 	// now (O-39): timeout_seconds>0 AND COALESCE(start_time, created_at) +
 	// timeout_seconds has passed. Used by SweepRunTimeouts.
@@ -526,6 +528,16 @@ func (s *PipelineRunService) triggerFanout(pipelineID uuid.UUID, req *models.Tri
 	return runs, nil
 }
 
+// firstNonEmpty returns the first non-empty argument ("" when all are empty).
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // createRun persists one PipelineRun + its seeded TaskRun rows, then enqueues a
 // durable dispatch job. A failed delivery (Runner offline) does NOT fail the
 // run — it stays Pending and the job is redelivered later by DrainTarget /
@@ -545,8 +557,11 @@ func (s *PipelineRunService) createRun(pipelineID, targetID uuid.UUID, spec *run
 		PipelineVersion: version,
 		Phase:           phase,
 		TimeoutSeconds:  spec.TimeoutSeconds,
-		TriggeredBy:     req.TriggeredBy,
-		TriggerSource:   triggerSourceOf(req),
+		// 展示列：服务端注入的 preferred_username 优先，脚本/curl 直传值兜底；
+		// 身份列只认认证层/触发服务写入的 TriggeredBySub（json:"-"，客户端不可声明）。
+		TriggeredBy:    firstNonEmpty(req.TriggeredByName, req.TriggeredBy),
+		TriggeredBySub: req.TriggeredBySub,
+		TriggerSource:  triggerSourceOf(req),
 	}
 	componentID, orgID, haveMeta := s.denormalizeOwnership(pipelineID, targetID, ns, run)
 	if err := s.repo.Create(run); err != nil {
@@ -679,6 +694,8 @@ func (s *PipelineRunService) seedApprovals(run *models.PipelineRun, spec *runner
 			ComponentID: componentID,
 			Status:      "Pending",
 			RequestedBy: run.TriggeredBy,
+			// 身份快照从所属 run 复制，不在审批侧重新解析（plans/INITIATED-BY-ME-2026-12-09.md §4.1）。
+			RequestedBySub: run.TriggeredBySub,
 		}
 		// 策略指派（ui-12 §5.1）：环境覆盖档优先、组件默认兜底，命中
 		// 策略时把待决人列表落到审批行，审批中心「待我审批」按该字段
@@ -822,8 +839,13 @@ func (s *PipelineRunService) Approve(ctx context.Context, pipelineID, runID uuid
 			if pa.Status != "Pending" {
 				return fmt.Errorf("approval for task %q already decided (status=%s)", taskName, pa.Status)
 			}
-			if pa.RequestedBy != "" && pa.RequestedBy == approver {
-				return fmt.Errorf("self-review prevented: requester %s cannot approve their own pipeline run", approver)
+			// 自审裁定（plans/INITIATED-BY-ME-2026-12-09.md §4.4，用户拍板）：平台管理员 /
+			// 组件管理员 / 组件审批人可审批自己发起的运行；因 approval:approve 是一切审批人
+			// 的准入权限，该豁免等价于全体合法审批人可自审 —— 原拦截分支只对已被权限中间件
+			// 挡住的越权调用生效，故不再 return，改为审计留痕：审计侧直接比对
+			// requested_by_sub == approver（两列均已持久化，见 DATA-MODEL §7.4）。
+			if pa.RequestedBySub != "" && pa.RequestedBySub == approver {
+				applog.Infof("approval: self-approved by requester %s (run %s task %q)", approver, runID, taskName)
 			}
 			now := time.Now()
 			if approved {
@@ -909,8 +931,18 @@ func (s *PipelineRunService) ListByPipeline(pipelineID uuid.UUID, p common.Pagin
 // componentID are optional filters — the zero value means "no filter on this
 // dimension". componentID is what lets the console's pipeline list fill its
 // 「最近运行」column with a single request instead of one per pipeline.
-func (s *PipelineRunService) ListAll(p common.Pagination, phase string, componentID uuid.UUID, createdAfter *time.Time, triggeredBy string) ([]models.PipelineRun, int64, error) {
-	return s.repo.FindAll(p, phase, componentID, createdAfter, triggeredBy)
+// ListAll lists runs across all pipelines. assignee="" 不过滤；assignee="me" 时按
+// 审批中心同一身份谓词（assigneePendingClause）筛"待我审批"的运行 —— subject 只从
+// 认证上下文来，handler 已保证 assignee ∈ {"", "me"}，这里再守一道（plans/
+// ASSIGNEE-ME-PENDING-APPROVAL-2026-12-09.md §4.1）。
+func (s *PipelineRunService) ListAll(p common.Pagination, phase string, componentID uuid.UUID, createdAfter *time.Time, triggeredBy, assignee, subject string) ([]models.PipelineRun, int64, error) {
+	if assignee != "" && assignee != "me" {
+		return nil, 0, fmt.Errorf("assignee 只支持 me")
+	}
+	if assignee == "me" && subject == "" {
+		return nil, 0, fmt.Errorf("assignee=me 须携带登录主体")
+	}
+	return s.repo.FindAll(p, phase, componentID, createdAfter, triggeredBy, assignee, subject)
 }
 
 func (s *PipelineRunService) ListTasks(runID uuid.UUID) ([]models.TaskRun, error) {
