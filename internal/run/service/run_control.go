@@ -26,6 +26,19 @@ var ErrRunTerminal = common.DomainErrorWithReasons(
 	"only a Pending / PendingQueue / Running / WaitingApproval run can be cancelled",
 )
 
+// ErrRunnerOffline is returned when the runner's WebSocket connection is not
+// held by the replica serving the request. The connection registry is per-pod
+// state (see gateway.HubServer.HasLocalConn): with the hub behind multiple
+// replicas, a control-plane command (cancel / rerun / approve / rollout
+// control) landing on a connection-less replica yields ErrNoRunner until the
+// WS-affinity backlog lands. It maps to 503 so clients retry a transient
+// routing condition instead of reading it as a server bug (bare 500).
+var ErrRunnerOffline = common.DomainErrorWithReasons(
+	common.KindRun, http.StatusServiceUnavailable, 3,
+	"Runner connection not held by this replica",
+	"the runner WebSocket may live on another hub replica or be offline; retry shortly",
+)
+
 // CancelRun asks the Runner owning the run to stop it: mark the PipelineRun
 // Cancelled and tear down its in-flight TaskRuns so no further work runs. The
 // Hub records the new phase when the Runner streams the resulting status
@@ -71,7 +84,7 @@ func (s *PipelineRunService) CancelRun(ctx context.Context, runID uuid.UUID, ope
 	}
 	if err := s.dispatcher.CancelPipelineRun(ctx, run.TargetID, payload); err != nil {
 		if errors.Is(err, gateway.ErrNoRunner) {
-			return fmt.Errorf("target for this run is offline, cannot deliver cancel: %w", err)
+			return ErrRunnerOffline
 		}
 		return err
 	}
@@ -105,7 +118,7 @@ func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, tas
 	}
 	if err := s.dispatcher.RerunTask(ctx, run.TargetID, payload); err != nil {
 		if errors.Is(err, gateway.ErrNoRunner) {
-			return fmt.Errorf("target for this run is offline, cannot deliver rerun: %w", err)
+			return ErrRunnerOffline
 		}
 		return err
 	}

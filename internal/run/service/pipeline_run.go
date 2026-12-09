@@ -847,7 +847,7 @@ func (s *PipelineRunService) Approve(ctx context.Context, pipelineID, runID uuid
 	}
 	if err := s.dispatcher.Approve(ctx, run.TargetID, payload); err != nil {
 		if errors.Is(err, gateway.ErrNoRunner) {
-			return fmt.Errorf("target for this run is offline, cannot deliver approval decision: %w", err)
+			return ErrRunnerOffline
 		}
 		return err
 	}
@@ -887,7 +887,7 @@ func (s *PipelineRunService) ControlRollout(ctx context.Context, runID uuid.UUID
 	}
 	if err := s.dispatcher.RolloutControl(ctx, run.TargetID, payload); err != nil {
 		if errors.Is(err, gateway.ErrNoRunner) {
-			return fmt.Errorf("target for this run is offline, cannot deliver rollout control: %w", err)
+			return ErrRunnerOffline
 		}
 		return err
 	}

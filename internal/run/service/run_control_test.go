@@ -129,8 +129,13 @@ func TestCancelRunOfflineTarget(t *testing.T) {
 	svc := controlService(disp, run)
 
 	err := svc.CancelRun(context.Background(), run.ID, "alice")
-	if err == nil || !errors.Is(err, gateway.ErrNoRunner) {
-		t.Fatalf("err = %v, want wrapped ErrNoRunner", err)
+	// ErrNoRunner 落到编码错误 ErrRunnerOffline（503）：多副本下连接 registry
+	// 是 per-pod 状态，控制命令落到无连接副本属可重试的路由态，不是服务器缺陷。
+	if !errors.Is(err, ErrRunnerOffline) {
+		t.Fatalf("err = %v, want ErrRunnerOffline", err)
+	}
+	if errors.Is(err, gateway.ErrNoRunner) {
+		t.Fatalf("err must not surface raw ErrNoRunner (breaks toAPIError mapping)")
 	}
 }
 
