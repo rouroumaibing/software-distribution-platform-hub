@@ -45,11 +45,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # hub 自身 checkout 到 <workspace>/software-distribution-platform-hub（无需 runner 源码）
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: software-distribution-platform-hub
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: software-distribution-platform-hub/go.mod
 
@@ -61,14 +61,14 @@ jobs:
       # release 模式：attach 到触发的该 release
       - name: Attach to release
         if: github.event_name == 'release'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: software-distribution-platform-hub/output/software-distribution-platform-hub-${{ needs.resolve-version.outputs.version }}.tar.gz
 
       # dry-run 模式：只存 workflow artifact
       - name: Upload artifact (dry-run)
         if: github.event_name != 'release'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: software-distribution-platform-hub-${{ needs.resolve-version.outputs.version }}
           path: software-distribution-platform-hub/output/*.tar.gz

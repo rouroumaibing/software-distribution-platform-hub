@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # hub 自身 checkout 到 <workspace>/software-distribution-platform-hub
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: software-distribution-platform-hub
 
@@ -42,26 +42,26 @@ jobs:
           test -n "$sha" || { echo "empty runner.pin"; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: rouroumaibing/software-distribution-platform-runner
           ref: ${{ steps.runner-pin.outputs.sha }}
           path: software-distribution-platform-runner
 
       # docs 仅用于校验本仓 redlines 的生成块与产品级权威一致，不参与编译。
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: rouroumaibing/software-distribution-platform-docs
           path: software-distribution-platform-docs
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
 
       - name: Install governance checker deps
         run: python -m pip install pyyaml
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: software-distribution-platform-hub/go.mod
           cache-dependency-path: |
