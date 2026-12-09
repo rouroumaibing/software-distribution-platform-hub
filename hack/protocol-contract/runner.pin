@@ -1,0 +1,4 @@
+# hub internal/runnerproto 快照对应的 runner api/v1alpha1 commit（完整 SHA）。
+# CI 按本文件检出的 runner 版本执行 protocol-contract 对账，不跟随 runner main。
+# runner wire 类型变更后，须在同一个 hub commit 内更新本文件与 internal/runnerproto 快照。
+5de520094cf9e5a5ac01b17e265172c53d7563a1

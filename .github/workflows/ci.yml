@@ -2,9 +2,10 @@ name: ci
 
 # L0 验证层 —— 纯检查、零产物、不触发发布。
 # 触发: push main + 任意 PR；文档/设计类改动不排队。
-# 命令: gofmt 格式检查 -> go vet ./... -> go build ./... -> go test ./...
-# hub 自包含：go.mod 无 replace、不依赖 runner 源码（runner 类型经 internal/runnerproto 快照引入），
-#   单 checkout 本仓即可；runner 在部署期以镜像形式被 hub 引用（deploy/manifests），不在 CI 编译期耦合。
+# 命令: gofmt -> vet -> build -> test -> swagger 一致性 -> hub↔runner 协议对账
+# hub 编译自包含：go.mod 无 replace、不依赖 runner 源码（runner 类型经 internal/runnerproto 快照引入）。
+#   runner 仓库只用于协议对账（hack/protocol-contract），不参与 hub 编译；按 runner.pin 指定 commit 检出，
+#   与 hub 快照版本绑定，消除跨仓配套改动的时序窗口。
 
 on:
   push:
@@ -25,10 +26,40 @@ jobs:
     name: vet + build + test
     runs-on: ubuntu-latest
     steps:
-      # hub 自身 checkout 到 <workspace>/software-distribution-platform-hub（无需 runner 源码）
+      # hub 自身 checkout 到 <workspace>/software-distribution-platform-hub
       - uses: actions/checkout@v4
         with:
           path: software-distribution-platform-hub
+
+      # runner 仅用于协议对账（hack/protocol-contract 读取 api/v1alpha1 真源），不参与 hub 编译。
+      # 按 hub 快照声明的 runner.pin 检出，而非跟随 runner main：跨仓配套改动先合 runner、
+      # 再更新 hub pin + 快照，对账始终确定；工具会 fail-closed 校验 HEAD == pin。
+      - name: Read runner pin
+        id: runner-pin
+        working-directory: software-distribution-platform-hub
+        run: |
+          sha=$(grep -v '^#' hack/protocol-contract/runner.pin | grep -v '^$' | head -1)
+          test -n "$sha" || { echo "empty runner.pin"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: rouroumaibing/software-distribution-platform-runner
+          ref: ${{ steps.runner-pin.outputs.sha }}
+          path: software-distribution-platform-runner
+
+      # docs 仅用于校验本仓 redlines 的生成块与产品级权威一致，不参与编译。
+      - uses: actions/checkout@v4
+        with:
+          repository: rouroumaibing/software-distribution-platform-docs
+          path: software-distribution-platform-docs
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install governance checker deps
+        run: python -m pip install pyyaml
 
       - uses: actions/setup-go@v5
         with:
@@ -51,3 +82,14 @@ jobs:
       - name: Test
         working-directory: software-distribution-platform-hub
         run: go test ./...
+
+      - name: Swagger docs in sync
+        working-directory: software-distribution-platform-hub
+        run: make swagger-check
+
+      - name: Protocol contract (hub snapshot vs runner api/v1alpha1)
+        working-directory: software-distribution-platform-hub
+        run: go run ./hack/protocol-contract -runner ../software-distribution-platform-runner
+
+      - name: Governance baseline (本仓 redlines 生成块)
+        run: python software-distribution-platform-docs/shared/governance/sync.py --check --repo hub
