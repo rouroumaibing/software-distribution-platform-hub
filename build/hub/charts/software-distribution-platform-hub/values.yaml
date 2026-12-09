@@ -210,6 +210,16 @@ gatewayRoute:
   # 该字段，路由级精确生效）。EG <1.8 必须用 client，否则 helm apply 直接 schema 失败。
   wsIdlePolicy: client
 
+# 平台配套告警规则（PrometheusRule，规则真源=hub 仓 scripts/alerting/sdp-alerts.yaml，
+# chart 经 files/alerting/ 副本渲染，一致性由 make alerts-check 校验）。
+# 默认 false：创建 PrometheusRule 需要 prometheus-operator 的 CRD（monitoring.coreos.com/v1）
+# 在目标集群存在——enabled=true 而 CRD 缺失时 helm 部署直接失败；监控栈属集群级基础设施，
+# 不随本 chart 分发（与 Gateway 级资源同边界）。分级启用（warning 先行/critical 灰度）按
+# scripts/alerting/sdp-alerts.yaml 的 group 拆分在 Prometheus 侧路由实现。
+alerting:
+  rules:
+    enabled: false
+
 # Keycloak 子 chart：官方 codecentric/keycloakx 7.3.2 / appVersion 26.7.4（干净通用版，非华为 CCE fork），
 # 已 vendor 进 charts/keycloak（固定版本，随 hub 一并安装）；console 本期仍 authDisabled，keycloak 先随 hub 起好。
 # 值结构透传 keycloakx chart（子 chart 作用域即 keycloak.*）；DB 接本平台 postgres（sdp-workflow）。

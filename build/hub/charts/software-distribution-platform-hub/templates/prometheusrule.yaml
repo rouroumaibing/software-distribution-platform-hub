@@ -1,0 +1,16 @@
+{{- if .Values.alerting.rules.enabled }}
+# 平台配套告警规则（真源=hub 仓 scripts/alerting/sdp-alerts.yaml，本文件经 .Files.Get
+# 渲染其副本 files/alerting/sdp-alerts.yaml；副本与真源一致性由 make alerts-check 校验）。
+# 前提：目标集群已安装 prometheus-operator（存在 monitoring.coreos.com/v1 PrometheusRule
+# CRD）——enabled=true 而 CRD 缺失时 helm 部署会失败，故默认 false。
+# 规则内容（指标名/阈值/runbook）见 scripts/alerting/sdp-alerts.yaml 头注，此处不重复。
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: sdp-alerts
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: {{ .Values.basic.component }}
+spec:
+{{ .Files.Get "files/alerting/sdp-alerts.yaml" | indent 2 }}
+{{- end }}

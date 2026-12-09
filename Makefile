@@ -18,7 +18,7 @@ APP := hub
 # 刻意不写回仓根 bin/：产物集中在 output/ 才能"一条命令清干净"（对齐参考工程 old/go-devops 的 output/ 收敛做法）。
 BIN := output/bin/$(APP)
 
-.PHONY: help clean clean-deep build package start-dev stop-dev
+.PHONY: help clean clean-deep build package start-dev stop-dev swagger-sync swagger-check alerts-check
 
 help:
 	@echo "targets:"
@@ -28,6 +28,9 @@ help:
 	@echo "  package      组件打包：构建镜像 (build/$(APP)/build.sh)"
 	@echo "  start-dev    启动本地开发服务(后台, pid 文件 + 进程组管理)"
 	@echo "  stop-dev     停止本地开发服务(按 pid 文件 + 进程清理)"
+	@echo "  swagger-sync 重新生成 docs/ 下 swaggo 生成物"
+	@echo "  swagger-check 校验入库 swagger 与源码注解一致(不改文件, CI gate)"
+	@echo "  alerts-check  校验 chart files 告警规则副本与 scripts/alerting 真源一致(不改文件, CI gate)"
 	@echo ""
 	@echo "  注: clean 会先停本地开发服务；跳过请用 NO_STOP=1 make clean"
 	@echo "  注: docs/ 下的 swaggo 生成物已入库、clean 默认保留；确要删用 PURGE_DOCS=1 make clean"
@@ -91,3 +94,35 @@ start-dev:
 
 stop-dev:
 	@bash hack/svc.sh stop
+
+# swaggo 版本锁定：从 go.mod 的 require 读取，避免 CI 用浮动 latest 造成生成物漂移。
+SWAG_VERSION := $(shell go list -m -f '{{.Version}}' github.com/swaggo/swag)
+
+# 生成到临时目录的 docs/ 子目录：swag 以输出目录名作为生成 Go 的 package 名，
+# 用同名 docs 才能保证 docs.go 与入库逐字节一致（否则只有 package 行不同）。
+swagger-sync:
+	@test -n "$(SWAG_VERSION)" || { echo "[swagger-sync] FATAL: go.mod 无 swaggo/swag 依赖"; exit 1; }
+	go run github.com/swaggo/swag/cmd/swag@$(SWAG_VERSION) init -g cmd/hub/main.go -o docs
+
+swagger-check:
+	@test -n "$(SWAG_VERSION)" || { echo "[swagger-check] FATAL: go.mod 无 swaggo/swag 依赖"; exit 1; }
+	@tmp=$$(mktemp -d); \
+	  trap 'rm -rf "$$tmp"' EXIT; \
+	  mkdir -p "$$tmp/docs"; \
+	  go run github.com/swaggo/swag/cmd/swag@$(SWAG_VERSION) init -g cmd/hub/main.go -o "$$tmp/docs" >/dev/null 2>&1 || { echo "[swagger-check] FATAL: swag init 失败"; exit 1; }; \
+	  bad=0; \
+	  for f in docs.go swagger.json swagger.yaml; do \
+	    if ! cmp -s "docs/$$f" "$$tmp/docs/$$f"; then echo "swagger drift: $$f"; bad=1; fi; \
+	  done; \
+	  test "$$bad" -eq 0 || { echo "[swagger-check] 运行 'make swagger-sync' 后重新提交生成物"; exit 1; }; \
+	  echo "swagger docs in sync"
+
+# 告警规则副本对账：chart 渲染用的 files/alerting/ 副本必须与 scripts/alerting/ 真源逐字节一致
+# （.Files.Get 只能读 chart 目录内文件，副本不可避免；漂移会导致客户装到的规则与仓内真源分叉）。
+alerts-check:
+	@bad=0; \
+	for f in sdp-alerts.yaml; do \
+	  if ! cmp -s "build/hub/charts/software-distribution-platform-hub/files/alerting/$$f" "scripts/alerting/$$f"; then echo "alerting drift: $$f"; bad=1; fi; \
+	done; \
+	test "$$bad" -eq 0 || { echo "[alerts-check] 以 scripts/alerting/ 为真源，重新拷贝副本后提交"; exit 1; }; \
+	echo "alerting rules in sync"
