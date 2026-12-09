@@ -146,9 +146,11 @@ func TestKeycloakDirectoryRoutesAreRegistered(t *testing.T) {
 		"POST /api/v1/keycloak/users",
 		"PUT /api/v1/keycloak/users/:id",
 		"PUT /api/v1/keycloak/users/:id/password",
+		"DELETE /api/v1/keycloak/users/:id",
 		"GET /api/v1/keycloak/groups",
 		"POST /api/v1/keycloak/groups",
 		"GET /api/v1/keycloak/groups/:id",
+		"DELETE /api/v1/keycloak/groups/:id",
 		"GET /api/v1/keycloak/groups/:id/members",
 		"PUT /api/v1/keycloak/groups/:id/members/:userId",
 		"DELETE /api/v1/keycloak/groups/:id/members/:userId",
@@ -289,6 +291,62 @@ func TestOrgCarrierGroupMembershipIsForbidden(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 listing org group members, got %d", w.Code)
+	}
+}
+
+// 删除用户：/keycloak/users/:id 与 /users/:id 共用 DeleteOrgUser，二者行为一致。
+// 无级联依赖时（directoryRouter 不注入 repo）删除仍 204 —— cascade 是 best-effort。
+func TestDeleteUser_NoCascadeStillSucceeds(t *testing.T) {
+	for _, path := range []string{
+		"/api/v1/keycloak/users/u-1",
+		"/api/v1/users/u-1",
+	} {
+		r, _ := directoryRouter(t)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, path, nil))
+		if w.Code != http.StatusNoContent {
+			t.Errorf("%s: expected 204, got %d: %s", path, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestDeleteUser_MapsNotFound(t *testing.T) {
+	r, _ := directoryRouter(t)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/v1/keycloak/users/missing", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404, got %d", w.Code)
+	}
+}
+
+// 删除组：成功 204、不存在的组 404、/org: 载体组 403（且 KC 删除不得发生）。
+func TestDeleteGroup_SuccessAndGuards(t *testing.T) {
+	r, stub := directoryRouter(t)
+	stub.groups["g-del"] = keycloak.Group{ID: "g-del", Name: "team-a", Path: "/team-a"}
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/v1/keycloak/groups/g-del", nil))
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("expected 204, got %d: %s", w.Code, w.Body.String())
+	}
+	if _, ok := stub.groups["g-del"]; ok {
+		t.Fatalf("group should be removed from the directory stub")
+	}
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/v1/keycloak/groups/missing", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing group, got %d", w.Code)
+	}
+
+	stub.groups["g-org"] = keycloak.Group{ID: "g-org", Name: "org:team-a", Path: "/org:team-a"}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/v1/keycloak/groups/g-org", nil))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for org carrier group, got %d", w.Code)
+	}
+	if _, ok := stub.groups["g-org"]; !ok {
+		t.Fatalf("org carrier group must not be deleted")
 	}
 }
 

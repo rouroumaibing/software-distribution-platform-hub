@@ -97,9 +97,11 @@ func (h *KeycloakDirectoryHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.POST("/keycloak/users", h.CreateUser)
 	rg.PUT("/keycloak/users/:id", h.UpdateUser)
 	rg.PUT("/keycloak/users/:id/password", h.ResetUserPassword)
+	rg.DELETE("/keycloak/users/:id", h.DeleteOrgUser)
 	rg.GET("/keycloak/groups", h.ListGroups)
 	rg.POST("/keycloak/groups", h.CreateGroup)
 	rg.GET("/keycloak/groups/:id", h.GetGroup)
+	rg.DELETE("/keycloak/groups/:id", h.DeleteGroup)
 	rg.GET("/keycloak/groups/:id/members", h.ListGroupMembers)
 	rg.PUT("/keycloak/groups/:id/members/:userId", h.AddGroupMember)
 	rg.DELETE("/keycloak/groups/:id/members/:userId", h.RemoveGroupMember)
@@ -312,23 +314,41 @@ func (h *KeycloakDirectoryHandler) ListGroupMembers(c *gin.Context) {
 }
 
 // assertMutableGroup resolves the group and rejects org carrier groups with
-// 403 before any membership mutation reaches Keycloak.
-func (h *KeycloakDirectoryHandler) assertMutableGroup(c *gin.Context) bool {
+// 403 before any mutation reaches Keycloak. Returns the resolved group so
+// callers that need its path for cascade (delete) avoid a second GetGroup.
+func (h *KeycloakDirectoryHandler) assertMutableGroup(c *gin.Context) (keycloak.Group, bool) {
 	g, err := h.kc.GetGroup(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		failDirectory(c, err)
-		return false
+		return keycloak.Group{}, false
 	}
 	if strings.HasPrefix(g.Path, "/org:") {
 		common.Fail(c, http.StatusForbidden, common.DomainError(common.KindPermission, http.StatusForbidden, 35,
 			"Org carrier groups are managed by the platform and read-only through the directory"))
-		return false
+		return keycloak.Group{}, false
 	}
-	return true
+	return g, true
+}
+
+// DeleteGroup removes a top-level directory group. Org carrier groups are
+// rejected by assertMutableGroup (403) before the KC call. Cascade uses the
+// group path as subject id (ACCOUNT-PERMISSION-MODEL §5.3), matching the
+// bindings written by the console subject picker.
+func (h *KeycloakDirectoryHandler) DeleteGroup(c *gin.Context) {
+	g, ok := h.assertMutableGroup(c)
+	if !ok {
+		return
+	}
+	h.cascadeClearForSubject(c.Request.Context(), "group", g.Path)
+	if err := h.kc.DeleteGroup(c.Request.Context(), c.Param("id")); err != nil {
+		failDirectory(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
 }
 
 func (h *KeycloakDirectoryHandler) AddGroupMember(c *gin.Context) {
-	if !h.assertMutableGroup(c) {
+	if _, ok := h.assertMutableGroup(c); !ok {
 		return
 	}
 	if err := h.kc.AddGroupMember(c.Request.Context(), c.Param("id"), c.Param("userId")); err != nil {
@@ -339,7 +359,7 @@ func (h *KeycloakDirectoryHandler) AddGroupMember(c *gin.Context) {
 }
 
 func (h *KeycloakDirectoryHandler) RemoveGroupMember(c *gin.Context) {
-	if !h.assertMutableGroup(c) {
+	if _, ok := h.assertMutableGroup(c); !ok {
 		return
 	}
 	if err := h.kc.RemoveGroupMember(c.Request.Context(), c.Param("id"), c.Param("userId")); err != nil {

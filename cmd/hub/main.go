@@ -79,6 +79,7 @@ import (
 	searchhandler "github.com/rouroumaibing/software-distribution-platform-hub/internal/search/handler"
 	searchrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/search/repository"
 	searchsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/search/service"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/session"
 	targethandler "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/handler"
 	targetrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/repository"
 	targetsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/service"
@@ -708,7 +709,13 @@ func main() {
 	// handler 侧强制）。KC 未配置（dev 模式 / 无 secret）时不挂载，目录选择器
 	// 退化为手输主体（§7.14 M2 兜底）。
 	if kcAdmin != nil {
-		permhandler.NewKeycloakDirectoryHandler(kcAdmin).RegisterRoutes(platformGroup)
+		// 目录代理的删号端点（/keycloak/users/:id、/keycloak/groups/:id）须先
+		// 级联清 hub 绑定与活动会话，否则删除后残留 grant 仍可授权（坑2）。
+		// session.Repository 是 *gorm.DB 的无状态薄包装，这里用同一 gdb 建实例；
+		// setupBFFAuth 里那个实例在其函数作用域内，取不到。
+		permhandler.NewKeycloakDirectoryHandler(kcAdmin).
+			WithCascade(platformBindRepo, bindingRepo, session.NewRepository(gdb)).
+			RegisterRoutes(platformGroup)
 		// realmsettings 管理面（AUTH-ARCHITECTURE §5）：login 模式切换 + IDP CRUD。
 		// 与目录代理同口径：KC 未配置时不挂载。
 		realmsettings.NewHandler(kcAdmin, loginMode).RegisterRoutes(platformGroup)
