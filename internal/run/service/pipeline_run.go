@@ -847,17 +847,6 @@ func (s *PipelineRunService) Approve(ctx context.Context, pipelineID, runID uuid
 			if pa.RequestedBySub != "" && pa.RequestedBySub == approver {
 				applog.Infof("approval: self-approved by requester %s (run %s task %q)", approver, runID, taskName)
 			}
-			now := time.Now()
-			if approved {
-				pa.Status = "Approved"
-			} else {
-				pa.Status = "Rejected"
-			}
-			pa.Approver = approver
-			pa.DecidedAt = &now
-			if uerr := s.approvalRepo.Update(pa); uerr != nil {
-				return fmt.Errorf("failed to record approval decision: %w", uerr)
-			}
 		}
 	}
 
@@ -867,11 +856,35 @@ func (s *PipelineRunService) Approve(ctx context.Context, pipelineID, runID uuid
 		Approver:        approver,
 		Rejected:        !approved,
 	}
+	// Relay FIRST, persist after: the hub only brokers the decision. With a
+	// multi-replica hub the relay may hit a replica that does not hold the
+	// runner WebSocket (ErrNoRunner); if the decision were already persisted,
+	// a retry would be rejected as "already decided" and the decision would
+	// be lost forever (stored Rejected, runner never told). Relaying first
+	// keeps retries safe; a relay success with a failed audit write leaves
+	// the record Pending — an audit gap beats a lost decision.
 	if err := s.dispatcher.Approve(ctx, run.TargetID, payload); err != nil {
 		if errors.Is(err, gateway.ErrNoRunner) {
 			return ErrRunnerOffline
 		}
 		return err
+	}
+	if s.approvalRepo != nil {
+		if pa, perr := s.approvalRepo.GetByRunAndTask(runID, tr.ID); perr == nil && pa != nil && pa.Status == "Pending" {
+			now := time.Now()
+			if approved {
+				pa.Status = "Approved"
+			} else {
+				pa.Status = "Rejected"
+			}
+			pa.Approver = approver
+			pa.DecidedAt = &now
+			if uerr := s.approvalRepo.Update(pa); uerr != nil {
+				// Audit write after a successful relay — log, don't fail the
+				// decision the runner already accepted.
+				applog.Warnf("approval: audit write after relay failed for run %s task %q: %v", runID, taskName, uerr)
+			}
+		}
 	}
 	applog.Infof("run: approval decision dispatched for run %s task %q approved=%v by %s", runID, taskName, approved, approver)
 	return nil
