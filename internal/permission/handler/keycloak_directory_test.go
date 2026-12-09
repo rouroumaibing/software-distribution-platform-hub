@@ -396,3 +396,90 @@ func TestFailDirectory_UnknownErrorIsInternal(t *testing.T) {
 		t.Fatalf("expected error text in envelope")
 	}
 }
+
+// ------------------------------------------------------------ 级联清理单测（抽接口正解）
+// WithCascade 的三个 repo 此前是具体类型，无 sqlite 先例无法注入 fake；
+// 抽窄接口后 fake 可直接注入，级联行为成为真单测断言（PLANS #37 正解）。
+
+// fakeBindingRepo records DeleteBySubject calls; concrete *repository types
+// satisfy the same narrow interface in production.
+type fakeBindingRepo struct {
+	calls [][2]string
+}
+
+func (f *fakeBindingRepo) DeleteBySubject(subjectType, subjectID string) (int64, error) {
+	f.calls = append(f.calls, [2]string{subjectType, subjectID})
+	return 1, nil
+}
+
+type fakeSessionRepo struct {
+	calls []string
+}
+
+func (f *fakeSessionRepo) DeleteBySubject(_ context.Context, subjectID string) error {
+	f.calls = append(f.calls, subjectID)
+	return nil
+}
+
+// 用户删除级联：DELETE /keycloak/users/:id 先清平台绑定 + 组件绑定 + 活动会话
+// （subjectType=user, subjectId=KC id），再调 KC 删除；KC 404 时级联**已经发生**
+// （先清后删的顺序契约，坑2：孤儿授权先于主体删除被清）。
+func TestDeleteOrgUser_CascadesBindingsAndSessions(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	stub := newStubDirectory()
+	platform := &fakeBindingRepo{}
+	component := &fakeBindingRepo{}
+	sessions := &fakeSessionRepo{}
+	// WithCascade 收具体 repo 类型指针（生产调用方不变）；fake 经接口字段
+	// 直接注入 —— 这正是抽接口正解的验收点。
+	h := NewKeycloakDirectoryHandler(stub)
+	h.platformBindingRepo = platform
+	h.componentBindingRepo = component
+	h.sessionRepo = sessions
+	r := gin.New()
+	h.RegisterRoutes(r.Group("/api/v1"))
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/v1/keycloak/users/u-9", nil))
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("expected 204, got %d: %s", w.Code, w.Body.String())
+	}
+	if len(platform.calls) != 1 || platform.calls[0] != [2]string{"user", "u-9"} {
+		t.Fatalf("platform binding cascade missing/wrong: %v", platform.calls)
+	}
+	if len(component.calls) != 1 || component.calls[0] != [2]string{"user", "u-9"} {
+		t.Fatalf("component binding cascade missing/wrong: %v", component.calls)
+	}
+	if len(sessions.calls) != 1 || sessions.calls[0] != "u-9" {
+		t.Fatalf("session cascade missing/wrong: %v", sessions.calls)
+	}
+}
+
+// 组删除级联：subjectId = 组**路径**（ACCOUNT-PERMISSION-MODEL §5.3，与 console
+// 主体选择器写入的绑定同键），subjectType=group。
+func TestDeleteGroup_CascadesByGroupPath(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	stub := newStubDirectory()
+	stub.groups["g-path"] = keycloak.Group{ID: "g-path", Name: "team-x", Path: "/team-x"}
+	platform := &fakeBindingRepo{}
+	component := &fakeBindingRepo{}
+	sessions := &fakeSessionRepo{}
+	h := NewKeycloakDirectoryHandler(stub)
+	h.platformBindingRepo = platform
+	h.componentBindingRepo = component
+	h.sessionRepo = sessions
+	r := gin.New()
+	h.RegisterRoutes(r.Group("/api/v1"))
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/v1/keycloak/groups/g-path", nil))
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("expected 204, got %d: %s", w.Code, w.Body.String())
+	}
+	if len(platform.calls) != 1 || platform.calls[0] != [2]string{"group", "/team-x"} {
+		t.Fatalf("group cascade subject must be the group PATH: %v", platform.calls)
+	}
+	if len(sessions.calls) != 1 || sessions.calls[0] != "/team-x" {
+		t.Fatalf("group session cascade must use the group PATH: %v", sessions.calls)
+	}
+}

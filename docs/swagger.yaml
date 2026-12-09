@@ -1032,6 +1032,11 @@ paths:
         in: query
         name: phase
         type: string
+      - description: 'assignee=me: only runs whose approval is Pending and assigned
+          to (or unassigned for) the caller; other values are rejected with 400'
+        in: query
+        name: assignee
+        type: string
       - description: page (default 1)
         in: query
         name: page

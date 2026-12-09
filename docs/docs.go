@@ -1260,6 +1260,12 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
+                        "type": "string",
+                        "description": "assignee=me: only runs whose approval is Pending and assigned to (or unassigned for) the caller; other values are rejected with 400",
+                        "name": "assignee",
+                        "in": "query"
+                    },
+                    {
                         "type": "integer",
                         "description": "page (default 1)",
                         "name": "page",

@@ -47,14 +47,29 @@ type KeycloakDirectory interface {
 // deleted through the console proxy.
 const reservedAdminGroupName = "admins"
 
+// SubjectBindingClearer is the narrow cascade capability the directory delete
+// handlers need: drop every binding row for a subject. Extracted as an
+// interface so handler tests can inject fakes without a live DB (previously
+// the concrete repositories made cascade behavior untestable — PLANS #37
+// follow-up "正解").
+type SubjectBindingClearer interface {
+	DeleteBySubject(subjectType, subjectID string) (int64, error)
+}
+
+// SessionClearer is the cascade capability for active-session invalidation.
+type SessionClearer interface {
+	DeleteBySubject(ctx context.Context, subjectID string) error
+}
+
 type KeycloakDirectoryHandler struct {
 	kc KeycloakDirectory
 	// cascade deps are optional: wired via WithCascade so the handler can run
 	// in tests or dev mode without them. When present, user/group deletes also
 	// clear hub RoleBindings + active sessions (坑2, ACCESS-CONTROL §10).
-	platformBindingRepo  *repository.PlatformRoleBindingRepository
-	componentBindingRepo *repository.BindingRepository
-	sessionRepo          *session.Repository
+	// Interface types (not concrete repositories) so tests inject fakes.
+	platformBindingRepo  SubjectBindingClearer
+	componentBindingRepo SubjectBindingClearer
+	sessionRepo          SessionClearer
 }
 
 func NewKeycloakDirectoryHandler(kc KeycloakDirectory) *KeycloakDirectoryHandler {
@@ -62,7 +77,9 @@ func NewKeycloakDirectoryHandler(kc KeycloakDirectory) *KeycloakDirectoryHandler
 }
 
 // WithCascade wires the repositories needed for cascade-on-delete (坑2). Returns
-// the receiver so it can be chained at construction time.
+// the receiver so it can be chained at construction time. Parameters keep the
+// concrete repository types (callers unchanged); the concrete types satisfy the
+// narrow cascade interfaces above.
 func (h *KeycloakDirectoryHandler) WithCascade(
 	platform *repository.PlatformRoleBindingRepository,
 	component *repository.BindingRepository,
