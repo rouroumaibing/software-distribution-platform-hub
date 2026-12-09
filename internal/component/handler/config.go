@@ -23,11 +23,9 @@ func NewComponentConfigHandler(svc *service.ComponentConfigService) *ComponentCo
 	return &ComponentConfigHandler{svc: svc}
 }
 
-func (h *ComponentConfigHandler) RegisterRoutes(rg *gin.RouterGroup) {
-	rg.GET("/components/:id/configs", h.List)
-	rg.PUT("/components/:id/configs/:key", h.Upsert)
-	rg.DELETE("/components/:id/configs/:key", h.Delete)
-}
+// 路由不再由本 handler 自挂：configs 三个端点全部是组件作用域，统一由
+// cmd/hub/main.go 挂在 scoped 组并包 ResourceComponent 权限门（读
+// config:read、写 config:update）。
 
 func (h *ComponentConfigHandler) List(c *gin.Context) {
 	componentID, err := uuid.Parse(c.Param("id"))
@@ -49,6 +47,14 @@ func (h *ComponentConfigHandler) List(c *gin.Context) {
 	if err != nil {
 		common.Fail(c, http.StatusInternalServerError, err)
 		return
+	}
+	// secret 行不回吐明文：列表响应统一掩码（哨兵值与审计历史一致）。
+	// 编辑回传掩码由 service.Upsert 的 sentinel 语义解释为「保留原值」。
+	// 注意 items 是值切片：必须按下标写回，range 值副本上的修改不会生效。
+	for i := range items {
+		if items[i].IsSecret {
+			items[i].Value = service.SecretMaskValue
+		}
 	}
 	common.OKPaged(c, items, total, p)
 }

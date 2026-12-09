@@ -28,9 +28,19 @@ func (r *PipelineRunRepository) FindByPipelineID(pipelineID uuid.UUID, p common.
 // PipelineIDOf returns the pipeline a run belongs to, for building deep-links
 // (通知中心把待审批项指向运行详情页).
 func (r *PipelineRunRepository) PipelineIDOf(ctx context.Context, runID uuid.UUID) (uuid.UUID, error) {
-	var pid uuid.UUID
-	err := r.DB.WithContext(ctx).Table("pipeline_runs").Select("pipeline_id").Where("id = ?", runID).Scan(&pid).Error
-	return pid, err
+	// 先扫 string 再 Parse：uuid.UUID 是 [16]uint8 数组，database/sql 无法把
+	// uuid 列的字符串值直接 Scan 进去（"converting driver.Value type string
+	// ... to a uint8: value out of range"）——run-scoped 制品上传曾因此 404。
+	var raw string
+	err := r.DB.WithContext(ctx).Table("pipeline_runs").Select("pipeline_id").Where("id = ?", runID).Scan(&raw).Error
+	if err != nil {
+		return uuid.Nil, err
+	}
+	pid, err := uuid.Parse(raw)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return pid, nil
 }
 
 // FindAll lists runs across all pipelines (Run Center). All filters are

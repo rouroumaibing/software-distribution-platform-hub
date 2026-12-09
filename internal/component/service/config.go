@@ -72,12 +72,27 @@ func (s *ComponentConfigService) envKeySnapshot(envID *uuid.UUID) string {
 //
 // changedBy is the author's RBAC subject (the Keycloak `sub`, §5.3). It is nil
 // only when the request carried no identity at all: per D3 there is no local
-// user row left to fall back to, so the audit trail records the subject or
-// nothing — never a local uuid that no one can resolve back to a person.
+// SecretMaskValue 是 secret 配置在 API 响应（列表）与审计历史里的统一掩码。
+// Upsert 把回传的同名值视为「不改」sentinel：客户端编辑 secret 行时拿到的是
+// 掩码，原样保存即保留原值，不会把掩码字面量写回存储。
+const SecretMaskValue = "<secret>"
+
+// Upsert writes the config row (create-or-overwrite) and appends an audit
+// trail row. changedBy is the caller's RBAC subject (`sub` claim): history
+// rows denormalize it because config rows are component-scoped and the
+// audit trail records the subject or nothing — never a local uuid that no
+// one can resolve back to a person.
 func (s *ComponentConfigService) Upsert(cfg *models.ComponentConfig, changedBy *string) error {
 	action := "update"
 	if cfg.ID == uuid.Nil {
 		action = "create"
+	}
+	// Sentinel：secret 行的掩码回传 = 保留存储值（不落库掩码字面量）。
+	if cfg.IsSecret && cfg.Value == SecretMaskValue {
+		old, err := s.repo.GetByKey(cfg.ComponentID, cfg.Key, cfg.EnvironmentID)
+		if err == nil && old != nil {
+			cfg.Value = old.Value
+		}
 	}
 	if err := s.repo.Update(cfg); err != nil {
 		return err

@@ -466,15 +466,10 @@ func main() {
 	gw.SetStatusHandler(func(ctx context.Context, targetID uuid.UUID, payload *runnerapi.StatusUpdatePayload) {
 		_ = runSvc.ApplyStatus(ctx, targetID, payload)
 	})
-	gw.SetLogHandler(func(ctx context.Context, payload *runnerapi.LogChunkPayload) {
-		if payload.TargetID == "" {
-			return
-		}
-		targetID, err := uuid.Parse(payload.TargetID)
-		if err != nil {
-			applog.Infof("gateway: log chunk bad target id %q: %v", payload.TargetID, err)
-			return
-		}
+	gw.SetLogHandler(func(ctx context.Context, targetID uuid.UUID, payload *runnerapi.LogChunkPayload) {
+		// Attribution uses the authenticated connection identity; the
+		// payload's TargetID is a name string the runner fills in for
+		// diagnostics only and is deliberately not parsed here.
 		// Persist the chunk so the console's G2 log-read endpoint can replay
 		// it even after the Runner Pod is gone. A failure here is logged but
 		// does not break the gateway read loop.

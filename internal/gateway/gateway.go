@@ -35,7 +35,10 @@ var ErrNoRunner = errors.New("gateway: no runner connected for target")
 type StatusHandler func(ctx context.Context, targetID uuid.UUID, payload *runnerapi.StatusUpdatePayload)
 
 // LogHandler is invoked for every log_chunk relayed from a Runner.
-type LogHandler func(ctx context.Context, payload *runnerapi.LogChunkPayload)
+// targetID is the authenticated identity of the WS connection — log chunks
+// are attributed to the connection's target, never to the payload's
+// self-reported TargetID (which carries the target name and is advisory).
+type LogHandler func(ctx context.Context, targetID uuid.UUID, payload *runnerapi.LogChunkPayload)
 
 // AgentOpStatusHandler is invoked for every agent_op_status relayed from a
 // Runner (§9.5 / §9.9 op lifecycle reports).
@@ -470,7 +473,7 @@ func (h *HubServer) readLoop(ctx context.Context, targetID uuid.UUID, ws *websoc
 				continue
 			}
 			if h.logH != nil {
-				h.logH(ctx, &p)
+				h.logH(ctx, targetID, &p)
 			}
 		case runnerapi.MessageHeartbeat:
 			_ = h.targetSvc.Heartbeat(targetID, true)

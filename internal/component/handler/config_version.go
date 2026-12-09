@@ -29,14 +29,9 @@ func NewConfigVersionHandler(svc *service.ConfigSnapshotService) *ConfigVersionH
 	return &ConfigVersionHandler{svc: svc}
 }
 
-// RegisterRoutes mounts under /api/v1. "diff" is a static sibling of
-// ":version" — same pattern the pipeline version routes already use.
-func (h *ConfigVersionHandler) RegisterRoutes(rg *gin.RouterGroup) {
-	rg.GET("/components/:id/config-versions", h.List)
-	rg.GET("/components/:id/config-versions/diff", h.Diff)
-	rg.GET("/components/:id/config-versions/:version", h.Get)
-	rg.POST("/components/:id/config-versions/:version/rollback", h.Rollback)
-}
+// 路由不再由本 handler 自挂：config-versions 四个端点全部是组件作用域，
+// 统一由 cmd/hub/main.go 挂在 scoped 组并包 ResourceComponent 权限门
+// （读 config:read、回滚 config:update）。
 
 // envScope parses the optional environmentId query param: absent/empty means
 // the global default scope (nil), a value must be a valid uuid.

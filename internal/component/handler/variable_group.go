@@ -29,12 +29,13 @@ func NewVariableGroupHandler(svc *service.VariableGroupService) *VariableGroupHa
 func (h *VariableGroupHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	// 通配符必须叫 :id：gin 禁止同一路径段出现两个通配符名（/orgs/:id 已由
 	// org/catalog handler 注册，:orgId 会触发 addRoute panic，hub 启动即崩）。
+	// 组件作用域的 binding 读/绑定端点已上移 main.go scoped 组（ResourceComponent
+	// 权限门）；Unbind 的路由参数是绑定 id 非 :id 组件，无法用 ResourceComponent
+	// 包装，暂留裸挂（跟进条目：绑定 id → 组件的 locator 包装）。
 	rg.GET("/orgs/:id/variable-groups", h.ListByOrg)
 	rg.POST("/variable-groups", h.Create)
 	rg.PUT("/variable-groups/:id", h.Update)
 	rg.DELETE("/variable-groups/:id", h.Delete)
-	rg.GET("/components/:id/variable-group-bindings", h.ListBindings)
-	rg.POST("/components/:id/variable-group-bindings", h.Bind)
 	rg.DELETE("/variable-group-bindings/:id", h.Unbind)
 }
 
