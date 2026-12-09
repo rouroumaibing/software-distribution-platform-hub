@@ -99,6 +99,11 @@ spec:
             # 空/text = klog 文本（兼容旧行为）。
             - name: LOG_FORMAT
               value: {{ .Values.log.format | default "" | quote }}
+            {{- if .Values.log.fileDir }}
+            # 日志落盘（stderr 双写，见 values log.fileDir 注释）
+            - name: LOG_FILE
+              value: {{ .Values.log.fileDir }}/hub.log
+            {{- end }}
             - name: ARTIFACT_STORE_DRIVER
               value: {{ .Values.artifact.driver }}
             # §7 身份自检开关（hub SDP_ARTIFACT_IDENTITY_ENFORCE）：chart 是部署
@@ -243,12 +248,20 @@ spec:
               mountPath: /etc/hub-tls
               readOnly: true
             {{- end }}
+            {{- if .Values.log.fileDir }}
+            - name: sdp-logs
+              mountPath: {{ .Values.log.fileDir }}
+            {{- end }}
       volumes:
         {{ if .Values.artifact.pvcEnabled }}
         - name: artifacts
           persistentVolumeClaim:
             claimName: {{ .Values.basic.component }}-artifacts
         {{ end }}
+        {{- if .Values.log.fileDir }}
+        - name: sdp-logs
+          emptyDir: {}
+        {{- end }}
         {{- if .Values.auth.trustedCASecret }}
         - name: sdp-ca
           secret:

@@ -17,7 +17,10 @@ package logger
 import (
 	"encoding/json"
 	"flag"
+	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -44,6 +47,12 @@ func Init() {
 	}
 
 	if lf := os.Getenv("LOG_FILE"); lf != "" {
+		if err := os.MkdirAll(filepath.Dir(lf), 0o755); err != nil {
+			fmt.Fprintf(os.Stderr, "logger: mkdir %s failed: %v — logs stay on stderr only\n", filepath.Dir(lf), err)
+		}
+		// 文件轮转走 lumberjack（50MB×20×28d 压缩）；stderr 始终保留——
+		// kubectl logs 与部署链日志探针都以 stdout 采集为准，落盘文件是
+		// 运维 exec 侧的补充通道（双写，任一侧故障不影响另一侧）。
 		w := &lumberjack.Logger{
 			Filename:   lf,
 			MaxSize:    50, // MB per file
@@ -51,11 +60,19 @@ func Init() {
 			MaxAge:     28, // days
 			Compress:   true,
 		}
+		out := io.MultiWriter(stderrWriter{}, w)
 		if jsonOut {
-			klog.SetOutput(&jsonLineWriter{out: w, component: "hub"})
+			klog.SetOutput(&jsonLineWriter{out: out, component: "hub"})
 		} else {
-			klog.SetOutput(w)
+			klog.SetOutput(out)
 		}
+		// SetOutput 只换 output 目标；toStderr 仍 true 会绕过 writer 直写
+		// stderr——文件模式（无论 JSON 与否）都必须 LogToStderr(false)。
+		klog.LogToStderr(false)
+		// one_output=false（klog 默认）会让 Warning/Error 经 fallthrough 依次
+		// 写 file[当前档] 与 file[Info]——两档都指向同一 writer 时每条日志
+		// 重复两行；one_output=true 恢复单投递。
+		_ = fs.Set("one_output", "true")
 	} else if jsonOut {
 		// 无 LOG_FILE 时 klog 默认直写 stderr；JSON 模式必须经包装器改写行格式，
 		// 否则容器 stdout 采集到的是 klog 文本头。
@@ -126,6 +143,12 @@ type jsonLineWriter struct {
 type writer interface {
 	Write(p []byte) (int, error)
 }
+
+// stderrWriter reads os.Stderr fresh on every write — a static capture
+// would pin the process-start stderr and defeat os.Stderr swapping (tests).
+type stderrWriter struct{}
+
+func (stderrWriter) Write(p []byte) (int, error) { return os.Stderr.Write(p) }
 
 func (w *jsonLineWriter) Write(p []byte) (int, error) {
 	if _, err := w.out.Write(renderJSONLine(w.component, p)); err != nil {

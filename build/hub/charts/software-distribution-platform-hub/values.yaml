@@ -180,6 +180,10 @@ log:
   level: info
   # json = O-35 统一采集 schema（单行 JSON）；空 = klog 文本（兼容旧行为）。
   format: ""
+  # 落盘目录（LOG_FILE=<fileDir>/hub.log，lumberjack 50MB×20×28d 压缩轮转 +
+  # stderr 双写）；空 = 纯 stderr（kubectl logs 采集）。Pod 内 emptyDir 随
+  # 容器生命周期，运维经 kubectl exec 取文件。
+  fileDir: "/var/log/sdp"
 
 # 平台发布版本配套（ConfigMap package-versions 的取值来源）。
 # 由 build/hub/build.sh 按 build/hub/versions.yaml 在打包时渲染 —— 勿手改（改了会被构建覆盖）。

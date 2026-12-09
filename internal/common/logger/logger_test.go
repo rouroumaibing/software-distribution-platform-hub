@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -80,4 +81,30 @@ func klogFlagSetForTest() *flag.FlagSet {
 	fs := flag.NewFlagSet("klog-test", flag.ContinueOnError)
 	klog.InitFlags(fs)
 	return fs
+}
+
+// LOG_FILE：stderr（kubectl logs 采集）与文件（运维 exec 侧）双写都拿到
+// 同一条 JSON 记录；目录不存在时自动创建。
+func TestLogFile_DualWrite(t *testing.T) {
+	t.Setenv("LOG_FORMAT", "json")
+	dir := t.TempDir()
+	file := filepath.Join(dir, "nested", "hub.log")
+	t.Setenv("LOG_FILE", file)
+
+	Init()
+	defer Flush()
+	Info("dual write probe")
+	Flush()
+
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("log file not written: %v", err)
+	}
+	var rec map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(data))), &rec); err != nil {
+		t.Fatalf("file content not a JSON line: %q (%v)", data, err)
+	}
+	if rec["msg"] != "dual write probe" || rec["component"] != "hub" {
+		t.Fatalf("unexpected file record: %v", rec)
+	}
 }
