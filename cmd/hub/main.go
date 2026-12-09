@@ -393,6 +393,12 @@ func main() {
 	// 全局开关；PutSubscription 已校验 http/https scheme）。
 	notificationSvc.SetWebhook(notification.WebhookChannel{})
 
+	// §2.4 第二档：Alertmanager 告警 ingestion。store/ingester 在此装配；
+	// 免 JWT 端点在路由区挂 pre-auth 组（Alertmanager 无法携带用户会话）。
+	alertStore := notification.NewGormAlertStore(gdb)
+	notificationSvc.SetAlertStore(alertStore)
+	alertIngester := notification.NewAlertIngester(alertStore, notificationSvc)
+
 	// Business-policy assembly lives in wire.go. Every optional collaborator
 	// and switch is passed at construction; nil no longer carries a meaning.
 	runSvc, triggerSvc := wirePipelineRuntime(ctx, cfg, runServiceDeps{
@@ -654,8 +660,6 @@ func main() {
 	agentOpHandler.RegisterRoutes(api)
 	catalogHandler.RegisterRoutes(api)
 	componentHandler.RegisterRoutes(api)
-	componentConfigHandler.RegisterRoutes(api)
-	configVersionHandler.RegisterRoutes(api)
 	variableGroupHandler.RegisterRoutes(api)
 	envHandler.RegisterRoutes(api)
 	credHandler.RegisterRoutes(api)
@@ -790,6 +794,17 @@ func main() {
 	scoped.POST("/notifications/read-mark", notificationHandler.ReadMark)
 	scoped.GET("/notifications/subscription", notificationHandler.GetSubscription)
 	scoped.PUT("/notifications/subscription", notificationHandler.PutSubscription)
+
+	// §2.4 第二档：Alertmanager 告警 ingestion 端点。免 JWT（挂根引擎 pre-auth
+	// 组，先例 = /api/v1/auth）；可选共享 token 门（空 = 不校验，启动告警——
+	// 公网暴露时必须配置 HUB_ALERT_WEBHOOK_TOKEN）。
+	notification.NewAlertWebhookHandler(alertIngester, cfg.AlertWebhookToken).
+		RegisterRoutes(r.Group("/api/v1"))
+	if cfg.AlertWebhookToken == "" {
+		applog.Warnf("notify: HUB_ALERT_WEBHOOK_TOKEN 未配置——/api/v1/alerts/webhook 免 JWT 且无共享 token 门，仅限内网/测试使用")
+	} else {
+		applog.Infof("notify: alert ingestion endpoint enabled with shared token gate")
+	}
 	// §6.4 个人访问令牌：任何登录用户管理自己的令牌（无净新增权限动作）。
 	patHandler := permhandler.NewPATHandler(patSvc)
 	scoped.GET("/me/tokens", patHandler.List)
@@ -845,6 +860,22 @@ func main() {
 	// 与强制点走同一 ResolveComponentActions，UI 降级与服务端 403 永不背离。
 	capabilitiesHandler := permhandler.NewCapabilitiesHandler(bindingSvc)
 	scoped.GET("/components/:id/capabilities", wrap(middleware.ResourceComponent, "id", permmodels.ActionComponentRead, capabilitiesHandler.Get)...)
+
+	// Config / config-version / variable-group-binding 的组件作用域端点必须
+	// 挂权限门（2026-12-09 云上 E2E 审计发现：裸挂 api 组时未绑定用户可写
+	// 组件配置——capabilities/dependencies 同构早已收口）。读=config:read、
+	// 写=config:update。组织级 variable-groups CRUD 与按绑定 id 的 Unbind
+	// （路由参数是绑定 id 非 :id 组件，无法用 ResourceComponent 包装）仍走
+	// 各 handler 的 RegisterRoutes —— 跟进条目见 pytest 仓设计文档。
+	scoped.GET("/components/:id/configs", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigRead, componentConfigHandler.List)...)
+	scoped.PUT("/components/:id/configs/:key", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigUpdate, componentConfigHandler.Upsert)...)
+	scoped.DELETE("/components/:id/configs/:key", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigUpdate, componentConfigHandler.Delete)...)
+	scoped.GET("/components/:id/config-versions", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigRead, configVersionHandler.List)...)
+	scoped.GET("/components/:id/config-versions/diff", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigRead, configVersionHandler.Diff)...)
+	scoped.GET("/components/:id/config-versions/:version", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigRead, configVersionHandler.Get)...)
+	scoped.POST("/components/:id/config-versions/:version/rollback", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigUpdate, configVersionHandler.Rollback)...)
+	scoped.GET("/components/:id/variable-group-bindings", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigRead, variableGroupHandler.ListBindings)...)
+	scoped.POST("/components/:id/variable-group-bindings", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigUpdate, variableGroupHandler.Bind)...)
 
 	// Runner gateway WebSocket endpoint.
 	r.GET(cfg.GatewayPath, gw.ServeWS)

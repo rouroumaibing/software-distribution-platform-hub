@@ -144,10 +144,12 @@ func (h *Handler) PutSubscription(c *gin.Context) {
 }
 
 // supportedEvents is the event-type whitelist for §5.2 subscriptions.
+// alert_firing = 平台告警外发（§2.4 第二档，DispatchAlert 广播）。
 var supportedEvents = map[string]bool{
 	"approval_required": true,
 	"run_finished":      true,
 	"run_failed":        true,
+	"alert_firing":      true,
 }
 
 func validateEvents(events string) error {
@@ -157,7 +159,7 @@ func validateEvents(events string) error {
 	for _, e := range strings.Split(events, ",") {
 		e = strings.TrimSpace(e)
 		if e != "" && !supportedEvents[e] {
-			return fmt.Errorf("不支持的事件类型 %q（可选 approval_required/run_finished/run_failed）", e)
+			return fmt.Errorf("不支持的事件类型 %q（可选 approval_required/run_finished/run_failed/alert_firing）", e)
 		}
 	}
 	return nil

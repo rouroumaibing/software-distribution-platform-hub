@@ -33,3 +33,10 @@ func (s *GormSubscriptionStore) Upsert(sub *models.Subscription) error {
 		DoUpdates: clause.AssignmentColumns([]string{"email", "webhook_url", "events", "enabled", "updated_at"}),
 	}).Create(sub).Error
 }
+
+// ListEnabled returns every enabled subscription row（DispatchAlert 广播外发用）.
+func (s *GormSubscriptionStore) ListEnabled() ([]models.Subscription, error) {
+	out := make([]models.Subscription, 0, 8)
+	err := s.db.Where("enabled = ?", true).Order("subject").Find(&out).Error
+	return out, err
+}

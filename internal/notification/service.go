@@ -37,10 +37,17 @@ type RunLinkSource interface {
 	PipelineIDOf(ctx context.Context, runID uuid.UUID) (uuid.UUID, error)
 }
 
+// AlertSource 是告警 ingestion 的站内来源（§2.4 第二档）：铃铛聚合 firing
+// 告警（与 approvals 同型的聚合视图，items 不按 subject 过滤）。
+type AlertSource interface {
+	ListFiring(limit int) ([]models.AlertNotification, error)
+}
+
 // Service 把若干通知来源聚合成统一流。
 type Service struct {
 	approvals ApprovalSource
 	runs      RunLinkSource
+	alerts    AlertSource
 	reads     ReadCursor
 	subs      SubscriptionStore
 	mailer    Mailer
@@ -67,6 +74,9 @@ func (s *Service) SetReadStore(r ReadCursor) { s.reads = r }
 type SubscriptionStore interface {
 	Get(subject string) (Subscription, error)
 	Upsert(sub *Subscription) error
+	// ListEnabled returns every enabled subscription (DispatchAlert 广播外发
+	// 用——平台告警无单一 subject，逐行 Wants 过滤).
+	ListEnabled() ([]Subscription, error)
 }
 
 // Subscription mirrors the stored row for the service layer (avoids importing
@@ -82,6 +92,39 @@ func (s *Service) SetMailer(m Mailer) { s.mailer = m }
 // SetWebhook wires the webhook channel (O-36；nil = 渠道未配置。是否投递由
 // 订阅行自己的 webhookUrl 决定，渠道实例恒可全局装配).
 func (s *Service) SetWebhook(c Channel) { s.webhook = c }
+
+// SetAlertStore wires the alert-ingestion source (§2.4 第二档；nil = 告警
+// 未接入，List 保持 approvals 单来源).
+func (s *Service) SetAlertStore(a AlertSource) { s.alerts = a }
+
+// DispatchAlert fans one alert event out to every enabled subscription that
+// wants the event type (§2.4 第二档：平台告警无单一 subject，广播制——
+// 谁订阅谁收)。Best-effort 与 Dispatch 同语义：发送失败仅留日志吞掉，
+// ingestion 永不因投递失败而失败。
+func (s *Service) DispatchAlert(evt, title, body string) {
+	if s == nil || s.subs == nil {
+		return
+	}
+	subs, err := s.subs.ListEnabled()
+	if err != nil {
+		return
+	}
+	for _, sub := range subs {
+		if !sub.Wants(evt) {
+			continue
+		}
+		if s.mailer != nil && sub.Email != "" {
+			go func(to, subj, msg string) {
+				_ = s.mailer.Send(to, subj, msg)
+			}(sub.Email, title, body)
+		}
+		if s.webhook != nil && sub.WebhookURL != "" {
+			go func(url, subj, msg string) {
+				_ = s.webhook.Send(url, subj, msg)
+			}(sub.WebhookURL, title, body)
+		}
+	}
+}
 
 // SubscriptionOf reads the subject's subscription (zero-value = 未订阅).
 func (s *Service) SubscriptionOf(subject string) (models.Subscription, error) {
@@ -178,6 +221,32 @@ func (s *Service) List(ctx context.Context, subject string, limit int) ([]Notifi
 			Link:      link,
 			CreatedAt: a.CreatedAt,
 		})
+	}
+	// 告警来源（§2.4 第二档）：firing 告警与待审批聚合进同一条铃铛流。
+	// 未读语义 = LastSeenAt > lastReadAt（firing 中的告警每次重发刷新
+	// lastSeenAt，即「仍在 firing 就持续提醒」；resolved 后条目自然消失）。
+	if s.alerts != nil {
+		firing, err := s.alerts.ListFiring(limit)
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, al := range firing {
+			if counting {
+				if al.LastSeenAt.After(lastRead) {
+					unread++
+				}
+			} else {
+				unread++
+			}
+			out = append(out, Notification{
+				ID:        al.Fingerprint,
+				Type:      "alert",
+				Title:     al.Title,
+				Body:      al.Body,
+				Link:      alertLink(al.Alertname),
+				CreatedAt: al.LastSeenAt,
+			})
+		}
 	}
 	return out, unread, nil
 }

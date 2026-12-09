@@ -256,6 +256,10 @@ type Config struct {
 	SMTPUsername string
 	SMTPPassword string
 
+	// §2.4 第二档：告警 ingestion 端点（免 JWT）的共享 token 门。空 = 不校验
+	// （启动告警，仅限内网/测试）；非空时校验 Authorization: Bearer 或 ?token=。
+	AlertWebhookToken string
+
 	// --- package version matrix (§9.10) -----------------------------------
 	// Read from the package-versions ConfigMap (hub chart renders it from
 	// build/hub/versions.yaml). Surfaced by GET /package-versions so the
@@ -435,6 +439,8 @@ func Load() *Config {
 		SMTPFrom:     getenv("SMTP_FROM", ""),
 		SMTPUsername: getenv("SMTP_USERNAME", ""),
 		SMTPPassword: getenv("SMTP_PASSWORD", ""),
+
+		AlertWebhookToken: getenv("HUB_ALERT_WEBHOOK_TOKEN", ""),
 
 		// G-1：注入执行 Job 的 SA 名；runner 会在运行命名空间幂等 ensure
 		// 该 SA + 最小部署 Role/RoleBinding。置空则回到旧行为（default SA）。

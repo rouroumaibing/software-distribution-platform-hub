@@ -88,6 +88,18 @@ definitions:
     type: object
   models.TriggerRequest:
     type: object
+  notification.IngestResult:
+    properties:
+      received:
+        description: payload 内告警条数
+        type: integer
+      resolved:
+        description: resolved 处理数
+        type: integer
+      transitions:
+        description: firing 状态翻转数（外发次数）
+        type: integer
+    type: object
   notification.Notification:
     properties:
       body:
@@ -103,6 +115,36 @@ definitions:
         type: string
       type:
         description: 当前仅 "approval"
+        type: string
+    type: object
+  notification.alertmanagerAlert:
+    properties:
+      annotations:
+        additionalProperties:
+          type: string
+        type: object
+      endsAt:
+        type: string
+      fingerprint:
+        type: string
+      labels:
+        additionalProperties:
+          type: string
+        type: object
+      startsAt:
+        type: string
+      status:
+        type: string
+    type: object
+  notification.alertmanagerPayload:
+    properties:
+      alerts:
+        items:
+          $ref: '#/definitions/notification.alertmanagerAlert'
+        type: array
+      status:
+        type: string
+      version:
         type: string
     type: object
   objectstore.Config:
@@ -359,6 +401,34 @@ paths:
       summary: Reject a gated upgrade op (platform ops role)
       tags:
       - agent-ops
+  /alerts/webhook:
+    post:
+      consumes:
+      - application/json
+      description: 接收 Alertmanager webhook JSON，fingerprint 去重落库；firing 状态翻转触发订阅外发（站内铃铛经
+        /notifications 聚合可见）。免 JWT，可选共享 token。
+      parameters:
+      - description: Alertmanager webhook payload
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/notification.alertmanagerPayload'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/common.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/notification.IngestResult'
+              type: object
+      summary: Alertmanager 告警投递入口
+      tags:
+      - notification
   /artifacts:
     get:
       parameters:

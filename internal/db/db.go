@@ -118,6 +118,8 @@ func Open(cfg Config) (*gorm.DB, error) {
 		&notificationmodels.NotificationRead{},
 		// §5.2 通知订阅（决策 #5 收敛：邮箱渠道）。
 		&notificationmodels.Subscription{},
+		// §2.4 第二档：Alertmanager 告警 ingestion（fingerprint 去重落库）。
+		&notificationmodels.AlertNotification{},
 		// §5.1 变更窗口 / §6.3 平台设置（平台级 KV，单表多 key）。
 		&platformmodels.Setting{},
 		// §6.1 依赖图（服务树治理）。

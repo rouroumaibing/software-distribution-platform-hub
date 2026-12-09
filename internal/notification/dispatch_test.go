@@ -37,6 +37,18 @@ func (f *fakeSubStore) Upsert(sub *models.Subscription) error {
 	return nil
 }
 
+func (f *fakeSubStore) ListEnabled() ([]models.Subscription, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]models.Subscription, 0, len(f.rows))
+	for _, s := range f.rows {
+		if s.Enabled {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
 type recordingMailer struct {
 	mu   sync.Mutex
 	sent []string // "to|subject"

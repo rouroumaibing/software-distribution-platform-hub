@@ -198,6 +198,52 @@ const docTemplate = `{
                 }
             }
         },
+        "/alerts/webhook": {
+            "post": {
+                "description": "接收 Alertmanager webhook JSON，fingerprint 去重落库；firing 状态翻转触发订阅外发（站内铃铛经 /notifications 聚合可见）。免 JWT，可选共享 token。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "notification"
+                ],
+                "summary": "Alertmanager 告警投递入口",
+                "parameters": [
+                    {
+                        "description": "Alertmanager webhook payload",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/notification.alertmanagerPayload"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/common.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/notification.IngestResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
         "/artifacts": {
             "get": {
                 "produces": [
@@ -1985,6 +2031,23 @@ const docTemplate = `{
         "models.TriggerRequest": {
             "type": "object"
         },
+        "notification.IngestResult": {
+            "type": "object",
+            "properties": {
+                "received": {
+                    "description": "payload 内告警条数",
+                    "type": "integer"
+                },
+                "resolved": {
+                    "description": "resolved 处理数",
+                    "type": "integer"
+                },
+                "transitions": {
+                    "description": "firing 状态翻转数（外发次数）",
+                    "type": "integer"
+                }
+            }
+        },
         "notification.Notification": {
             "type": "object",
             "properties": {
@@ -2006,6 +2069,52 @@ const docTemplate = `{
                 },
                 "type": {
                     "description": "当前仅 \"approval\"",
+                    "type": "string"
+                }
+            }
+        },
+        "notification.alertmanagerAlert": {
+            "type": "object",
+            "properties": {
+                "annotations": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "endsAt": {
+                    "type": "string"
+                },
+                "fingerprint": {
+                    "type": "string"
+                },
+                "labels": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "startsAt": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
+        "notification.alertmanagerPayload": {
+            "type": "object",
+            "properties": {
+                "alerts": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/notification.alertmanagerAlert"
+                    }
+                },
+                "status": {
+                    "type": "string"
+                },
+                "version": {
                     "type": "string"
                 }
             }
