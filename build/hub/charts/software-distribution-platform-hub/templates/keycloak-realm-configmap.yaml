@@ -245,7 +245,7 @@ data:
           "credentials": [
             {
               "type": "password",
-              "value": "sdp@12345",
+              "value": {{ .Values.keycloak.adminPassword | quote }},
               "temporary": false
             }
           ],

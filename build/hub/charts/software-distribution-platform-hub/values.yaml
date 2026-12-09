@@ -223,9 +223,14 @@ keycloak:
   # keycloakx 7.x 不提供 init/secrets.admin，须在首次 start 通过 KEYCLOAK_ADMIN* 环境变量引导。
   # 注意：仅"master realm 尚无 admin"时生效 —— 若已用旧口令启动过，改这里不会改掉已有口令
   #      （需先删该用户，或用 kc.sh bootstrap-admin user 重置）。
-  # 与 realm 预置用户 admin（见 templates/keycloak-realm-configmap.yaml 的 sdp-realm.json）
-  # 是**两个 realm 的两个账号**（master vs sdp），此处刻意用同一口令，dev 只记一套。
-  # 生产改 KEYCLOAK_ADMIN_PASSWORD 为 valueFrom secretKeyRef（existingSecret）。
+  # 管理口令单源（keycloak.adminPassword）：master realm 引导管理员（extraEnv
+  # KEYCLOAK_ADMIN_PASSWORD）与 sdp realm 预置用户 admin（keycloak-realm-configmap.yaml
+  # credential）两处消费同一键——部署用例经 --set keycloak.adminPassword=<api.password>
+  # 注入（api.password ← SDP_E2E_PASS），部署与 E2E 永不漂移（2026-12-09 裁定）。
+  # ⚠️ 首次生效语义：master 引导仅 master realm 尚无 admin 时生效；realm 预置只在
+  # 首次导入时种 credential——clean 部署（clean_before_install=true）必生效，复用
+  # 旧 KC 数据不追溯（改口令须先清或走 KC 管理台）。
+  adminPassword: "sdp@12345"
   image:
     # 可替换后端（与 basic chart 的 imageAddr 同级设计）：目标仓库不可达时整组覆盖，
     # 例 --set keycloak.image.repository=swr.cn-north-4.myhuaweicloud.com/<project>/keycloak
@@ -243,8 +248,10 @@ keycloak:
   extraEnv: |
     - name: KEYCLOAK_ADMIN
       value: admin
+    # extraEnv 为 string，由 keycloakx 子 chart 经 tpl 渲染：该作用域 .Values 即本段
+    # （keycloak.*），故引用 adminPassword 不带 keycloak. 前缀（父作用域才写 .Values.keycloak.adminPassword）。
     - name: KEYCLOAK_ADMIN_PASSWORD
-      value: "sdp@12345"
+      value: {{ .Values.adminPassword | quote }}
     - name: KC_HOSTNAME_STRICT
       value: "false"
     {{- if .Values.hostname }}
