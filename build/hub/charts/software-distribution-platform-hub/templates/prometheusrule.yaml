@@ -11,6 +11,9 @@ metadata:
   namespace: {{ .Values.namespace }}
   labels:
     app: {{ .Values.basic.component }}
+    {{- range $k, $v := .Values.alerting.rules.labels }}
+    {{ $k }}: {{ $v }}
+    {{- end }}
 spec:
 {{ .Files.Get "files/alerting/sdp-alerts.yaml" | indent 2 }}
 {{- end }}

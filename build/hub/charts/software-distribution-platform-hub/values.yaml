@@ -219,6 +219,10 @@ gatewayRoute:
 alerting:
   rules:
     enabled: false
+    # PrometheusRule 附加 label：消费方 operator 的 ruleSelector 按标签捡规则，
+    # 约定随集群监控栈而异（如 CCE 轻量监控插件要求 role=operator-prometheus），
+    # 经部署参数注入，chart 保持平台无关（本键默认空 = 无附加标签）。
+    labels: {}
 
 # Keycloak 子 chart：官方 codecentric/keycloakx 7.3.2 / appVersion 26.7.4（干净通用版，非华为 CCE fork），
 # 已 vendor 进 charts/keycloak（固定版本，随 hub 一并安装）；console 本期仍 authDisabled，keycloak 先随 hub 起好。
