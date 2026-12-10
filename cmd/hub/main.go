@@ -501,7 +501,7 @@ func main() {
 		}
 	})
 	// upgrade/install/approval timeout sweeps for the agent-op ledger.
-	wireAgentOpReconciliation(ctx, agentOpSvc, targetSvc, coordGate(coord))
+	wireAgentOpReconciliation(ctx, agentOpSvc, targetSvc, settingStore, coordGate(coord))
 
 	// Background reaper physically deletes expired role bindings (§7.4).
 	go reaper.Run(ctx, cfg.BindingReapInterval)
@@ -693,6 +693,8 @@ func main() {
 	platformHandler := platform.NewHandler(platformSettingStore)
 	platformGroup.GET("/platform/settings/change-window", platformHandler.GetChangeWindow)
 	platformGroup.PUT("/platform/settings/change-window", platformHandler.PutChangeWindow)
+	platformGroup.GET("/platform/settings/agent-op-approval-timeout", platformHandler.GetAgentOpApprovalTimeout)
+	platformGroup.PUT("/platform/settings/agent-op-approval-timeout", platformHandler.PutAgentOpApprovalTimeout)
 	platformGroup.GET("/platform/settings/object-storage", objectStoreHandler.Get)
 	platformGroup.PUT("/platform/settings/object-storage", objectStoreHandler.Put)
 	platformGroup.POST("/platform/settings/object-storage/test", objectStoreHandler.Test)

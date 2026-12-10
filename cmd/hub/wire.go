@@ -333,10 +333,24 @@ const queuedClaimTimeout = 10 * time.Minute
 // environment test report's heartbeat freshness semantics.
 const targetHeartbeatFreshness = 5 * time.Minute
 
+// agentOpApprovalWindow resolves the approval-timeout sweep window from the
+// platform settings KV on every call — a UI change takes effect within one
+// sweep tick without a restart. Fail-open: any read failure falls back to the
+// 24h default instead of stalling the sweep (窗口挡的是审批停滞，不是不可逆
+// 事故；与 changeWindowGuard 的 fail-open 同型).
+func agentOpApprovalWindow(store platform.SettingStore) time.Duration {
+	d, err := platform.LoadAgentOpApprovalTimeout(store)
+	if err != nil {
+		applog.Infof("agentop: approval timeout setting read failed, using default: %v", err)
+		return platform.DefaultAgentOpApprovalTimeout
+	}
+	return d
+}
+
 // wireAgentOpReconciliation runs the best-effort timeout sweeps for the agent
 // operation ledger: queued (claim never taken on an online target), claim
 // handoff (dispatched), upgrade (running), approval (pending_approval).
-func wireAgentOpReconciliation(ctx context.Context, agentOpSvc *targetsvc.AgentOpService, targetSvc *targetsvc.TargetService, sweepGate func() bool) {
+func wireAgentOpReconciliation(ctx context.Context, agentOpSvc *targetsvc.AgentOpService, targetSvc *targetsvc.TargetService, settingStore platform.SettingStore, sweepGate func() bool) {
 	probe := func(targetID uuid.UUID) (bool, string) {
 		tg, err := targetSvc.Get(targetID)
 		if err != nil || tg == nil {
@@ -367,7 +381,7 @@ func wireAgentOpReconciliation(ctx context.Context, agentOpSvc *targetsvc.AgentO
 				if err := agentOpSvc.SweepUpgradeTimeouts(ctx, 15*time.Minute); err != nil {
 					applog.Infof("agentop: upgrade timeout sweep: %v", err)
 				}
-				if err := agentOpSvc.SweepApprovalTimeouts(ctx, 24*time.Hour); err != nil {
+				if err := agentOpSvc.SweepApprovalTimeouts(ctx, agentOpApprovalWindow(settingStore)); err != nil {
 					applog.Infof("agentop: approval timeout sweep: %v", err)
 				}
 			}

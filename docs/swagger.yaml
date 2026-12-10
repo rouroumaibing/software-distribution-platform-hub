@@ -197,6 +197,11 @@ definitions:
       sessionToken:
         type: string
     type: object
+  platform.AgentOpApprovalTimeout:
+    properties:
+      timeoutSeconds:
+        type: integer
+    type: object
   platform.ChangeWindow:
     properties:
       enabled:
@@ -1000,6 +1005,44 @@ paths:
       summary: Submit an approval decision for a paused Approval task
       tags:
       - runs
+  /platform/settings/agent-op-approval-timeout:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/common.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/platform.AgentOpApprovalTimeout'
+              type: object
+      summary: 读取 agent-op 升级审批超时窗口
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: 秒数，界 [60, 2592000]
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/platform.AgentOpApprovalTimeout'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/common.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/platform.AgentOpApprovalTimeout'
+              type: object
+      summary: 保存 agent-op 升级审批超时窗口（下个 sweep tick 生效，无需重启）
   /platform/settings/change-window:
     get:
       produces:

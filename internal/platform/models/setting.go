@@ -20,6 +20,11 @@ func (Setting) TableName() string { return "platform_settings" }
 // SettingKeyChangeWindow is the §5.1 变更窗口 key. Value = ChangeWindow JSON.
 const SettingKeyChangeWindow = "change_window"
 
+// SettingKeyAgentOpApprovalTimeout is the agent-op upgrade approval timeout
+// key. Value = AgentOpApprovalTimeout JSON. The approval sweep reads it every
+// tick so a UI change takes effect without a restart.
+const SettingKeyAgentOpApprovalTimeout = "agent_op_approval_timeout"
+
 // SettingKeyArtifactFsIdentity is the filesystem artifact store identity key
 // (object-storage-switch.md §7): the UUID stored in the store root's
 // `.store-id` marker is mirrored here on first start, and later starts refuse

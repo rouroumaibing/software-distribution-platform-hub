@@ -1123,6 +1123,74 @@ const docTemplate = `{
                 }
             }
         },
+        "/platform/settings/agent-op-approval-timeout": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "summary": "读取 agent-op 升级审批超时窗口",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/common.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/platform.AgentOpApprovalTimeout"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "summary": "保存 agent-op 升级审批超时窗口（下个 sweep tick 生效，无需重启）",
+                "parameters": [
+                    {
+                        "description": "秒数，界 [60, 2592000]",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/platform.AgentOpApprovalTimeout"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/common.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/platform.AgentOpApprovalTimeout"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
         "/platform/settings/change-window": {
             "get": {
                 "produces": [
@@ -2192,6 +2260,14 @@ const docTemplate = `{
                 },
                 "sessionToken": {
                     "type": "string"
+                }
+            }
+        },
+        "platform.AgentOpApprovalTimeout": {
+            "type": "object",
+            "properties": {
+                "timeoutSeconds": {
+                    "type": "integer"
                 }
             }
         },
