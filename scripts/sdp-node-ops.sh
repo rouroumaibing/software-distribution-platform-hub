@@ -947,7 +947,7 @@ run_stock() {
 # 镜像（工具内置，见 runner build/runner/images/Dockerfile），随组件包部署链
 # 自推入 registry，无独立备货面。
 #
-# tar 命名约定（public-images/ 单一真源，env 仓与生产备货共用）：
+# tar 命名约定（离线缓存目录由运维经 IMAGES_DIR 显式指定，不入库）：
 #   镜像完整引用中的 "/" 编码为 "__"、name 与 tag 间的 ":" 编码为最后一个 "_"；
 #   例：bitnamilegacy__harbor-core_2.13.2-debian-12-r3.tar -> bitnamilegacy/harbor-core:2.13.2-debian-12-r3
 #       quay.io__keycloak__keycloak_26.7.4.tar             -> quay.io/keycloak/keycloak:26.7.4
@@ -979,7 +979,8 @@ REGISTRY_ADDR="${REGISTRY_ADDR:-swr.cn-north-4.myhuaweicloud.com}"
 REGISTRY_PROJECT="${REGISTRY_PROJECT:-sdp-2026}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# 离线镜像缓存目录（单一真源 = env 仓根 public-images/）
+# 离线镜像缓存目录（不入库，由运维经 IMAGES_DIR 显式指定；缺省指向 hub 仓根
+# public-images/，该目录不存在时 die 提示显式传入）
 IMAGES_DIR="${IMAGES_DIR:-${SCRIPT_DIR}/../public-images}"
 
 # keycloak：chart values 默认指向 harbor.sdpworkflow.com（仅 kind 可达），云上须换成
@@ -1004,7 +1005,7 @@ usage() {
 环境变量覆盖（示例）:
   REGISTRY_ADDR=<host>        目标 registry 地址
   REGISTRY_PROJECT=<project>  目标 registry 项目/组织
-  IMAGES_DIR=<dir>            离线镜像缓存目录（缺省 env 仓根 public-images/）
+  IMAGES_DIR=<dir>            离线镜像缓存目录（不入库，运维显式指定）
   KEYCLOAK_VERSION=26.7.4     keycloak 版本 tag
   KEYCLOAK_SOURCE=<image>     keycloak 上游镜像（离线 tar 缺失时的 pull 回退源）
   PG_TAR=<path>               postgres 离线镜像 tar 路径（缺省 IMAGES_DIR/postgres_16-alpine.tar）
