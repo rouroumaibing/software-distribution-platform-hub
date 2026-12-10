@@ -341,18 +341,21 @@ function pull_keycloak_image(){
 # 引用的 repo/tag 同源），部署用例 ensure_bundle_images 按文件名解析备货。
 # 真源 = runner 仓 internal/agentops/handler.go DefaultImage / DefaultKubectlImage，
 # 换 tag/换源时两处同步（此处默认值 + runner 常量）。
-# 两镜像均必备（busybox = exec 核心路径；kubectl = 自升级 Job + TaskRun 兜底
-# 镜像）：全部源拉取失败且无 k8s.io 缓存即构建失败（fail-closed，同 keycloak
-# 先例）。拉取链 = SWR 受控镜像源 → 公网 registry → 节点 k8s.io ns 缓存：
-# SWR 为链上一源而非必配主源——未 mirror 时自动落到公网，构建不因 mirror
-# 缺位而失败；sdp-2026 仓库镜像需一次性 docker/nerdctl login 后 push。
-# bitnami 是组织命名空间（无 library 前缀），kubectl 公网引用为
-# docker.io/bitnami/kubectl。受限网络经 SDP_AGENT_*_IMAGE 覆盖整条链
-# （空格分隔多源）。
+# busybox（exec 核心路径）：拉取链 = SWR 受控镜像源 → 公网 registry → 节点
+# k8s.io ns 缓存，全链失败即构建失败（fail-closed，同 keycloak 先例）。SWR 为
+# 链上一源而非必配主源——未 mirror 时自动落到公网；受限网络经
+# SDP_AGENT_BUSYBOX_IMAGE 覆盖整条链（空格分隔多源）。
+# kubectl（自升级 Job）：无第三方镜像拉取——本构建节点对组织命名空间镜像无
+# 可达源（SWR docker.io 加速器仅命中 library/*，组织镜像 400；registry.k8s.io
+# 不可达），与 runner build.sh 同裁定退役 bitnamilegacy/kubectl 类第三方镜像，
+# 改 vendored 二进制本地构建：FROM busybox + COPY kubectl。二进制三档解析
+# （显式路径 → 节点本地版本化缓存 → 下载落缓存）与 runner 共用同一缓存目录
+# 与文件名约定，构建零外网依赖。
 SDP_AGENT_BUSYBOX_IMAGE="${SDP_AGENT_BUSYBOX_IMAGE:-swr.cn-north-4.myhuaweicloud.com/sdp-2026/busybox:1.36 docker.io/library/busybox:1.36}"
-SDP_AGENT_KUBECTL_IMAGE="${SDP_AGENT_KUBECTL_IMAGE:-swr.cn-north-4.myhuaweicloud.com/sdp-2026/kubectl:1.30 docker.io/bitnami/kubectl:1.30}"
 AGENTOPS_BUSYBOX_REF="harbor.sdpworkflow.com/sdp/busybox:1.36"
 AGENTOPS_KUBECTL_REF="harbor.sdpworkflow.com/sdp/kubectl:1.30"
+SDP_KUBECTL_VERSION="${SDP_KUBECTL_VERSION:-v1.30.3}"
+SDP_TOOL_BIN_CACHE="${SDP_TOOL_BIN_CACHE:-${HOME}/.cache/sdp-build/tool-bin}"
 
 function stock_agentop_image(){
     local required="$1" ref="$2" srcs="$3" tarpath="$4"
@@ -395,6 +398,82 @@ function stock_agentop_image(){
     else
         echo "  stock failed: ${tarpath} missing"
         [ "${required}" = "yes" ] && exit 1
+    fi
+}
+
+# vendored kubectl 二进制三档解析（与 runner build.sh vendor_tool_bin 同机制、
+# 同缓存目录与文件名约定）：显式指定 SDP_KUBECTL_BIN → 节点缓存
+# kubectl-<ver>-<arch> → dl.k8s.io 下载落缓存。缓存有效性 = 非空（-s），
+# 半截/空文件一律清出缓存位重下。
+function vendor_kubectl_bin(){
+    local dest="$1" arch="$2"
+    local cache_file="${SDP_TOOL_BIN_CACHE}/kubectl-${SDP_KUBECTL_VERSION}-${arch}"
+    mkdir -p "$(dirname "${dest}")" "${SDP_TOOL_BIN_CACHE}"
+    local explicit="${SDP_KUBECTL_BIN:-}"
+    if [ -n "${explicit}" ] && [ -s "${explicit}" ]; then
+        cp "${explicit}" "${dest}"
+        echo "== vendored kubectl from ${explicit} =="
+        return 0
+    fi
+    if [ -s "${cache_file}" ]; then
+        cp "${cache_file}" "${dest}"
+        echo "== vendored kubectl from cache (${cache_file}) =="
+        return 0
+    fi
+    rm -f "${cache_file}"
+    echo "== fetching kubectl ${SDP_KUBECTL_VERSION} linux/${arch} into cache (${cache_file}) ==" >&2
+    local tmp="${cache_file}.part"
+    curl -fSLo "${tmp}" \
+        "${SDP_KUBECTL_BASE_URL:-https://dl.k8s.io}/release/${SDP_KUBECTL_VERSION}/bin/linux/${arch}/kubectl" \
+        || { rm -f "${tmp}"; echo "ERROR: kubectl ${SDP_KUBECTL_VERSION} 下载失败（受限网络请设 SDP_KUBECTL_BIN 或预置 ${cache_file}）" >&2; exit 1; }
+    if [ ! -s "${tmp}" ]; then
+        rm -f "${tmp}"
+        echo "ERROR: kubectl 下载产物为空，拒绝入缓存" >&2
+        exit 1
+    fi
+    mv "${tmp}" "${cache_file}"
+    chmod +x "${cache_file}"
+    cp "${cache_file}" "${dest}"
+}
+
+# kubectl 镜像本地构建（vendored，零 registry 拉取）：本地已有 busybox 引用时
+# 直接 save；否则 FROM busybox + COPY vendored kubectl 二进制构建小镜像再 save。
+function build_agentop_kubectl_image(){
+    local tarpath="$1"
+    echo "== build agentops kubectl image: ${AGENTOPS_KUBECTL_REF} (vendored binary) =="
+    if [ -f "${tarpath}" ]; then
+        echo "  tar already present, skip."
+        return 0
+    fi
+    if ! sdp_inspect "${AGENTOPS_KUBECTL_REF}" > /dev/null 2>&1; then
+        if ! sdp_inspect "${AGENTOPS_BUSYBOX_REF}" > /dev/null 2>&1; then
+            echo "agentops kubectl image build failed: base image ${AGENTOPS_BUSYBOX_REF} not present (busybox stocking must run first)" >&2
+            exit 1
+        fi
+        local ctx
+        ctx="$(mktemp -d)"
+        mkdir -p "${ctx}/.bin"
+        vendor_kubectl_bin "${ctx}/.bin/kubectl" "${arch}"
+        cat > "${ctx}/Dockerfile" <<EOF
+FROM ${AGENTOPS_BUSYBOX_REF}
+COPY .bin/kubectl /usr/local/bin/kubectl
+RUN chmod +x /usr/local/bin/kubectl
+ENTRYPOINT ["/usr/local/bin/kubectl"]
+EOF
+        sdp_build "${ctx}" "${AGENTOPS_KUBECTL_REF}" --platform "linux/${arch}"
+        rm -rf "${ctx}"
+        if ! sdp_inspect "${AGENTOPS_KUBECTL_REF}" > /dev/null 2>&1; then
+            echo "agentops kubectl image build failed: ${AGENTOPS_KUBECTL_REF} unavailable after build" >&2
+            exit 1
+        fi
+    fi
+    mkdir -p "$(dirname "${tarpath}")"
+    sdp_save "${AGENTOPS_KUBECTL_REF}" "${tarpath}"
+    if [ -f "${tarpath}" ]; then
+        echo "  stocked: ${tarpath}"
+    else
+        echo "  stock failed: ${tarpath} missing"
+        exit 1
     fi
 }
 
@@ -449,6 +528,6 @@ build_hub
 build_hub_docker_image
 pull_keycloak_image
 stock_agentop_image yes "${AGENTOPS_BUSYBOX_REF}" "${SDP_AGENT_BUSYBOX_IMAGE}" "${OUTPUTDIR}/images/sdp/busybox-1.36.tar"
-stock_agentop_image yes "${AGENTOPS_KUBECTL_REF}" "${SDP_AGENT_KUBECTL_IMAGE}" "${OUTPUTDIR}/images/sdp/kubectl-1.30.tar"
+build_agentop_kubectl_image "${OUTPUTDIR}/images/sdp/kubectl-1.30.tar"
 charts_pack
 pack
