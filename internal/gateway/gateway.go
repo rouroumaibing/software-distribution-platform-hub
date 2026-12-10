@@ -349,24 +349,6 @@ func (h *HubServer) HasLocalConn(targetID uuid.UUID) bool {
 	return ok
 }
 
-// DispatchAgentOp sends an AgentOpDispatchPayload to the Runner managing
-// targetID (§9.5 exec / §9.9 接入编排). It returns ErrNoRunner if that target
-// has no live connection — the caller treats that as "op stays queued".
-func (h *HubServer) DispatchAgentOp(ctx context.Context, targetID uuid.UUID, payload *runnerapi.AgentOpDispatchPayload) error {
-	h.mu.RLock()
-	ws, ok := h.conns[targetID]
-	h.mu.RUnlock()
-	if !ok {
-		return ErrNoRunner
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	msg := runnerapi.Message{Type: runnerapi.MessageAgentOp, Payload: raw}
-	return ws.WriteJSON(msg)
-}
-
 func (h *HubServer) readLoop(ctx context.Context, targetID uuid.UUID, ws *websocket.Conn) {
 	for {
 		_, data, err := ws.ReadMessage()

@@ -17,13 +17,17 @@ const (
 // Agent operation lifecycle. `queued` is written by the hub at Create; the
 // Runner moves the op forward via agent_op_status reports (2026-09-23 第十八批,
 // UNIMPLEMENTED-MODULES-PLAN §16.5): queued→running when it picks the op up,
-// running→succeeded|failed on completion. Transitions are validated by
-// models.IsValidAgentOpTransition and terminal states are immutable. Ops that
-// stay queued are either waiting for the target's Runner to connect (drained
-// on reconnect) or — for install/upgrade — waiting on the bootstrap flow
-// (§9.9 引导执行器属独立特性).
+// running→succeeded|failed on completion. Since the notify/claim delivery
+// switch (coordination-design §2.6), delivery follows the dispatch-job shape:
+// the hub claims a queued exec/upgrade op to `dispatched` while assembling the
+// pull payload, and the Runner's running report advances it. Transitions are
+// validated by models.IsValidAgentOpTransition and terminal states are
+// immutable. Ops that stay queued are either waiting for the target's Runner
+// claim round (poll or notify-triggered) or — for install — waiting on the
+// bootstrap flow (§9.9 引导执行器属独立特性).
 const (
 	AgentOpQueued          = "queued"
+	AgentOpDispatched      = "dispatched"       // hub claim 占坑：载荷已交付 pull 轨，等 Runner 上报 running
 	AgentOpPendingApproval = "pending_approval" // 自升级审批闸（B4）：upgrade 经人工批准后才转 queued
 	AgentOpRunning         = "running"
 	AgentOpSucceeded       = "succeeded"
@@ -50,6 +54,8 @@ func IsValidAgentOpTransition(from, to string) bool {
 	case AgentOpPendingApproval:
 		return to == AgentOpQueued || to == AgentOpFailed
 	case AgentOpQueued:
+		return to == AgentOpDispatched || to == AgentOpRunning || to == AgentOpSucceeded || to == AgentOpFailed
+	case AgentOpDispatched:
 		return to == AgentOpRunning || to == AgentOpSucceeded || to == AgentOpFailed
 	case AgentOpRunning:
 		return to == AgentOpSucceeded || to == AgentOpFailed

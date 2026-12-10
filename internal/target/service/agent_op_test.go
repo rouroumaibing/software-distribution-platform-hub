@@ -1,10 +1,12 @@
 package service
 
 // AgentOpService 单测：枚举守卫、target 必填、创建即 queued；§16.5 扩展 ——
-// 状态流转守卫（409 / 终态不可变）、创建即派发、离线留守、connect 排水。
+// 状态流转守卫（409 / 终态不可变）、notify 信号、claim 权威投递轨、超时回收。
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -69,9 +71,13 @@ func (f *fakeAgentOpRepo) ListLogs(opID uuid.UUID) ([]models.AgentOpLog, error) 
 }
 
 func (f *fakeAgentOpRepo) ListQueuedByTarget(uuid.UUID) ([]models.AgentOp, error) {
+	// 镜像真实 repo 的 WHERE 语义：仅 queued 且 op_type ∈ {exec, upgrade}。
 	out := make([]models.AgentOp, 0, len(f.queued))
 	for _, op := range f.queued {
-		out = append(out, *op)
+		if op.Status == models.AgentOpQueued &&
+			(op.OpType == models.AgentOpExec || op.OpType == models.AgentOpUpgrade) {
+			out = append(out, *op)
+		}
 	}
 	return out, nil
 }
@@ -110,20 +116,45 @@ func (f *fakeAgentOpRepo) ListByStatus(status string) ([]models.AgentOp, error) 
 	return out, nil
 }
 
-type fakeDispatcher struct {
-	dispatched []*models.AgentOp
-	err        error
-	hasConn    bool
+// MarkDispatched 镜像真实 repo 的 CAS 语义：仅 queued 可占坑。
+func (f *fakeAgentOpRepo) MarkDispatched(id uuid.UUID) (int64, error) {
+	op, ok := f.ops[id]
+	if !ok || op.Status != models.AgentOpQueued {
+		return 0, nil
+	}
+	op.Status = models.AgentOpDispatched
+	op.Message = "claimed via pull"
+	return 1, nil
 }
 
-func (f *fakeDispatcher) HasLocalConn(targetID uuid.UUID) bool { return f.hasConn }
+type fakeNotifier struct {
+	notified []uuid.UUID
+	err      error
+}
 
-func (f *fakeDispatcher) Dispatch(op *models.AgentOp) error {
+func (f *fakeNotifier) NotifyJobs(_ context.Context, targetID uuid.UUID) error {
 	if f.err != nil {
 		return f.err
 	}
-	f.dispatched = append(f.dispatched, op)
+	f.notified = append(f.notified, targetID)
 	return nil
+}
+
+type fakeAssembler struct {
+	payloads map[uuid.UUID][]byte
+	errFor   map[uuid.UUID]error
+	built    int
+}
+
+func (f *fakeAssembler) BuildPayload(op *models.AgentOp) ([]byte, error) {
+	f.built++
+	if err, ok := f.errFor[op.ID]; ok {
+		return nil, err
+	}
+	if p, ok := f.payloads[op.ID]; ok {
+		return p, nil
+	}
+	return json.Marshal(map[string]string{"op_id": op.ID.String()})
 }
 
 func TestAgentOpCreate_RejectsUnknownType(t *testing.T) {
@@ -157,13 +188,12 @@ func TestAgentOpCreate_ForcesQueued(t *testing.T) {
 	}
 }
 
-// B4：upgrade op 创建即入审批闸（pending_approval），不在创建时派发——
+// B4：upgrade op 创建即入审批闸（pending_approval），不进入 claim 候选——
 // 高危自升级必须人工批准后才进 queued。
 func TestAgentOpCreate_UpgradeGatedPendingApproval(t *testing.T) {
-	disp := &fakeDispatcher{}
-	repo := newFakeAgentOpRepo()
-	svc := NewAgentOpService(repo)
-	svc.SetDispatcher(disp)
+	notif := &fakeNotifier{}
+	svc := NewAgentOpService(newFakeAgentOpRepo())
+	svc.SetNotifier(notif)
 	op := &models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpUpgrade, Status: "running"}
 	if err := svc.Create(op); err != nil {
 		t.Fatalf("create: %v", err)
@@ -171,47 +201,44 @@ func TestAgentOpCreate_UpgradeGatedPendingApproval(t *testing.T) {
 	if op.Status != models.AgentOpPendingApproval {
 		t.Fatalf("upgrade op must start pending_approval, got %q", op.Status)
 	}
-	if len(disp.dispatched) != 0 {
-		t.Fatalf("gated upgrade must not dispatch at create, got %d", len(disp.dispatched))
+	if len(notif.notified) != 0 {
+		t.Fatalf("gated upgrade must not notify at create, got %d", len(notif.notified))
 	}
 }
 
-// §16.5：exec op 创建即派发；派发失败（离线）不影响 202 结果。
-func TestAgentOpCreate_DispatchesExec(t *testing.T) {
-	repo := newFakeAgentOpRepo()
-	disp := &fakeDispatcher{}
-	svc := NewAgentOpService(repo)
-	svc.SetDispatcher(disp)
+// §16.5：exec op 创建即通知（买延迟）；通知失败不影响 202 结果——claim 轮询
+// 是正确性轨。
+func TestAgentOpCreate_NotifiesExec(t *testing.T) {
+	notif := &fakeNotifier{}
+	svc := NewAgentOpService(newFakeAgentOpRepo())
+	svc.SetNotifier(notif)
 
 	op := &models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpExec}
 	if err := svc.Create(op); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if len(disp.dispatched) != 1 {
-		t.Fatalf("exec op must be dispatched once, got %d", len(disp.dispatched))
+	if len(notif.notified) != 1 {
+		t.Fatalf("exec op must notify once, got %d", len(notif.notified))
 	}
 
-	// 离线（ErrNoRunner 语义 = 任意 error）：op 仍然落库、不报错。
-	dispErr := &fakeDispatcher{err: context.DeadlineExceeded}
+	// 信号丢失（ErrNoRunner 语义 = 任意 error）：op 仍然落库、不报错。
 	svc2 := NewAgentOpService(newFakeAgentOpRepo())
-	svc2.SetDispatcher(dispErr)
+	svc2.SetNotifier(&fakeNotifier{err: context.DeadlineExceeded})
 	if err := svc2.Create(&models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpExec}); err != nil {
-		t.Fatalf("dispatch failure must not fail create: %v", err)
+		t.Fatalf("notify failure must not fail create: %v", err)
 	}
 }
 
-// §16.5 裁定：install/upgrade 不派发（bootstrap 流程独立特性）。
-func TestAgentOpCreate_InstallUpgradeNotDispatched(t *testing.T) {
-	disp := &fakeDispatcher{}
+// install 经 enroll 对账完成（§9.9），不走 claim 候选，也不发通知。
+func TestAgentOpCreate_InstallNotClaimable(t *testing.T) {
+	notif := &fakeNotifier{}
 	svc := NewAgentOpService(newFakeAgentOpRepo())
-	svc.SetDispatcher(disp)
-	for _, typ := range []string{models.AgentOpInstall, models.AgentOpUpgrade} {
-		if err := svc.Create(&models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: typ}); err != nil {
-			t.Fatalf("create %s: %v", typ, err)
-		}
+	svc.SetNotifier(notif)
+	if err := svc.Create(&models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpInstall}); err != nil {
+		t.Fatalf("create install: %v", err)
 	}
-	if len(disp.dispatched) != 0 {
-		t.Fatalf("install/upgrade must stay queued, dispatched %d", len(disp.dispatched))
+	if len(notif.notified) != 0 {
+		t.Fatalf("install must stay silent, notified %d", len(notif.notified))
 	}
 }
 
@@ -273,21 +300,99 @@ func TestAgentOpAppendLog_PersistsAndPublishes(t *testing.T) {
 	}
 }
 
-// §16.5：runner 重连时排水 —— queued exec op 全部补派发。
-func TestAgentOpDrainTarget_RedispatchesQueued(t *testing.T) {
+// claim 权威投递轨（coordination-design §2.6）：queued exec/upgrade 均可领取
+// 并占坑到 dispatched；install 不在候选；组装失败的 op 留守 queued。
+func TestAgentOpClaimForTarget(t *testing.T) {
 	repo := newFakeAgentOpRepo()
-	disp := &fakeDispatcher{}
+	asm := &fakeAssembler{errFor: map[uuid.UUID]error{}}
 	svc := NewAgentOpService(repo)
-	svc.SetDispatcher(disp)
+	svc.SetPayloadAssembler(asm)
 
-	a, b := &models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpExec, Status: models.AgentOpQueued},
-		&models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpExec, Status: models.AgentOpQueued}
-	repo.queued = []*models.AgentOp{a, b}
-	if err := svc.DrainTarget(context.Background(), uuid.New()); err != nil {
-		t.Fatalf("drain: %v", err)
+	target := uuid.New()
+	exec := &models.AgentOp{ID: uuid.New(), TargetID: target, OpType: models.AgentOpExec, Status: models.AgentOpQueued}
+	upg := &models.AgentOp{ID: uuid.New(), TargetID: target, OpType: models.AgentOpUpgrade, Status: models.AgentOpQueued}
+	inst := &models.AgentOp{ID: uuid.New(), TargetID: target, OpType: models.AgentOpInstall, Status: models.AgentOpQueued}
+	broken := &models.AgentOp{ID: uuid.New(), TargetID: target, OpType: models.AgentOpExec, Status: models.AgentOpQueued}
+	asm.errFor[broken.ID] = errors.New("dangling env")
+	for _, op := range []*models.AgentOp{exec, upg, inst, broken} {
+		repo.ops[op.ID] = op
 	}
-	if len(disp.dispatched) != 2 {
-		t.Fatalf("drain must redispatch all queued exec ops, got %d", len(disp.dispatched))
+	repo.queued = []*models.AgentOp{exec, upg, inst, broken}
+
+	claimed, err := svc.ClaimForTarget(context.Background(), target)
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	got := map[uuid.UUID]bool{}
+	for _, c := range claimed {
+		got[c.OpID] = true
+	}
+	if !got[exec.ID] || !got[upg.ID] {
+		t.Fatalf("queued exec+upgrade must be claimable, got %d ops", len(claimed))
+	}
+	if got[inst.ID] {
+		t.Fatal("install must stay queued by design (§9.9)")
+	}
+	if got[broken.ID] {
+		t.Fatal("unassemblable op must stay queued")
+	}
+	if repo.ops[exec.ID].Status != models.AgentOpDispatched {
+		t.Fatalf("claimed op must be dispatched, got %q", repo.ops[exec.ID].Status)
+	}
+	if repo.ops[broken.ID].Status != models.AgentOpQueued {
+		t.Fatalf("unassemblable op must stay queued, got %q", repo.ops[broken.ID].Status)
+	}
+
+	// 占坑收敛：已 dispatched 的 op 二次 claim 不再返回（CAS 命中 0）。
+	again, err := svc.ClaimForTarget(context.Background(), target)
+	if err != nil {
+		t.Fatalf("re-claim: %v", err)
+	}
+	for _, c := range again {
+		if c.OpID == exec.ID || c.OpID == upg.ID {
+			t.Fatalf("op %s must not be handed out twice", c.OpID)
+		}
+	}
+}
+
+// 组装器未接线（单测 / 降级形态）：claim 返回空、ops 留守 queued。
+func TestAgentOpClaimForTarget_WithoutAssemblerIsNoop(t *testing.T) {
+	repo := newFakeAgentOpRepo()
+	svc := NewAgentOpService(repo)
+	queued := &models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpExec, Status: models.AgentOpQueued}
+	repo.ops[queued.ID] = queued
+	repo.queued = []*models.AgentOp{queued}
+	claimed, err := svc.ClaimForTarget(context.Background(), uuid.New())
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if len(claimed) != 0 {
+		t.Fatalf("nil assembler must hand out nothing, got %d", len(claimed))
+	}
+	if queued.Status != models.AgentOpQueued {
+		t.Fatalf("op must stay queued, got %q", queued.Status)
+	}
+}
+
+// claim 交付丢失兜底：超过 maxAge 的 dispatched op 判 failed 留痕。
+func TestSweepDispatchTimeouts_FailsStaleDispatched(t *testing.T) {
+	repo := newFakeAgentOpRepo()
+	svc := NewAgentOpService(repo)
+	stale := &models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpExec, Status: models.AgentOpDispatched}
+	stale.UpdatedAt = time.Now().Add(-10 * time.Minute)
+	fresh := &models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpExec, Status: models.AgentOpDispatched}
+	fresh.UpdatedAt = time.Now()
+	repo.ops[stale.ID] = stale
+	repo.ops[fresh.ID] = fresh
+
+	if err := svc.SweepDispatchTimeouts(context.Background(), 5*time.Minute); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if repo.ops[stale.ID].Status != models.AgentOpFailed {
+		t.Fatalf("stale dispatched op must fail, got %q", repo.ops[stale.ID].Status)
+	}
+	if repo.ops[fresh.ID].Status != models.AgentOpDispatched {
+		t.Fatalf("fresh dispatched op must stay, got %q", repo.ops[fresh.ID].Status)
 	}
 }
 
@@ -298,15 +403,16 @@ func opStatus(op *models.AgentOp) string {
 	return op.Status
 }
 
-// B4：升级审批通过后 pending_approval→queued 并派发到在线 runner（修 §16.5
-// 死锁：此前 upgrade 在 tryDispatch 被排除，永远 queued 无法升级）。
-func TestApproveUpgrade_ReleasesAndDispatches(t *testing.T) {
+// B4：升级审批通过后 pending_approval→queued 并发出 claim 通知（§16.5 死锁
+// 修复后的现状语义）。
+func TestApproveUpgrade_ReleasesAndNotifies(t *testing.T) {
 	repo := newFakeAgentOpRepo()
-	disp := &fakeDispatcher{}
+	notif := &fakeNotifier{}
 	svc := NewAgentOpService(repo)
-	svc.SetDispatcher(disp)
+	svc.SetNotifier(notif)
 	id := uuid.New()
-	repo.ops[id] = &models.AgentOp{ID: id, TargetID: uuid.New(), OpType: models.AgentOpUpgrade, Status: models.AgentOpPendingApproval}
+	target := uuid.New()
+	repo.ops[id] = &models.AgentOp{ID: id, TargetID: target, OpType: models.AgentOpUpgrade, Status: models.AgentOpPendingApproval}
 
 	if err := svc.ApproveUpgrade(id, "ops-1"); err != nil {
 		t.Fatalf("approve: %v", err)
@@ -314,8 +420,8 @@ func TestApproveUpgrade_ReleasesAndDispatches(t *testing.T) {
 	if repo.ops[id].Status != models.AgentOpQueued {
 		t.Fatalf("approved op must be queued, got %q", repo.ops[id].Status)
 	}
-	if len(disp.dispatched) != 1 {
-		t.Fatalf("approved upgrade must dispatch, got %d", len(disp.dispatched))
+	if len(notif.notified) != 1 || notif.notified[0] != target {
+		t.Fatalf("approved upgrade must notify the target, got %v", notif.notified)
 	}
 	if !strings.Contains(repo.ops[id].Message, "ops-1") {
 		t.Fatalf("approver should be stamped, got %q", repo.ops[id].Message)
@@ -336,12 +442,12 @@ func TestApproveUpgrade_OnlyPendingAllowed(t *testing.T) {
 	}
 }
 
-// B4：拒绝关闭 upgrade op，不派发，理由留痕。
+// B4：拒绝关闭 upgrade op，不进 claim 候选，理由留痕。
 func TestRejectUpgrade_ClosesWithoutDispatch(t *testing.T) {
 	repo := newFakeAgentOpRepo()
-	disp := &fakeDispatcher{}
+	notif := &fakeNotifier{}
 	svc := NewAgentOpService(repo)
-	svc.SetDispatcher(disp)
+	svc.SetNotifier(notif)
 	id := uuid.New()
 	repo.ops[id] = &models.AgentOp{ID: id, TargetID: uuid.New(), OpType: models.AgentOpUpgrade, Status: models.AgentOpPendingApproval}
 
@@ -351,8 +457,8 @@ func TestRejectUpgrade_ClosesWithoutDispatch(t *testing.T) {
 	if repo.ops[id].Status != models.AgentOpFailed {
 		t.Fatalf("rejected op must be failed, got %q", repo.ops[id].Status)
 	}
-	if len(disp.dispatched) != 0 {
-		t.Fatalf("rejected upgrade must not dispatch, got %d", len(disp.dispatched))
+	if len(notif.notified) != 0 {
+		t.Fatalf("rejected upgrade must not notify, got %d", len(notif.notified))
 	}
 	if !strings.Contains(repo.ops[id].Message, "version regression risk") {
 		t.Fatalf("reject reason should be stamped, got %q", repo.ops[id].Message)
@@ -379,57 +485,5 @@ func TestSweepApprovalTimeouts_AutoRejectsStale(t *testing.T) {
 	}
 	if repo.ops[fresh.ID].Status != models.AgentOpPendingApproval {
 		t.Fatalf("fresh op must stay pending, got %q", repo.ops[fresh.ID].Status)
-	}
-}
-
-// pending 泵（M-4 同族）：审批落在非连接持有副本时直推必失败且无重连兜底。
-// 三行为：持连接 → 派发；install 刻意留守；standby（无本地连接）零动作。
-func TestRunPendingDeliveryPump(t *testing.T) {
-	disp := &fakeDispatcher{hasConn: true}
-	repo := newFakeAgentOpRepo()
-	svc := NewAgentOpService(repo)
-	svc.SetDispatcher(disp)
-
-	exec := &models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpExec, Status: models.AgentOpQueued}
-	upg := &models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpUpgrade, Status: models.AgentOpQueued}
-	inst := &models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpInstall, Status: models.AgentOpQueued}
-	for _, op := range []*models.AgentOp{exec, upg, inst} {
-		repo.ops[op.ID] = op
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go svc.RunPendingDelivery(ctx, 20*time.Millisecond)
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if len(disp.dispatched) >= 2 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	got := map[uuid.UUID]bool{}
-	for _, op := range disp.dispatched {
-		got[op.ID] = true
-	}
-	if !got[exec.ID] || !got[upg.ID] {
-		t.Fatalf("queued exec+upgrade must be pumped, got %d ops", len(disp.dispatched))
-	}
-	if got[inst.ID] {
-		t.Fatal("install must stay queued by design (§9.9)")
-	}
-
-	// standby 剪枝：HasLocalConn=false 时泵不派发
-	disp2 := &fakeDispatcher{}
-	repo2 := newFakeAgentOpRepo()
-	svc2 := NewAgentOpService(repo2)
-	svc2.SetDispatcher(disp2)
-	standby := &models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpExec, Status: models.AgentOpQueued}
-	repo2.ops[standby.ID] = standby
-	ctx2, cancel2 := context.WithCancel(context.Background())
-	defer cancel2()
-	go svc2.RunPendingDelivery(ctx2, 20*time.Millisecond)
-	time.Sleep(100 * time.Millisecond)
-	if len(disp2.dispatched) != 0 {
-		t.Fatal("standby replica must not push ops whose conn lives elsewhere")
 	}
 }

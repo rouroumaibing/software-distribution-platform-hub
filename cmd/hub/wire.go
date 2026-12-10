@@ -313,8 +313,16 @@ func wireRetentionGC(ctx context.Context, cfg *config.Config, gdb *gorm.DB) *ret
 	return gc
 }
 
-// wireAgentOpReconciliation runs the two best-effort timeout sweeps for the
-// agent operation ledger.
+// dispatchHandoffTimeout bounds how long an op may stay in `dispatched`
+// (claimed, payload handed to the pull track) without the Runner's running
+// report. The Runner reports running within ~1s of a claim, so only a lost
+// claim response or a Runner dying mid-handoff lands here; the op fails
+// visibly instead of hanging forever.
+const dispatchHandoffTimeout = 5 * time.Minute
+
+// wireAgentOpReconciliation runs the best-effort timeout sweeps for the agent
+// operation ledger: claim-handoff (dispatched), upgrade (running), approval
+// (pending_approval).
 func wireAgentOpReconciliation(ctx context.Context, agentOpSvc *targetsvc.AgentOpService, sweepGate func() bool) {
 	go func() {
 		ticker := time.NewTicker(time.Minute)
@@ -326,6 +334,9 @@ func wireAgentOpReconciliation(ctx context.Context, agentOpSvc *targetsvc.AgentO
 			case <-ticker.C:
 				if sweepGate != nil && !sweepGate() {
 					continue // standby 实例静默跳过，接管后自动恢复
+				}
+				if err := agentOpSvc.SweepDispatchTimeouts(ctx, dispatchHandoffTimeout); err != nil {
+					applog.Infof("agentop: dispatch timeout sweep: %v", err)
 				}
 				if err := agentOpSvc.SweepUpgradeTimeouts(ctx, 15*time.Minute); err != nil {
 					applog.Infof("agentop: upgrade timeout sweep: %v", err)

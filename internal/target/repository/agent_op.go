@@ -53,6 +53,17 @@ func (r *AgentOpRepository) UpdateStatus(id uuid.UUID, from, to, message string)
 	return q.Error
 }
 
+// MarkDispatched claims a queued op for the HTTP pull delivery (claim 占坑):
+// only a still-queued row flips, so concurrent claim callers collapse to a
+// single delivery and a late WS-era push can never double-hand the op.
+// Returns the number of rows actually updated (0 == another caller won).
+func (r *AgentOpRepository) MarkDispatched(id uuid.UUID) (int64, error) {
+	res := r.db.Model(&models.AgentOp{}).
+		Where("id = ? AND status = ?", id, models.AgentOpQueued).
+		Updates(map[string]any{"status": models.AgentOpDispatched, "message": "claimed via pull"})
+	return res.RowsAffected, res.Error
+}
+
 // AppendLog persists one streamed output chunk. Seq is assigned by scanning
 // the op's current max — ops are low-volume (one exec at a time per target),
 // a COUNT-based max is proportionate; a sequence table would be over-engineering.
@@ -78,13 +89,14 @@ func (r *AgentOpRepository) ListLogs(opID uuid.UUID) ([]models.AgentOpLog, error
 	return items, nil
 }
 
-// ListQueuedByTarget returns the ops enqueued while the target's Runner was
-// offline — the connect-time drain list. install/upgrade are excluded: they
-// stay queued until the bootstrap flow picks them up (§9.9).
+// ListQueuedByTarget returns the dispatchable ops (exec / upgrade) a target's
+// Runner can claim — the pull-claim candidate list (coordination-design §2.6).
+// install stays queued by design: it completes by enroll 对账, not delivery
+// (§9.9), so it is excluded here.
 func (r *AgentOpRepository) ListQueuedByTarget(targetID uuid.UUID) ([]models.AgentOp, error) {
 	var items []models.AgentOp
-	if err := r.db.Where("target_id = ? AND status = ? AND op_type = ?",
-		targetID, models.AgentOpQueued, models.AgentOpExec).
+	if err := r.db.Where("target_id = ? AND status = ? AND op_type IN ?",
+		targetID, models.AgentOpQueued, []string{models.AgentOpExec, models.AgentOpUpgrade}).
 		Order("created_at ASC").Find(&items).Error; err != nil {
 		return nil, err
 	}

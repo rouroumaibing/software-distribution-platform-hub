@@ -24,6 +24,11 @@ type ClaimedJob struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
+// ClaimKindAgentOp marks a claimed item as an agent op (§9.5 exec / §9.9
+// 接入编排): the Runner routes the payload to its agentops handler, and the
+// hub-side occupancy is the queued→dispatched status CAS on the ledger row.
+const ClaimKindAgentOp = "agent_op"
+
 // ClaimHandler serves a Runner's claim for its target. Returns the jobs the
 // caller now owns (already claimed against the push path via MarkDispatching
 // occupancy); an empty slice means "nothing pending".

@@ -317,7 +317,8 @@ func main() {
 	// 留守 queued（bootstrap 流程属独立特性，见 dispatcher 文件头裁定）。
 	// opStream 是 SSE 扇出源：状态/日志事件由下方两个 gateway 回调驱动。
 	opStream := targetsvc.NewOpStream()
-	agentOpSvc.SetDispatcher(&agentOpDispatcher{gw: gw, envRepo: envRepo, credRepo: credRepo})
+	agentOpSvc.SetNotifier(gw)
+	agentOpSvc.SetPayloadAssembler(&agentOpPayloadAssembler{envRepo: envRepo, credRepo: credRepo})
 	agentOpSvc.SetStream(opStream)
 	gw.SetAgentOpStatusHandler(func(ctx context.Context, targetID uuid.UUID, payload *runnerapi.AgentOpStatusPayload) {
 		opID, err := uuid.Parse(payload.OpID)
@@ -429,8 +430,9 @@ func main() {
 		settingStore:   settingStore,
 		triggerRepo:    pipelinerepo.NewTriggerRepository(gdb),
 	})
-	// HTTP pull-claim 回调（§2.6 目标态）：gateway 不依赖 run/service，经闭包
-	// 转换 ClaimedJob 形态。
+	// HTTP pull-claim 回调（§2.6 目标态）：gateway 不依赖 run/service 与
+	// target/service，经闭包把两类可领取工作（dispatch jobs + agent ops）统一
+	// 转换为 ClaimedJob 形态；agent op 以 Kind="agent_op" 进同一响应。
 	gw.SetClaimHandler(func(ctx context.Context, targetID uuid.UUID) ([]gateway.ClaimedJob, error) {
 		jobs, err := runSvc.ClaimForTarget(ctx, targetID)
 		if err != nil {
@@ -439,6 +441,13 @@ func main() {
 		out := make([]gateway.ClaimedJob, 0, len(jobs))
 		for _, j := range jobs {
 			out = append(out, gateway.ClaimedJob{JobID: j.JobID, PipelineRunID: j.PipelineRunID, Kind: j.Kind, Payload: j.Payload})
+		}
+		ops, err := agentOpSvc.ClaimForTarget(ctx, targetID)
+		if err != nil {
+			return out, nil // agent-op claim 失败不拖垮 job claim；下轮重灌再领
+		}
+		for _, op := range ops {
+			out = append(out, gateway.ClaimedJob{JobID: op.OpID, Kind: gateway.ClaimKindAgentOp, Payload: op.Payload})
 		}
 		return out, nil
 	})
@@ -478,18 +487,15 @@ func main() {
 		}
 	})
 	// When a Runner (re)connects, redeliver any dispatch jobs enqueued while
-	// it was offline so those runs are not lost. The agent-op ledger gets the
-	// same drain: exec ops queued while the target was offline are pushed now
-	// (§9.5 / §16.5); install/upgrade stay queued by design (bootstrap flow).
+	// it was offline so those runs are not lost. Agent ops are NOT drained
+	// here: their delivery rides the claim track, which the Runner's claim
+	// poller / notify handler reaches without a push (§2.6). install 对账
+	// （INSTALL-UPGRADE-EXECUTOR-DESIGN §2.2）：runner 首连 = 安装成功，该目标
+	// queued 的 install op 推进到 succeeded。
 	gw.SetConnectHandler(func(ctx context.Context, targetID uuid.UUID) {
 		if err := runSvc.DrainTarget(ctx, targetID); err != nil {
 			applog.Infof("gateway: drain failed for target %s: %v", targetID, err)
 		}
-		if err := agentOpSvc.DrainTarget(ctx, targetID); err != nil {
-			applog.Infof("gateway: agent op drain failed for target %s: %v", targetID, err)
-		}
-		// install 对账（INSTALL-UPGRADE-EXECUTOR-DESIGN §2.2）：runner 首连 =
-		// 安装成功，该目标 queued 的 install op 推进到 succeeded。
 		if err := agentOpSvc.ReconcileInstall(targetID); err != nil {
 			applog.Infof("gateway: install reconcile failed for target %s: %v", targetID, err)
 		}
@@ -514,10 +520,6 @@ func main() {
 	targetHandler := targethandler.NewTargetHandler(targetSvc)
 	// 接入编排（§9.9）：install/upgrade 取版本矩阵里的 runner 版本。
 	targetHandler.SetAgentOps(agentOpSvc, cfg.PackageVersionRunner)
-	// agent-op pending 泵（M-4 同族）：审批落在非连接持有副本时直推必失败
-	// 且无重连兜底（连接早已建立，DrainTarget 不再触发）——每副本跑泵，
-	// 仅连接持有副本实际推送，standby 零 DB 写。
-	go agentOpSvc.RunPendingDelivery(ctx, cfg.PendingDeliveryInterval)
 	// Target liveness convergence: flips online targets whose WS heartbeat
 	// went silent offline. Clean disconnects already flip via Heartbeat(false)
 	// in the gateway teardown; this loop covers half-open connections, runner
