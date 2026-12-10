@@ -287,9 +287,6 @@ sdp_inspect() { case "${SDP_RUNTIME}" in docker) docker image inspect "$1" ;; ne
 sdp_pull() { case "${SDP_RUNTIME}" in docker) docker pull "$1" ;; nerdctl) nerdctl pull "$1" ;; esac; }
 sdp_tag() { case "${SDP_RUNTIME}" in docker) docker tag "$1" "$2" ;; nerdctl) nerdctl tag "$1" "$2" ;; esac; }
 sdp_push() { case "${SDP_RUNTIME}" in docker) docker push "$1" ;; nerdctl) nerdctl push "$1" ;; esac; }
-sdp_run() { case "${SDP_RUNTIME}" in docker) docker run "$@" ;; nerdctl) nerdctl run "$@" ;; esac; }
-sdp_commit() { case "${SDP_RUNTIME}" in docker) docker commit "$@" ;; nerdctl) nerdctl commit "$@" ;; esac; }
-sdp_rm() { case "${SDP_RUNTIME}" in docker) docker rm -f "$@" ;; nerdctl) nerdctl rm -f "$@" ;; esac; }
 sdp_login() { case "${SDP_RUNTIME}" in docker) docker login "$@" ;; nerdctl) nerdctl login "$@" ;; esac; }
 
 # ---------- keycloak 运行时镜像随包备货 ----------
@@ -332,153 +329,6 @@ function pull_keycloak_image(){
         echo "keycloak image stock successfully."
     else
         echo "keycloak image stock failed."
-        exit 1
-    fi
-}
-
-# ---------- agentops 运行时镜像随包备货 ----------
-# agent ops 执行体（runner 仓 internal/agentops）的默认镜像：exec Job 跑 busybox、
-# 自升级 Job 跑 kubectl。与 keycloak 同理不在本组件 Dockerfile 构建链上：部署
-# registry 缺镜像时 exec op 直接 ImagePullBackOff（2026-12-10 claim 轨 E2E 实测
-# 即此因）。tar 按 repo 真实路径落盘 images/sdp/<name>-<tag>.tar（文件名 = 目标
-# 引用的 repo/tag 同源），部署用例 ensure_bundle_images 按文件名解析备货。
-# 真源 = runner 仓 internal/agentops/handler.go DefaultImage / DefaultKubectlImage，
-# 换 tag/换源时两处同步（此处默认值 + runner 常量）。
-# busybox（exec 核心路径）：拉取链 = SWR 受控镜像源 → 公网 registry → 节点
-# k8s.io ns 缓存，全链失败即构建失败（fail-closed，同 keycloak 先例）。SWR 为
-# 链上一源而非必配主源——未 mirror 时自动落到公网；受限网络经
-# SDP_AGENT_BUSYBOX_IMAGE 覆盖整条链（空格分隔多源）。
-# kubectl（自升级 Job）：无第三方镜像拉取——本构建节点对组织命名空间镜像无
-# 可达源（SWR docker.io 加速器仅命中 library/*，组织镜像 400；registry.k8s.io
-# 不可达），与 runner build.sh 同裁定退役 bitnamilegacy/kubectl 类第三方镜像，
-# 改 vendored 二进制本地构建：FROM busybox + COPY kubectl。二进制三档解析
-# （显式路径 → 节点本地版本化缓存 → 下载落缓存）与 runner 共用同一缓存目录
-# 与文件名约定，构建零外网依赖。
-SDP_AGENT_BUSYBOX_IMAGE="${SDP_AGENT_BUSYBOX_IMAGE:-swr.cn-north-4.myhuaweicloud.com/sdp-2026/busybox:1.36 docker.io/library/busybox:1.36}"
-AGENTOPS_BUSYBOX_REF="harbor.sdpworkflow.com/sdp/busybox:1.36"
-AGENTOPS_KUBECTL_REF="harbor.sdpworkflow.com/sdp/kubectl:1.30"
-SDP_KUBECTL_VERSION="${SDP_KUBECTL_VERSION:-v1.30.3}"
-SDP_TOOL_BIN_CACHE="${SDP_TOOL_BIN_CACHE:-${HOME}/.cache/sdp-build/tool-bin}"
-
-function stock_agentop_image(){
-    local required="$1" ref="$2" srcs="$3" tarpath="$4"
-    echo "== stock agentops image: ${ref} (pull srcs: ${srcs}) =="
-    if [ -f "${tarpath}" ]; then
-        echo "  tar already present, skip."
-        return 0
-    fi
-    if ! sdp_inspect "${ref}" > /dev/null 2>&1; then
-        # 引用不在本地：按链序逐源拉取（SWR → 公网）；全链失败再兜底 k8s.io
-        # ns 缓存（k8s 节点此前拉过的镜像在 containerd k8s.io namespace，
-        # 外网全不可达时零外网补货）。
-        local src pulled=""
-        for src in ${srcs}; do
-            if sdp_pull "${src}" 2>/dev/null; then
-                sdp_tag "${src}" "${ref}"
-                pulled="yes"
-                break
-            fi
-            echo "  pull ${src} failed, try next source"
-        done
-        if [ "${pulled}" != "yes" ] && [ "${SDP_RUNTIME}" = "nerdctl" ] && nerdctl -n k8s.io image inspect "${ref}" > /dev/null 2>&1; then
-            nerdctl -n k8s.io image save -o "${tarpath}" "${ref}"
-            echo "  stocked from k8s.io cache: ${tarpath}"
-            return 0
-        fi
-        if ! sdp_inspect "${ref}" > /dev/null 2>&1; then
-            if [ "${required}" = "yes" ]; then
-                echo "agentops image stock failed: ${ref} unavailable (srcs: ${srcs}, no k8s.io cache)" >&2
-                exit 1
-            fi
-            echo "  WARN: ${ref} not stocked, continuing." >&2
-            return 0
-        fi
-    fi
-    mkdir -p "$(dirname "${tarpath}")"
-    sdp_save "${ref}" "${tarpath}"
-    if [ -f "${tarpath}" ]; then
-        echo "  stocked: ${tarpath}"
-    else
-        echo "  stock failed: ${tarpath} missing"
-        [ "${required}" = "yes" ] && exit 1
-    fi
-}
-
-# vendored kubectl 二进制三档解析（与 runner build.sh vendor_tool_bin 同机制、
-# 同缓存目录与文件名约定）：显式指定 SDP_KUBECTL_BIN → 节点缓存
-# kubectl-<ver>-<arch> → dl.k8s.io 下载落缓存。缓存有效性 = 非空（-s），
-# 半截/空文件一律清出缓存位重下。
-function vendor_kubectl_bin(){
-    local dest="$1" arch="$2"
-    local cache_file="${SDP_TOOL_BIN_CACHE}/kubectl-${SDP_KUBECTL_VERSION}-${arch}"
-    mkdir -p "$(dirname "${dest}")" "${SDP_TOOL_BIN_CACHE}"
-    local explicit="${SDP_KUBECTL_BIN:-}"
-    if [ -n "${explicit}" ] && [ -s "${explicit}" ]; then
-        cp "${explicit}" "${dest}"
-        echo "== vendored kubectl from ${explicit} =="
-        return 0
-    fi
-    if [ -s "${cache_file}" ]; then
-        cp "${cache_file}" "${dest}"
-        echo "== vendored kubectl from cache (${cache_file}) =="
-        return 0
-    fi
-    rm -f "${cache_file}"
-    echo "== fetching kubectl ${SDP_KUBECTL_VERSION} linux/${arch} into cache (${cache_file}) ==" >&2
-    local tmp="${cache_file}.part"
-    curl -fSLo "${tmp}" \
-        "${SDP_KUBECTL_BASE_URL:-https://dl.k8s.io}/release/${SDP_KUBECTL_VERSION}/bin/linux/${arch}/kubectl" \
-        || { rm -f "${tmp}"; echo "ERROR: kubectl ${SDP_KUBECTL_VERSION} 下载失败（受限网络请设 SDP_KUBECTL_BIN 或预置 ${cache_file}）" >&2; exit 1; }
-    if [ ! -s "${tmp}" ]; then
-        rm -f "${tmp}"
-        echo "ERROR: kubectl 下载产物为空，拒绝入缓存" >&2
-        exit 1
-    fi
-    mv "${tmp}" "${cache_file}"
-    chmod +x "${cache_file}"
-    cp "${cache_file}" "${dest}"
-}
-
-# kubectl 镜像本地构建（vendored，零 registry 访问）：本地已有目标引用时直接
-# save；否则以本地 busybox 为基座，run + cp + commit 纯本地组合出 kubectl 镜像
-# 再 save。不走 buildkit —— buildkit 对 FROM 引用一律向 registry 解析元数据，
-# harbor 自签证书会直接失败且不回退本地镜像。
-function build_agentop_kubectl_image(){
-    local tarpath="$1"
-    echo "== build agentops kubectl image: ${AGENTOPS_KUBECTL_REF} (vendored binary, local compose) =="
-    if [ -f "${tarpath}" ]; then
-        echo "  tar already present, skip."
-        return 0
-    fi
-    if ! sdp_inspect "${AGENTOPS_KUBECTL_REF}" > /dev/null 2>&1; then
-        if ! sdp_inspect "${AGENTOPS_BUSYBOX_REF}" > /dev/null 2>&1; then
-            echo "agentops kubectl image build failed: base image ${AGENTOPS_BUSYBOX_REF} not present (busybox stocking must run first)" >&2
-            exit 1
-        fi
-        local ctx
-        ctx="$(mktemp -d)"
-        mkdir -p "${ctx}/.bin"
-        vendor_kubectl_bin "${ctx}/.bin/kubectl" "${arch}"
-        local cid="sdp-kubectl-build-$$"
-        # --net=none：组合容器不需要网络，且本节点 CNI bridge 插件缺位
-        # （镜像历来走 buildkit 构建，本地从未 run 过）；kubectl 二进制经只读
-        # 卷挂载进容器，容器内 cp 落 rw 层，commit 即成目标镜像。
-        sdp_run --net=none --name "${cid}" -v "${ctx}:/mnt:ro" "${AGENTOPS_BUSYBOX_REF}" \
-            sh -c "mkdir -p /usr/local/bin && cp /mnt/.bin/kubectl /usr/local/bin/kubectl && chmod +x /usr/local/bin/kubectl"
-        sdp_commit "${cid}" "${AGENTOPS_KUBECTL_REF}"
-        sdp_rm "${cid}"
-        rm -rf "${ctx}"
-        if ! sdp_inspect "${AGENTOPS_KUBECTL_REF}" > /dev/null 2>&1; then
-            echo "agentops kubectl image build failed: ${AGENTOPS_KUBECTL_REF} unavailable after compose" >&2
-            exit 1
-        fi
-    fi
-    mkdir -p "$(dirname "${tarpath}")"
-    sdp_save "${AGENTOPS_KUBECTL_REF}" "${tarpath}"
-    if [ -f "${tarpath}" ]; then
-        echo "  stocked: ${tarpath}"
-    else
-        echo "  stock failed: ${tarpath} missing"
         exit 1
     fi
 }
@@ -533,7 +383,5 @@ render_package_versions
 build_hub
 build_hub_docker_image
 pull_keycloak_image
-stock_agentop_image yes "${AGENTOPS_BUSYBOX_REF}" "${SDP_AGENT_BUSYBOX_IMAGE}" "${OUTPUTDIR}/images/sdp/busybox-1.36.tar"
-build_agentop_kubectl_image "${OUTPUTDIR}/images/sdp/kubectl-1.30.tar"
 charts_pack
 pack
