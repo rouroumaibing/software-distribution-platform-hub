@@ -287,6 +287,10 @@ sdp_inspect() { case "${SDP_RUNTIME}" in docker) docker image inspect "$1" ;; ne
 sdp_pull() { case "${SDP_RUNTIME}" in docker) docker pull "$1" ;; nerdctl) nerdctl pull "$1" ;; esac; }
 sdp_tag() { case "${SDP_RUNTIME}" in docker) docker tag "$1" "$2" ;; nerdctl) nerdctl tag "$1" "$2" ;; esac; }
 sdp_push() { case "${SDP_RUNTIME}" in docker) docker push "$1" ;; nerdctl) nerdctl push "$1" ;; esac; }
+sdp_run() { case "${SDP_RUNTIME}" in docker) docker run "$@" ;; nerdctl) nerdctl run "$@" ;; esac; }
+sdp_cp() { case "${SDP_RUNTIME}" in docker) docker cp "$@" ;; nerdctl) nerdctl cp "$@" ;; esac; }
+sdp_commit() { case "${SDP_RUNTIME}" in docker) docker commit "$@" ;; nerdctl) nerdctl commit "$@" ;; esac; }
+sdp_rm() { case "${SDP_RUNTIME}" in docker) docker rm -f "$@" ;; nerdctl) nerdctl rm -f "$@" ;; esac; }
 sdp_login() { case "${SDP_RUNTIME}" in docker) docker login "$@" ;; nerdctl) nerdctl login "$@" ;; esac; }
 
 # ---------- keycloak 运行时镜像随包备货 ----------
@@ -436,11 +440,13 @@ function vendor_kubectl_bin(){
     cp "${cache_file}" "${dest}"
 }
 
-# kubectl 镜像本地构建（vendored，零 registry 拉取）：本地已有 busybox 引用时
-# 直接 save；否则 FROM busybox + COPY vendored kubectl 二进制构建小镜像再 save。
+# kubectl 镜像本地构建（vendored，零 registry 访问）：本地已有目标引用时直接
+# save；否则以本地 busybox 为基座，run + cp + commit 纯本地组合出 kubectl 镜像
+# 再 save。不走 buildkit —— buildkit 对 FROM 引用一律向 registry 解析元数据，
+# harbor 自签证书会直接失败且不回退本地镜像。
 function build_agentop_kubectl_image(){
     local tarpath="$1"
-    echo "== build agentops kubectl image: ${AGENTOPS_KUBECTL_REF} (vendored binary) =="
+    echo "== build agentops kubectl image: ${AGENTOPS_KUBECTL_REF} (vendored binary, local compose) =="
     if [ -f "${tarpath}" ]; then
         echo "  tar already present, skip."
         return 0
@@ -454,16 +460,14 @@ function build_agentop_kubectl_image(){
         ctx="$(mktemp -d)"
         mkdir -p "${ctx}/.bin"
         vendor_kubectl_bin "${ctx}/.bin/kubectl" "${arch}"
-        cat > "${ctx}/Dockerfile" <<EOF
-FROM ${AGENTOPS_BUSYBOX_REF}
-COPY .bin/kubectl /usr/local/bin/kubectl
-RUN chmod +x /usr/local/bin/kubectl
-ENTRYPOINT ["/usr/local/bin/kubectl"]
-EOF
-        sdp_build "${ctx}" "${AGENTOPS_KUBECTL_REF}" --platform "linux/${arch}"
+        local cid="sdp-kubectl-build-$$"
+        sdp_run --name "${cid}" "${AGENTOPS_BUSYBOX_REF}" true
+        sdp_cp "${ctx}/.bin/kubectl" "${cid}:/usr/local/bin/kubectl"
+        sdp_commit "${cid}" "${AGENTOPS_KUBECTL_REF}"
+        sdp_rm "${cid}"
         rm -rf "${ctx}"
         if ! sdp_inspect "${AGENTOPS_KUBECTL_REF}" > /dev/null 2>&1; then
-            echo "agentops kubectl image build failed: ${AGENTOPS_KUBECTL_REF} unavailable after build" >&2
+            echo "agentops kubectl image build failed: ${AGENTOPS_KUBECTL_REF} unavailable after compose" >&2
             exit 1
         fi
     fi
