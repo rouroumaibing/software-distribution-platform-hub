@@ -464,7 +464,7 @@ function build_agentop_kubectl_image(){
         # （镜像历来走 buildkit 构建，本地从未 run 过）；kubectl 二进制经只读
         # 卷挂载进容器，容器内 cp 落 rw 层，commit 即成目标镜像。
         sdp_run --net=none --name "${cid}" -v "${ctx}:/mnt:ro" "${AGENTOPS_BUSYBOX_REF}" \
-            sh -c "cp /mnt/.bin/kubectl /usr/local/bin/kubectl && chmod +x /usr/local/bin/kubectl"
+            sh -c "mkdir -p /usr/local/bin && cp /mnt/.bin/kubectl /usr/local/bin/kubectl && chmod +x /usr/local/bin/kubectl"
         sdp_commit "${cid}" "${AGENTOPS_KUBECTL_REF}"
         sdp_rm "${cid}"
         rm -rf "${ctx}"
