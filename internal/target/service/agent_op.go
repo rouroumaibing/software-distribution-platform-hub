@@ -59,6 +59,13 @@ type OpPayloadAssembler interface {
 	BuildPayload(op *models.AgentOp) ([]byte, error)
 }
 
+// OnlineProbe reports a target's liveness and its runner's self-reported
+// version (agent_info frame, RUNNER-REFLUX-SPEC §5): the queued-timeout sweep
+// needs both to tell "target offline, op waits for the reconnect drain (by
+// design)" apart from "target online but the runner never claims". The probe
+// only observes facts — no version inference, no capability constants.
+type OnlineProbe func(targetID uuid.UUID) (online bool, runnerVersion string)
+
 // ClaimedAgentOp is one op handed to a Runner via the HTTP claim endpoint.
 type ClaimedAgentOp struct {
 	OpID    uuid.UUID       `json:"op_id"`
@@ -73,6 +80,7 @@ type AgentOpService struct {
 	repo      AgentOpStore
 	notifier  OpNotifier
 	assembler OpPayloadAssembler
+	probe     OnlineProbe
 	stream    *OpStream
 }
 
@@ -87,6 +95,10 @@ func (s *AgentOpService) SetNotifier(n OpNotifier) { s.notifier = n }
 // SetPayloadAssembler wires the claim-time payload builder (optional — nil
 // means ClaimForTarget hands out nothing and ops stay queued).
 func (s *AgentOpService) SetPayloadAssembler(a OpPayloadAssembler) { s.assembler = a }
+
+// SetOnlineProbe wires the target-liveness callback (optional — nil means
+// SweepQueuedTimeouts skips every row: no probe, no verdict).
+func (s *AgentOpService) SetOnlineProbe(p OnlineProbe) { s.probe = p }
 
 // SetStream wires the SSE fan-out hub (optional — nil simply skips publishing).
 func (s *AgentOpService) SetStream(st *OpStream) { s.stream = st }
@@ -187,6 +199,50 @@ func (s *AgentOpService) SweepDispatchTimeouts(ctx context.Context, maxAge time.
 		if err := s.repo.UpdateStatus(ops[i].ID, models.AgentOpDispatched,
 			models.AgentOpFailed, "dispatch timeout: claim handoff never confirmed within "+maxAge.String()); err != nil {
 			applog.Infof("agentop: dispatch timeout sweep failed for op %s: %v", ops[i].ID, err)
+		}
+	}
+	return nil
+}
+
+// SweepQueuedTimeouts fails claimable ops that sat queued past maxAge while
+// their target was ONLINE (coordination-design §2.6 claim 轨的兜底)：a live
+// runner picks up claimable work within one claim poll, so still-queued past
+// the window means the runner never claims — an old runner without the
+// agent_op claim route, or a broken pull track. The row fails explicitly with
+// the runner's reported version in the message instead of hanging forever.
+// Offline targets are skipped: their ops wait for the reconnect drain by
+// design (ListQueuedByTarget is re-listed on every claim round). install ops
+// are excluded — they close by enroll 对账, not delivery (§9.9). The probe
+// observes facts only; a rolling-upgrade mixed window (new hub up, old runner
+// pods still rolling) self-heals because the moment the new runner claims,
+// the op leaves queued and the sweep never sees it again.
+func (s *AgentOpService) SweepQueuedTimeouts(ctx context.Context, maxAge time.Duration) error {
+	ops, err := s.repo.ListByStatus(models.AgentOpQueued)
+	if err != nil {
+		return err
+	}
+	for i := range ops {
+		op := &ops[i]
+		if op.OpType != models.AgentOpExec && op.OpType != models.AgentOpUpgrade {
+			continue
+		}
+		if time.Since(op.UpdatedAt) <= maxAge {
+			continue
+		}
+		if s.probe == nil {
+			continue
+		}
+		online, version := s.probe(op.TargetID)
+		if !online {
+			continue
+		}
+		if version == "" {
+			version = "version unknown"
+		}
+		msg := fmt.Sprintf("claim timeout: target online (runner %s) but op queued %s — runner may not support claim delivery; verify runner version",
+			version, maxAge.String())
+		if err := s.repo.UpdateStatus(op.ID, models.AgentOpQueued, models.AgentOpFailed, msg); err != nil {
+			applog.Infof("agentop: queued timeout sweep failed for op %s: %v", op.ID, err)
 		}
 	}
 	return nil

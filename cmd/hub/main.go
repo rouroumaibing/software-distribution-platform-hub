@@ -501,7 +501,7 @@ func main() {
 		}
 	})
 	// upgrade/install/approval timeout sweeps for the agent-op ledger.
-	wireAgentOpReconciliation(ctx, agentOpSvc, coordGate(coord))
+	wireAgentOpReconciliation(ctx, agentOpSvc, targetSvc, coordGate(coord))
 
 	// Background reaper physically deletes expired role bindings (§7.4).
 	go reaper.Run(ctx, cfg.BindingReapInterval)

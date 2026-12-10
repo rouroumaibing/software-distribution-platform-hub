@@ -19,6 +19,7 @@ import (
 	retentionsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/retention"
 	runrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/repository"
 	runsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/service"
+	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 	targetsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/service"
 
 	artifactsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/artifact/service"
@@ -320,10 +321,32 @@ func wireRetentionGC(ctx context.Context, cfg *config.Config, gdb *gorm.DB) *ret
 // visibly instead of hanging forever.
 const dispatchHandoffTimeout = 5 * time.Minute
 
+// queuedClaimTimeout bounds how long a claimable op may stay queued while its
+// target is online. A live runner claims within one claim poll, so a
+// still-queued op past this window means the runner never claims (old runner
+// without the agent_op claim route) — the queued sweep fails it explicitly
+// instead of letting it hang forever. Offline targets never reach this sweep:
+// their ops wait for the reconnect drain by design.
+const queuedClaimTimeout = 10 * time.Minute
+
+// targetHeartbeatFreshness is the online-probe freshness bound; mirrors the
+// environment test report's heartbeat freshness semantics.
+const targetHeartbeatFreshness = 5 * time.Minute
+
 // wireAgentOpReconciliation runs the best-effort timeout sweeps for the agent
-// operation ledger: claim-handoff (dispatched), upgrade (running), approval
-// (pending_approval).
-func wireAgentOpReconciliation(ctx context.Context, agentOpSvc *targetsvc.AgentOpService, sweepGate func() bool) {
+// operation ledger: queued (claim never taken on an online target), claim
+// handoff (dispatched), upgrade (running), approval (pending_approval).
+func wireAgentOpReconciliation(ctx context.Context, agentOpSvc *targetsvc.AgentOpService, targetSvc *targetsvc.TargetService, sweepGate func() bool) {
+	probe := func(targetID uuid.UUID) (bool, string) {
+		tg, err := targetSvc.Get(targetID)
+		if err != nil || tg == nil {
+			return false, ""
+		}
+		online := tg.Status == targetmodels.TargetStatusOnline &&
+			tg.LastHeartbeatAt != nil && time.Since(*tg.LastHeartbeatAt) < targetHeartbeatFreshness
+		return online, tg.AgentVersion
+	}
+	agentOpSvc.SetOnlineProbe(probe)
 	go func() {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
@@ -334,6 +357,9 @@ func wireAgentOpReconciliation(ctx context.Context, agentOpSvc *targetsvc.AgentO
 			case <-ticker.C:
 				if sweepGate != nil && !sweepGate() {
 					continue // standby 实例静默跳过，接管后自动恢复
+				}
+				if err := agentOpSvc.SweepQueuedTimeouts(ctx, queuedClaimTimeout); err != nil {
+					applog.Infof("agentop: queued timeout sweep: %v", err)
 				}
 				if err := agentOpSvc.SweepDispatchTimeouts(ctx, dispatchHandoffTimeout); err != nil {
 					applog.Infof("agentop: dispatch timeout sweep: %v", err)

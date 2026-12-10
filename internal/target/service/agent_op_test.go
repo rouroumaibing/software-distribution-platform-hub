@@ -487,3 +487,111 @@ func TestSweepApprovalTimeouts_AutoRejectsStale(t *testing.T) {
 		t.Fatalf("fresh op must stay pending, got %q", repo.ops[fresh.ID].Status)
 	}
 }
+
+// claim 轨 queued 兜底（coordination-design §2.6）：在线 target 上超时未 claim
+// 的 exec/upgrade op 显式 failed 并把 runner 版本写进 message；离线 target
+// （重连 drain 语义）与 install（enroll 对账）不受影响；无 probe 时不裁决。
+func TestSweepQueuedTimeouts_FailsStaleQueuedOnOnlineTarget(t *testing.T) {
+	repo := newFakeAgentOpRepo()
+	svc := NewAgentOpService(repo)
+	svc.SetOnlineProbe(func(uuid.UUID) (bool, string) { return true, "26.12.0-rc1" })
+	staleExec := &models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpExec,
+		Status: models.AgentOpQueued, UpdatedAt: time.Now().Add(-15 * time.Minute)}
+	repo.ops[staleExec.ID] = staleExec
+
+	if err := svc.SweepQueuedTimeouts(context.Background(), 10*time.Minute); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if repo.ops[staleExec.ID].Status != models.AgentOpFailed {
+		t.Fatalf("stale queued op on an online target must be failed, got %q", repo.ops[staleExec.ID].Status)
+	}
+	if !strings.Contains(repo.ops[staleExec.ID].Message, "26.12.0-rc1") {
+		t.Fatalf("message must carry the runner version, got %q", repo.ops[staleExec.ID].Message)
+	}
+	if !strings.Contains(repo.ops[staleExec.ID].Message, "claim timeout") {
+		t.Fatalf("message must state the claim timeout, got %q", repo.ops[staleExec.ID].Message)
+	}
+}
+
+func TestSweepQueuedTimeouts_FailsStaleQueuedUpgrade(t *testing.T) {
+	repo := newFakeAgentOpRepo()
+	svc := NewAgentOpService(repo)
+	svc.SetOnlineProbe(func(uuid.UUID) (bool, string) { return true, "" })
+	op := &models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpUpgrade,
+		Status: models.AgentOpQueued, UpdatedAt: time.Now().Add(-15 * time.Minute)}
+	repo.ops[op.ID] = op
+
+	if err := svc.SweepQueuedTimeouts(context.Background(), 10*time.Minute); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if repo.ops[op.ID].Status != models.AgentOpFailed {
+		t.Fatalf("stale queued upgrade must be failed, got %q", repo.ops[op.ID].Status)
+	}
+	if !strings.Contains(repo.ops[op.ID].Message, "version unknown") {
+		t.Fatalf("missing version must be stated explicitly, got %q", repo.ops[op.ID].Message)
+	}
+}
+
+func TestSweepQueuedTimeouts_SkipsOfflineTarget(t *testing.T) {
+	repo := newFakeAgentOpRepo()
+	svc := NewAgentOpService(repo)
+	svc.SetOnlineProbe(func(uuid.UUID) (bool, string) { return false, "26.12.0-rc1" })
+	op := &models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpExec,
+		Status: models.AgentOpQueued, UpdatedAt: time.Now().Add(-48 * time.Hour)}
+	repo.ops[op.ID] = op
+
+	if err := svc.SweepQueuedTimeouts(context.Background(), 10*time.Minute); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if repo.ops[op.ID].Status != models.AgentOpQueued {
+		t.Fatalf("offline target ops wait for reconnect drain, got %q", repo.ops[op.ID].Status)
+	}
+}
+
+func TestSweepQueuedTimeouts_SkipsFreshOp(t *testing.T) {
+	repo := newFakeAgentOpRepo()
+	svc := NewAgentOpService(repo)
+	svc.SetOnlineProbe(func(uuid.UUID) (bool, string) { return true, "26.12.0-rc1" })
+	op := &models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpExec,
+		Status: models.AgentOpQueued, UpdatedAt: time.Now()}
+	repo.ops[op.ID] = op
+
+	if err := svc.SweepQueuedTimeouts(context.Background(), 10*time.Minute); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if repo.ops[op.ID].Status != models.AgentOpQueued {
+		t.Fatalf("fresh op must stay queued, got %q", repo.ops[op.ID].Status)
+	}
+}
+
+// install 完成 = enroll 对账（§9.9），永不走 claim 投递，不参与 queued sweep。
+func TestSweepQueuedTimeouts_SkipsInstallOps(t *testing.T) {
+	repo := newFakeAgentOpRepo()
+	svc := NewAgentOpService(repo)
+	svc.SetOnlineProbe(func(uuid.UUID) (bool, string) { return true, "26.12.0-rc1" })
+	op := &models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpInstall,
+		Status: models.AgentOpQueued, UpdatedAt: time.Now().Add(-48 * time.Hour)}
+	repo.ops[op.ID] = op
+
+	if err := svc.SweepQueuedTimeouts(context.Background(), 10*time.Minute); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if repo.ops[op.ID].Status != models.AgentOpQueued {
+		t.Fatalf("install op must stay queued (enroll 对账 owns it), got %q", repo.ops[op.ID].Status)
+	}
+}
+
+func TestSweepQueuedTimeouts_NoProbeNoVerdict(t *testing.T) {
+	repo := newFakeAgentOpRepo()
+	svc := NewAgentOpService(repo)
+	op := &models.AgentOp{ID: uuid.New(), TargetID: uuid.New(), OpType: models.AgentOpExec,
+		Status: models.AgentOpQueued, UpdatedAt: time.Now().Add(-48 * time.Hour)}
+	repo.ops[op.ID] = op
+
+	if err := svc.SweepQueuedTimeouts(context.Background(), 10*time.Minute); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if repo.ops[op.ID].Status != models.AgentOpQueued {
+		t.Fatalf("no probe means no verdict, got %q", repo.ops[op.ID].Status)
+	}
+}
