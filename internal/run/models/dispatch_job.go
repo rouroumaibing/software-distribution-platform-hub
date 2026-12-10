@@ -27,6 +27,26 @@ const (
 	DispatchJobHeld DispatchJobState = "held"
 )
 
+// DispatchJobKind discriminates what Payload carries. Control commands
+// (approve / rollout / rerun / cancel) ride the same durable queue as run
+// specs so a command landing on a replica that does not hold the target's
+// WebSocket is delivered by the connection-owning replica's pump instead of
+// failing with ErrRunnerOffline.
+type DispatchJobKind string
+
+const (
+	// DispatchKindApply is the original kind: a full PipelineRun spec.
+	DispatchKindApply DispatchJobKind = "apply"
+	// DispatchKindApprove carries an ApproveTaskPayload decision.
+	DispatchKindApprove DispatchJobKind = "approve"
+	// DispatchKindRollout carries a RolloutControlPayload pause/promote/rollback.
+	DispatchKindRollout DispatchJobKind = "rollout"
+	// DispatchKindRerun carries a RerunTaskPayload.
+	DispatchKindRerun DispatchJobKind = "rerun"
+	// DispatchKindCancel carries a CancelPipelineRunPayload.
+	DispatchKindCancel DispatchJobKind = "cancel"
+)
+
 // DispatchJob is the durable record of one attempt to deliver a PipelineRun's
 // spec to its target's Runner. Trigger enqueues a pending job instead
 // of dispatching inline; a background sweeper (or an immediate redelivery when
@@ -42,9 +62,13 @@ type DispatchJob struct {
 	// （ADR-002 §2 决策 B 按查询形状定索引的裁定）。
 	TargetID uuid.UUID `gorm:"type:uuid;not null;index;index:idx_dispatch_jobs_target_state_created,priority:1" json:"targetId"`
 
-	// Payload is the exact ApplyPipelineRunPayload the Runner must receive,
-	// stored so redelivery needs no re-derivation of the spec.
+	// Payload is the exact payload the Runner must receive (apply spec or a
+	// control command per Kind), stored so redelivery needs no re-derivation.
 	Payload datatypes.JSON `gorm:"type:jsonb;not null" json:"-"`
+
+	// Kind discriminates the payload type; empty/apply rows predate the
+	// control-command queue and are always apply payloads.
+	Kind DispatchJobKind `gorm:"size:32;not null;default:apply;index" json:"kind"`
 
 	// (state, created_at) 复合索引：pending-delivery 泵的查询形状
 	// （WHERE state='pending' ORDER BY created_at，跨副本投递泵）。

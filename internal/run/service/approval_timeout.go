@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -11,7 +10,6 @@ import (
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
 
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/gateway"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 )
 
@@ -144,13 +142,11 @@ func (s *PipelineRunService) SweepApprovalTimeouts(ctx context.Context, now time
 			Approver:        AutoTimeoutApprover,
 			Rejected:        true,
 		}
-		if derr := s.dispatcher.Approve(ctx, run.TargetID, payload); derr != nil {
-			if errors.Is(derr, gateway.ErrNoRunner) {
-				applog.Warnf("approval-timeout: target %s offline, deferring auto-reject for run %s task %q",
-					run.TargetID, run.ID, taskName)
-			} else {
-				applog.Warnf("approval-timeout: dispatch failed for run %s task %q: %v", run.ID, taskName, derr)
-			}
+		// Durable queue: an offline target no longer defers the timeout — the
+		// auto-reject waits in Postgres and the connection-owning replica's
+		// pump delivers it on reconnect.
+		if derr := s.enqueueControlJob(ctx, run, models.DispatchKindApprove, payload); derr != nil {
+			applog.Warnf("approval-timeout: enqueue failed for run %s task %q: %v", run.ID, taskName, derr)
 			continue
 		}
 

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
@@ -13,7 +14,6 @@ import (
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/gateway"
 	pipelinemodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
@@ -214,7 +214,7 @@ func timeoutFixture(t *testing.T, timeout int, age time.Duration, dispatchErr er
 }
 
 func TestSweepApprovalTimeouts_AutoRejectsExpiredApproval(t *testing.T) {
-	svc, approvals, disp := timeoutFixture(t, 60, 10*time.Minute, nil)
+	svc, approvals, _ := timeoutFixture(t, 60, 10*time.Minute, nil)
 
 	closed, err := svc.SweepApprovalTimeouts(context.Background(), time.Now())
 	if err != nil {
@@ -223,10 +223,16 @@ func TestSweepApprovalTimeouts_AutoRejectsExpiredApproval(t *testing.T) {
 	if closed != 1 {
 		t.Fatalf("want 1 auto-closed approval, got %d", closed)
 	}
-	if len(disp.approvals) != 1 {
-		t.Fatalf("want 1 dispatched rejection, got %d", len(disp.approvals))
+	// 新契约（2026-12-10 控制指令收编 dispatch_jobs）：断言落在入队的 job 上
+	// 而不是 dispatcher 直发——job 是投递契约，pump/drain 负责送达。
+	job := firstControlJob(t, svc)
+	if job.Kind != models.DispatchKindApprove {
+		t.Fatalf("kind = %q, want approve", job.Kind)
 	}
-	p := disp.approvals[0]
+	var p runnerapi.ApproveTaskPayload
+	if err := json.Unmarshal(job.Payload, &p); err != nil {
+		t.Fatalf("payload unmarshal: %v", err)
+	}
 	if !p.Rejected {
 		t.Fatalf("timeout must auto-REJECT, got %+v", p)
 	}
@@ -237,7 +243,7 @@ func TestSweepApprovalTimeouts_AutoRejectsExpiredApproval(t *testing.T) {
 		t.Fatalf("payload must address the exact task/run, got %+v", p)
 	}
 	if len(approvals.updated) != 1 || approvals.updated[0].Status != "Cancelled" {
-		t.Fatalf("hub-side record must be closed after a successful dispatch, got %+v", approvals.updated)
+		t.Fatalf("hub-side record must be closed after enqueue (the job is the delivery contract), got %+v", approvals.updated)
 	}
 	if approvals.updated[0].DecidedAt == nil {
 		t.Fatalf("a closed approval must carry decidedAt (audit)")
@@ -269,20 +275,25 @@ func TestSweepApprovalTimeouts_ZeroTimeoutWaitsForever(t *testing.T) {
 	}
 }
 
-// 下发失败（target 离线）时**保持 Pending**：先改 hub 记录会在 runner 仍停着的情况下
-// 留下两侧不一致的状态，那是在对审计撒谎。
-func TestSweepApprovalTimeouts_OfflineTargetKeepsApprovalPending(t *testing.T) {
-	svc, approvals, _ := timeoutFixture(t, 60, 10*time.Minute, gateway.ErrNoRunner)
+// target 离线时自动拒绝**持久入队**（新契约 2026-12-10）：决策落 PG 即受理，
+// hub 记录随即关闭；job 由持有连接的副本在 runner 重连后经 drain 投递——
+// 旧契约的「离线搁置、记录保持 Pending」随控制指令收编 dispatch_jobs 一并退役。
+func TestSweepApprovalTimeouts_OfflineTargetQueuesAutoReject(t *testing.T) {
+	svc, approvals, _ := timeoutFixture(t, 60, 10*time.Minute, nil)
 
 	closed, err := svc.SweepApprovalTimeouts(context.Background(), time.Now())
 	if err != nil {
-		t.Fatalf("sweep must not fail the pass when the target is offline: %v", err)
+		t.Fatalf("sweep: %v", err)
 	}
-	if closed != 0 {
-		t.Fatalf("nothing was delivered, so nothing may be recorded as closed")
+	if closed != 1 {
+		t.Fatalf("offline no longer defers the timeout: want 1 closed, got %d", closed)
 	}
-	if len(approvals.updated) != 0 {
-		t.Fatalf("approval must stay Pending for the next sweep, got %+v", approvals.updated)
+	if len(approvals.updated) != 1 || approvals.updated[0].Status != "Cancelled" {
+		t.Fatalf("approval must be closed (decision durable in PG), got %+v", approvals.updated)
+	}
+	job := firstControlJob(t, svc)
+	if job.Kind != models.DispatchKindApprove || job.State != models.DispatchJobPending {
+		t.Fatalf("job = kind %q state %q, want approve/pending", job.Kind, job.State)
 	}
 }
 

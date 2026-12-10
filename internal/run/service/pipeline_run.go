@@ -856,17 +856,13 @@ func (s *PipelineRunService) Approve(ctx context.Context, pipelineID, runID uuid
 		Approver:        approver,
 		Rejected:        !approved,
 	}
-	// Relay FIRST, persist after: the hub only brokers the decision. With a
-	// multi-replica hub the relay may hit a replica that does not hold the
-	// runner WebSocket (ErrNoRunner); if the decision were already persisted,
-	// a retry would be rejected as "already decided" and the decision would
-	// be lost forever (stored Rejected, runner never told). Relaying first
-	// keeps retries safe; a relay success with a failed audit write leaves
-	// the record Pending — an audit gap beats a lost decision.
-	if err := s.dispatcher.Approve(ctx, run.TargetID, payload); err != nil {
-		if errors.Is(err, gateway.ErrNoRunner) {
-			return ErrRunnerOffline
-		}
+	// The decision rides the durable dispatch queue: enqueueing IS the
+	// acceptance point. A command landing on a connection-less replica waits
+	// in Postgres and the connection-owning replica's pump delivers it, so
+	// there is no ErrRunnerOffline path left to lose a decision to. The audit
+	// write below can proceed immediately: the job, not the WebSocket, is the
+	// delivery contract.
+	if err := s.enqueueControlJob(ctx, run, models.DispatchKindApprove, payload); err != nil {
 		return err
 	}
 	if s.approvalRepo != nil {
@@ -920,10 +916,10 @@ func (s *PipelineRunService) ControlRollout(ctx context.Context, runID uuid.UUID
 		Action:          action,
 		Operator:        operator,
 	}
-	if err := s.dispatcher.RolloutControl(ctx, run.TargetID, payload); err != nil {
-		if errors.Is(err, gateway.ErrNoRunner) {
-			return ErrRunnerOffline
-		}
+	// Durable queue: the connection-owning replica delivers the command even
+	// when this replica does not hold the target's WebSocket. DesiredAction
+	// is a spec field, so a redelivery rewrites the same value harmlessly.
+	if err := s.enqueueControlJob(ctx, run, models.DispatchKindRollout, payload); err != nil {
 		return err
 	}
 	applog.Infof("run: rollout control %s dispatched for run %s task %q by %s", action, runID, taskName, operator)
@@ -1254,14 +1250,54 @@ func (s *PipelineRunService) tryDeliver(ctx context.Context, jobID uuid.UUID) er
 		return nil // claimed by another caller
 	}
 
-	var payload runnerapi.ApplyPipelineRunPayload
-	if err := json.Unmarshal(job.Payload, &payload); err != nil {
-		// Corrupt payload is unrecoverable; retire the job.
-		_ = s.dispatchRepo.MarkDead(jobID, "corrupt payload: "+err.Error())
+	// Kind switch: control commands ride the same durable queue and share the
+	// offline-release / backoff / dead-letter handling below with run specs.
+	var deliverErr error
+	switch job.Kind {
+	case "", models.DispatchKindApply:
+		var payload runnerapi.ApplyPipelineRunPayload
+		if err := json.Unmarshal(job.Payload, &payload); err != nil {
+			// Corrupt payload is unrecoverable; retire the job.
+			_ = s.dispatchRepo.MarkDead(jobID, "corrupt payload: "+err.Error())
+			return err
+		}
+		deliverErr = s.dispatcher.Dispatch(ctx, job.TargetID, &payload)
+	case models.DispatchKindApprove:
+		var p runnerapi.ApproveTaskPayload
+		if err := json.Unmarshal(job.Payload, &p); err != nil {
+			_ = s.dispatchRepo.MarkDead(jobID, "corrupt payload: "+err.Error())
+			return err
+		}
+		deliverErr = s.dispatcher.Approve(ctx, job.TargetID, &p)
+	case models.DispatchKindRollout:
+		var p runnerapi.RolloutControlPayload
+		if err := json.Unmarshal(job.Payload, &p); err != nil {
+			_ = s.dispatchRepo.MarkDead(jobID, "corrupt payload: "+err.Error())
+			return err
+		}
+		deliverErr = s.dispatcher.RolloutControl(ctx, job.TargetID, &p)
+	case models.DispatchKindRerun:
+		var p runnerapi.RerunTaskPayload
+		if err := json.Unmarshal(job.Payload, &p); err != nil {
+			_ = s.dispatchRepo.MarkDead(jobID, "corrupt payload: "+err.Error())
+			return err
+		}
+		deliverErr = s.dispatcher.RerunTask(ctx, job.TargetID, &p)
+	case models.DispatchKindCancel:
+		var p runnerapi.CancelPipelineRunPayload
+		if err := json.Unmarshal(job.Payload, &p); err != nil {
+			_ = s.dispatchRepo.MarkDead(jobID, "corrupt payload: "+err.Error())
+			return err
+		}
+		deliverErr = s.dispatcher.CancelPipelineRun(ctx, job.TargetID, &p)
+	default:
+		err := fmt.Errorf("unknown dispatch job kind %q", job.Kind)
+		_ = s.dispatchRepo.MarkDead(jobID, err.Error())
 		return err
 	}
 
-	if err := s.dispatcher.Dispatch(ctx, job.TargetID, &payload); err != nil {
+	if deliverErr != nil {
+		err := deliverErr
 		if errors.Is(err, gateway.ErrNoRunner) {
 			// Offline is "no route right now", not a delivery failure: release
 			// the job back to pending so the reconnect drain delivers it
@@ -1297,6 +1333,36 @@ func (s *PipelineRunService) DrainTarget(ctx context.Context, targetID uuid.UUID
 	for i := range jobs {
 		if err := s.tryDeliver(ctx, jobs[i].ID); err != nil {
 			applog.Infof("run: drain delivery failed for job %s: %v", jobs[i].ID, err)
+		}
+	}
+	return nil
+}
+
+// enqueueControlJob persists a control command (approve / rollout / rerun /
+// cancel) as a durable dispatch job and, when this replica happens to hold
+// the target's connection, attempts immediate delivery; otherwise the
+// per-replica pending-delivery pump delivers it within one tick. A command
+// landing on a connection-less replica therefore waits in Postgres instead
+// of failing with ErrRunnerOffline — the control-command counterpart of the
+// trigger path's queueing, closing the multi-replica control-plane gap.
+func (s *PipelineRunService) enqueueControlJob(ctx context.Context, run *models.PipelineRun, kind models.DispatchJobKind, payload any) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("marshal %s payload: %w", kind, err)
+	}
+	job := &models.DispatchJob{
+		PipelineRunID: run.ID,
+		TargetID:      run.TargetID,
+		Payload:       datatypes.JSON(raw),
+		State:         models.DispatchJobPending,
+		Kind:          kind,
+	}
+	if err := s.dispatchRepo.Create(job); err != nil {
+		return fmt.Errorf("enqueue %s job: %w", kind, err)
+	}
+	if s.dispatcher.HasLocalConn(run.TargetID) {
+		if derr := s.tryDeliver(ctx, job.ID); derr != nil {
+			applog.Infof("run: immediate %s delivery for run %s deferred (pump/drain will retry): %v", kind, run.ID, derr)
 		}
 	}
 	return nil

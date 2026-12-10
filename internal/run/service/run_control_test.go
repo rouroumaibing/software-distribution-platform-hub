@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -10,7 +11,6 @@ import (
 
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
 
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/gateway"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 )
 
@@ -78,6 +78,22 @@ func controlService(disp Dispatcher, run *models.PipelineRun) *PipelineRunServic
 	}
 }
 
+// firstControlJob returns the single control job enqueued by the service under
+// test; it fails the test when nothing was enqueued.
+func firstControlJob(t *testing.T, svc *PipelineRunService) *models.DispatchJob {
+	t.Helper()
+	store := svc.dispatchRepo.(*fakeDispatchStore)
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if len(store.jobs) == 0 {
+		t.Fatal("no dispatch job enqueued")
+	}
+	for _, j := range store.jobs {
+		return j
+	}
+	return nil
+}
+
 func TestCancelRunDispatchesCommand(t *testing.T) {
 	disp := &controlDispatcher{}
 	run := &models.PipelineRun{
@@ -92,14 +108,23 @@ func TestCancelRunDispatchesCommand(t *testing.T) {
 	if err := svc.CancelRun(context.Background(), run.ID, "alice"); err != nil {
 		t.Fatalf("CancelRun: %v", err)
 	}
-	if disp.cancel == nil {
-		t.Fatal("cancel was not dispatched")
+	job := firstControlJob(t, svc)
+	if job.Kind != models.DispatchKindCancel {
+		t.Errorf("kind = %q, want cancel", job.Kind)
 	}
-	if disp.cancel.PipelineRunName != "pr-1" || disp.cancel.Namespace != "sdp-runs" {
-		t.Errorf("payload = %+v, want name pr-1 ns sdp-runs", disp.cancel)
+	var p runnerapi.CancelPipelineRunPayload
+	if err := json.Unmarshal(job.Payload, &p); err != nil {
+		t.Fatalf("payload unmarshal: %v", err)
 	}
-	if disp.cancel.Operator != "alice" {
-		t.Errorf("operator = %q, want alice", disp.cancel.Operator)
+	if p.PipelineRunName != "pr-1" || p.Namespace != "sdp-runs" {
+		t.Errorf("payload = %+v, want name pr-1 ns sdp-runs", p)
+	}
+	if p.Operator != "alice" {
+		t.Errorf("operator = %q, want alice", p.Operator)
+	}
+	// controlDispatcher.HasLocalConn=false：本副本不持连接 → 入队待 pump 投递
+	if job.State != models.DispatchJobPending {
+		t.Errorf("state = %q, want pending (connection-less replica enqueues)", job.State)
 	}
 }
 
@@ -123,19 +148,20 @@ func TestCancelRunRejectsTerminalRun(t *testing.T) {
 	}
 }
 
-func TestCancelRunOfflineTarget(t *testing.T) {
-	disp := &controlDispatcher{fail: gateway.ErrNoRunner}
+func TestCancelRunOfflineTargetQueuesCommand(t *testing.T) {
+	disp := &controlDispatcher{}
 	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr", CRNamespace: "ns", Phase: runnerapi.PipelineRunRunning}
 	svc := controlService(disp, run)
 
-	err := svc.CancelRun(context.Background(), run.ID, "alice")
-	// ErrNoRunner 落到编码错误 ErrRunnerOffline（503）：多副本下连接 registry
-	// 是 per-pod 状态，控制命令落到无连接副本属可重试的路由态，不是服务器缺陷。
-	if !errors.Is(err, ErrRunnerOffline) {
-		t.Fatalf("err = %v, want ErrRunnerOffline", err)
+	// 新契约（2026-12-10 控制指令收编 dispatch_jobs）：无连接副本不再报
+	// ErrRunnerOffline（503），而是把 cancel 意图持久入队，由持有连接的
+	// 副本经 pending-delivery pump 投递——多副本控制面路由缺口在产品侧收口。
+	if err := svc.CancelRun(context.Background(), run.ID, "alice"); err != nil {
+		t.Fatalf("CancelRun = %v, want nil (queued, not 503)", err)
 	}
-	if errors.Is(err, gateway.ErrNoRunner) {
-		t.Fatalf("err must not surface raw ErrNoRunner (breaks toAPIError mapping)")
+	job := firstControlJob(t, svc)
+	if job.Kind != models.DispatchKindCancel || job.State != models.DispatchJobPending {
+		t.Errorf("job = kind %q state %q, want cancel/pending", job.Kind, job.State)
 	}
 }
 
@@ -147,11 +173,16 @@ func TestRerunTaskDispatchesCommand(t *testing.T) {
 	if err := svc.RerunTask(context.Background(), run.ID, "build", "bob"); err != nil {
 		t.Fatalf("RerunTask: %v", err)
 	}
-	if disp.rerun == nil {
-		t.Fatal("rerun was not dispatched")
+	job := firstControlJob(t, svc)
+	if job.Kind != models.DispatchKindRerun {
+		t.Errorf("kind = %q, want rerun", job.Kind)
 	}
-	if disp.rerun.PipelineRunName != "pr-9" || disp.rerun.TaskName != "build" || disp.rerun.Operator != "bob" {
-		t.Errorf("payload = %+v", disp.rerun)
+	var p runnerapi.RerunTaskPayload
+	if err := json.Unmarshal(job.Payload, &p); err != nil {
+		t.Fatalf("payload unmarshal: %v", err)
+	}
+	if p.PipelineRunName != "pr-9" || p.TaskName != "build" || p.Operator != "bob" {
+		t.Errorf("payload = %+v", p)
 	}
 }
 

@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -13,7 +12,7 @@ import (
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/gateway"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 )
 
 // ErrRunTerminal is returned when an operator asks to cancel a run that has
@@ -82,10 +81,11 @@ func (s *PipelineRunService) CancelRun(ctx context.Context, runID uuid.UUID, ope
 		Namespace:       run.CRNamespace,
 		Operator:        operator,
 	}
-	if err := s.dispatcher.CancelPipelineRun(ctx, run.TargetID, payload); err != nil {
-		if errors.Is(err, gateway.ErrNoRunner) {
-			return ErrRunnerOffline
-		}
+	// Durable queue: the cancel intent survives this replica not holding the
+	// target's WebSocket; the connection-owning replica's pump delivers it.
+	// The cancel annotation on the PipelineRun CR is idempotent, so even a
+	// re-delivered cancel is a harmless rewrite.
+	if err := s.enqueueControlJob(ctx, run, models.DispatchKindCancel, payload); err != nil {
 		return err
 	}
 	applog.Infof("run: cancel dispatched for run %s by %s", runID, operator)
@@ -116,10 +116,12 @@ func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, tas
 		TaskName:        taskName,
 		Operator:        operator,
 	}
-	if err := s.dispatcher.RerunTask(ctx, run.TargetID, payload); err != nil {
-		if errors.Is(err, gateway.ErrNoRunner) {
-			return ErrRunnerOffline
-		}
+	// Durable queue: rerun survives replica/connection mismatches. The
+	// runner's rerun is a single atomic delete+recreate of the target
+	// TaskRun, and re-delivery after the recreated TaskRun reports in would
+	// re-run it — the stale-dispatching reaper window makes this possible but
+	// astronomically rare; accepted (same trade-off as the apply path).
+	if err := s.enqueueControlJob(ctx, run, models.DispatchKindRerun, payload); err != nil {
 		return err
 	}
 	applog.Infof("run: task rerun dispatched for run %s task %q by %s", runID, taskName, operator)

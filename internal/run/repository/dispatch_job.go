@@ -143,10 +143,13 @@ func (r *DispatchJobRepository) ListPending(limit int) ([]models.DispatchJob, er
 }
 
 // LatestByRun returns the most recently created dispatch job for a run, used by
-// Redispatch to copy the last payload for a retry.
+// Redispatch to copy the last payload for a retry. Only apply jobs qualify:
+// control-command jobs (approve / rollout / rerun / cancel) share the table
+// but must never be replayed as a run spec.
 func (r *DispatchJobRepository) LatestByRun(pipelineRunID uuid.UUID) (*models.DispatchJob, error) {
 	var j models.DispatchJob
-	if err := r.DB.Order("created_at desc").First(&j, "pipeline_run_id = ?", pipelineRunID).Error; err != nil {
+	if err := r.DB.Order("created_at desc").
+		First(&j, "pipeline_run_id = ? AND kind = 'apply'", pipelineRunID).Error; err != nil {
 		return nil, err
 	}
 	return &j, nil
