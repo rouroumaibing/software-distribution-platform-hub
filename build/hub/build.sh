@@ -288,7 +288,6 @@ sdp_pull() { case "${SDP_RUNTIME}" in docker) docker pull "$1" ;; nerdctl) nerdc
 sdp_tag() { case "${SDP_RUNTIME}" in docker) docker tag "$1" "$2" ;; nerdctl) nerdctl tag "$1" "$2" ;; esac; }
 sdp_push() { case "${SDP_RUNTIME}" in docker) docker push "$1" ;; nerdctl) nerdctl push "$1" ;; esac; }
 sdp_run() { case "${SDP_RUNTIME}" in docker) docker run "$@" ;; nerdctl) nerdctl run "$@" ;; esac; }
-sdp_cp() { case "${SDP_RUNTIME}" in docker) docker cp "$@" ;; nerdctl) nerdctl cp "$@" ;; esac; }
 sdp_commit() { case "${SDP_RUNTIME}" in docker) docker commit "$@" ;; nerdctl) nerdctl commit "$@" ;; esac; }
 sdp_rm() { case "${SDP_RUNTIME}" in docker) docker rm -f "$@" ;; nerdctl) nerdctl rm -f "$@" ;; esac; }
 sdp_login() { case "${SDP_RUNTIME}" in docker) docker login "$@" ;; nerdctl) nerdctl login "$@" ;; esac; }
@@ -461,8 +460,11 @@ function build_agentop_kubectl_image(){
         mkdir -p "${ctx}/.bin"
         vendor_kubectl_bin "${ctx}/.bin/kubectl" "${arch}"
         local cid="sdp-kubectl-build-$$"
-        sdp_run --name "${cid}" "${AGENTOPS_BUSYBOX_REF}" true
-        sdp_cp "${ctx}/.bin/kubectl" "${cid}:/usr/local/bin/kubectl"
+        # --net=none：组合容器不需要网络，且本节点 CNI bridge 插件缺位
+        # （镜像历来走 buildkit 构建，本地从未 run 过）；kubectl 二进制经只读
+        # 卷挂载进容器，容器内 cp 落 rw 层，commit 即成目标镜像。
+        sdp_run --net=none --name "${cid}" -v "${ctx}:/mnt:ro" "${AGENTOPS_BUSYBOX_REF}" \
+            sh -c "cp /mnt/.bin/kubectl /usr/local/bin/kubectl && chmod +x /usr/local/bin/kubectl"
         sdp_commit "${cid}" "${AGENTOPS_KUBECTL_REF}"
         sdp_rm "${cid}"
         rm -rf "${ctx}"
