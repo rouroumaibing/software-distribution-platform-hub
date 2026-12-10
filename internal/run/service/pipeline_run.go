@@ -19,37 +19,30 @@ import (
 	pipelinemodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
-
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/gateway"
 )
 
 // ErrNoOnlineTarget is returned by Trigger when no Runner is connected and
 // reachable to accept the dispatched work.
 var ErrNoOnlineTarget = errors.New("no online target available to run this pipeline")
 
-// Dispatcher is the narrow interface the run service needs to push work to a
-// Runner. The gateway implements it; declaring it here keeps the service
-// decoupled from the gateway package.
+// Dispatcher is the narrow interface the run service needs to signal work to
+// a Runner (§2.6 target state). The gateway implements it; declaring it here
+// keeps the service decoupled from the gateway package. Since the notify/claim
+// switch it carries NO payload: job specs are pulled by the Runner over HTTP
+// from the shared dispatch_jobs table, and this interface only emits the
+// best-effort "work is waiting" signal.
 type Dispatcher interface {
-	Dispatch(ctx context.Context, targetID uuid.UUID, payload *runnerapi.ApplyPipelineRunPayload) error
+	// NotifyJobs pings the Runner owning the target that dispatch jobs are
+	// waiting. Best-effort by design: ErrNoRunner / a lost frame costs only
+	// latency (the Runner's claim poller recovers), never correctness.
+	NotifyJobs(ctx context.Context, targetID uuid.UUID) error
 	// HasLocalConn reports whether the dispatcher holds a live connection for
 	// the target on THIS instance. The gateway's connection registry is
 	// per-pod state; the pending-delivery pump consults it so only the
-	// connection-owning replica attempts cross-pod delivery, and replicas
-	// without the connection skip without any database writes.
+	// connection-owning replica emits the notify signal, and replicas
+	// without the connection skip without any database writes. Gates latency
+	// only — delivery correctness rides the HTTP claim path (§2.6).
 	HasLocalConn(targetID uuid.UUID) bool
-	// Approve relays an approver's decision for a paused Approval task to the
-	// Runner owning the run's target.
-	Approve(ctx context.Context, targetID uuid.UUID, payload *runnerapi.ApproveTaskPayload) error
-	// RolloutControl relays an operator's pause/promote/rollback command for
-	// a Release task's Rollout to the Runner owning the run's target.
-	RolloutControl(ctx context.Context, targetID uuid.UUID, payload *runnerapi.RolloutControlPayload) error
-	// RerunTask relays an operator's request to re-run a single task (and its
-	// downstream dependents) to the Runner owning the run's target.
-	RerunTask(ctx context.Context, targetID uuid.UUID, payload *runnerapi.RerunTaskPayload) error
-	// CancelPipelineRun relays an operator's request to stop a run to the
-	// Runner owning the run's target.
-	CancelPipelineRun(ctx context.Context, targetID uuid.UUID, payload *runnerapi.CancelPipelineRunPayload) error
 }
 
 // DispatchJobStore is the narrow persistence surface the run service needs for
@@ -1253,99 +1246,42 @@ func (s *PipelineRunService) enqueueDispatch(runID, targetID uuid.UUID, apply *r
 	return nil
 }
 
-// tryDeliver claims a dispatch job and pushes its payload to the target
-// target's Runner. It is safe to call concurrently: MarkDispatching only
-// claims the job when it is still pending/failed, so duplicate calls (e.g.
-// from both a reconnect and the sweeper) collapse to a single delivery.
-func (s *PipelineRunService) tryDeliver(ctx context.Context, jobID uuid.UUID) error {
+// notifyPending emits the best-effort "work is waiting" signal for a pending
+// dispatch job (§2.6 target state). The payload itself is never pushed: the
+// Runner pulls it via POST {gateway path}/claims, which settles occupancy
+// (MarkDispatching) atomically against this and every other caller. A lost
+// signal costs only latency — the Runner's claim poller bounds it — so every
+// "failure" here is swallowed by design and the job simply stays pending.
+//
+// Safe to call concurrently and repeatedly (pump tick, immediate delivery
+// after enqueue, reconnect drain, failed-job sweeper): no state is written.
+func (s *PipelineRunService) notifyPending(ctx context.Context, jobID uuid.UUID) error {
 	job, err := s.dispatchRepo.GetByID(jobID)
 	if err != nil {
 		return err
 	}
 	switch job.State {
 	case models.DispatchJobDispatched, models.DispatchJobDead:
-		return nil // already delivered or given up
+		return nil // already handed out or retired
 	}
-
-	affected, err := s.dispatchRepo.MarkDispatching(jobID)
-	if err != nil {
-		return err
+	if !s.dispatcher.HasLocalConn(job.TargetID) {
+		return nil // signal skipped; claim poller recovers within its interval
 	}
-	if affected == 0 {
-		return nil // claimed by another caller
+	if err := s.dispatcher.NotifyJobs(ctx, job.TargetID); err != nil {
+		// Lost signal (dead peer, offline): harmless by design — job stays
+		// pending until the claim path picks it up.
+		return nil
 	}
-
-	// Kind switch: control commands ride the same durable queue and share the
-	// offline-release / backoff / dead-letter handling below with run specs.
-	var deliverErr error
-	switch job.Kind {
-	case "", models.DispatchKindApply:
-		var payload runnerapi.ApplyPipelineRunPayload
-		if err := json.Unmarshal(job.Payload, &payload); err != nil {
-			// Corrupt payload is unrecoverable; retire the job.
-			_ = s.dispatchRepo.MarkDead(jobID, "corrupt payload: "+err.Error())
-			return err
-		}
-		deliverErr = s.dispatcher.Dispatch(ctx, job.TargetID, &payload)
-	case models.DispatchKindApprove:
-		var p runnerapi.ApproveTaskPayload
-		if err := json.Unmarshal(job.Payload, &p); err != nil {
-			_ = s.dispatchRepo.MarkDead(jobID, "corrupt payload: "+err.Error())
-			return err
-		}
-		deliverErr = s.dispatcher.Approve(ctx, job.TargetID, &p)
-	case models.DispatchKindRollout:
-		var p runnerapi.RolloutControlPayload
-		if err := json.Unmarshal(job.Payload, &p); err != nil {
-			_ = s.dispatchRepo.MarkDead(jobID, "corrupt payload: "+err.Error())
-			return err
-		}
-		deliverErr = s.dispatcher.RolloutControl(ctx, job.TargetID, &p)
-	case models.DispatchKindRerun:
-		var p runnerapi.RerunTaskPayload
-		if err := json.Unmarshal(job.Payload, &p); err != nil {
-			_ = s.dispatchRepo.MarkDead(jobID, "corrupt payload: "+err.Error())
-			return err
-		}
-		deliverErr = s.dispatcher.RerunTask(ctx, job.TargetID, &p)
-	case models.DispatchKindCancel:
-		var p runnerapi.CancelPipelineRunPayload
-		if err := json.Unmarshal(job.Payload, &p); err != nil {
-			_ = s.dispatchRepo.MarkDead(jobID, "corrupt payload: "+err.Error())
-			return err
-		}
-		deliverErr = s.dispatcher.CancelPipelineRun(ctx, job.TargetID, &p)
-	default:
-		err := fmt.Errorf("unknown dispatch job kind %q", job.Kind)
-		_ = s.dispatchRepo.MarkDead(jobID, err.Error())
-		return err
-	}
-
-	if deliverErr != nil {
-		err := deliverErr
-		if errors.Is(err, gateway.ErrNoRunner) {
-			// Offline is "no route right now", not a delivery failure: release
-			// the job back to pending so the reconnect drain delivers it
-			// (ADR-002 decision A: offline = queued, never ages into dead).
-			// The retry budget only counts genuine delivery failures.
-			_ = s.dispatchRepo.MarkPending(jobID)
-			return err
-		}
-		newAttempts := job.Attempts + 1
-		if newAttempts >= MaxDispatchAttempts {
-			_ = s.dispatchRepo.MarkDead(jobID, err.Error())
-		} else {
-			next := time.Now().Add(dispatchBackoff(newAttempts))
-			_ = s.dispatchRepo.MarkFailed(jobID, err.Error(), next)
-		}
-		return err
-	}
-
-	if err := s.dispatchRepo.MarkDispatched(jobID); err != nil {
-		return err
-	}
-	applog.Infof("run: dispatched run %s to target %s (job %s)", job.PipelineRunID, job.TargetID, jobID)
 	return nil
+}
+
+// tryDeliver is the legacy push-path entry point, retained as the thin
+// notify shim all former call sites (pump, immediate delivery, reconnect
+// drain, failed-job sweeper) go through. Its error return keeps the
+// sweeper/drain logging shape but no longer distinguishes offline — the
+// notify/claim split made delivery failure a non-concept.
+func (s *PipelineRunService) tryDeliver(ctx context.Context, jobID uuid.UUID) error {
+	return s.notifyPending(ctx, jobID)
 }
 
 // DrainTarget redelivers any pending dispatch jobs for a target that just
@@ -1404,17 +1340,22 @@ func (s *PipelineRunService) gated() bool { return s.sweepGate == nil || s.sweep
 // endpoint: the full apply payload plus the identifiers the Runner mirrors
 // back in status reports.
 type ClaimedJob struct {
-	JobID         uuid.UUID       `json:"job_id"`
-	PipelineRunID uuid.UUID       `json:"pipeline_run_id"`
-	Payload       json.RawMessage `json:"payload"`
+	JobID         uuid.UUID `json:"job_id"`
+	PipelineRunID uuid.UUID `json:"pipeline_run_id"`
+	// Kind discriminates the payload shape ("apply" | "approve" | "rollout" |
+	// "rerun" | "cancel"); empty = legacy apply spec. The Runner routes the
+	// payload to the matching handler by this field.
+	Kind    string          `json:"kind"`
+	Payload json.RawMessage `json:"payload"`
 }
 
 // ClaimForTarget hands every pending/failed-due dispatch job of a target to
-// the caller (Runner pull path, coordination-design §2.6 target state). It
-// shares MarkDispatching occupancy with the WS push path, so a job is
-// delivered by exactly one of the two tracks; a claimed job is marked
-// dispatched immediately after the payload is read — parity with the push
-// path, where MarkDispatched follows a successful WS write.
+// the caller (Runner pull path — since the §2.6 notify/claim switch the
+// AUTHORITATIVE delivery route, not a fallback). It shares MarkDispatching
+// occupancy with any other claim caller, so a job is handed out exactly once;
+// a claimed job is marked dispatched immediately after the payload is read.
+// The response carries the job Kind so the Runner routes each payload to the
+// matching handler (apply spec vs approve/rollout/rerun/cancel command).
 func (s *PipelineRunService) ClaimForTarget(_ context.Context, targetID uuid.UUID) ([]*ClaimedJob, error) {
 	jobs, err := s.dispatchRepo.ListPendingByTarget(targetID)
 	if err != nil {
@@ -1428,10 +1369,10 @@ func (s *PipelineRunService) ClaimForTarget(_ context.Context, targetID uuid.UUI
 			return claimed, err
 		}
 		if affected == 0 {
-			continue // claimed by the push path or another claim caller
+			continue // claimed by another claim caller
 		}
 		if !json.Valid(job.Payload) {
-			// Corrupt payload is unrecoverable; retire the job (same as tryDeliver).
+			// Corrupt payload is unrecoverable; retire the job.
 			_ = s.dispatchRepo.MarkDead(job.ID, "corrupt payload")
 			continue
 		}
@@ -1441,6 +1382,7 @@ func (s *PipelineRunService) ClaimForTarget(_ context.Context, targetID uuid.UUI
 		claimed = append(claimed, &ClaimedJob{
 			JobID:         job.ID,
 			PipelineRunID: job.PipelineRunID,
+			Kind:          string(job.Kind),
 			Payload:       json.RawMessage(job.Payload),
 		})
 	}

@@ -16,9 +16,12 @@ import (
 // pull path. Declared here (not in run/service) so the gateway stays
 // decoupled from the run service; the assembly layer converts.
 type ClaimedJob struct {
-	JobID         uuid.UUID       `json:"job_id"`
-	PipelineRunID uuid.UUID       `json:"pipeline_run_id"`
-	Payload       json.RawMessage `json:"payload"`
+	JobID         uuid.UUID `json:"job_id"`
+	PipelineRunID uuid.UUID `json:"pipeline_run_id"`
+	// Kind discriminates the payload shape ("apply" | "approve" | "rollout" |
+	// "rerun" | "cancel"). Empty means the legacy apply spec (pre-Kind rows).
+	Kind    string          `json:"kind"`
+	Payload json.RawMessage `json:"payload"`
 }
 
 // ClaimHandler serves a Runner's claim for its target. Returns the jobs the

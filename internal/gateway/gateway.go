@@ -317,112 +317,36 @@ func (h *HubServer) unregister(targetID uuid.UUID, ws *websocket.Conn) {
 	}
 }
 
-// Dispatch sends an ApplyPipelineRunPayload to the Runner managing targetID.
-// It returns ErrNoRunner if that target has no live connection.
-func (h *HubServer) Dispatch(ctx context.Context, targetID uuid.UUID, payload *runnerapi.ApplyPipelineRunPayload) error {
+// NotifyJobs sends the lightweight "work is waiting" signal (§2.6 target
+// state) to the Runner managing targetID. It carries no payload: the actual
+// job specs live in dispatch_jobs (shared PG) and are pulled by the Runner
+// via POST {gateway path}/claims. Losing this frame is harmless by design —
+// the Runner's claim poller bounds the extra delay — so ErrNoRunner here
+// means "signal skipped", never "delivery failed"; the connection registry
+// no longer participates in delivery correctness, only in latency.
+func (h *HubServer) NotifyJobs(ctx context.Context, targetID uuid.UUID) error {
 	h.mu.RLock()
 	ws, ok := h.conns[targetID]
 	h.mu.RUnlock()
 	if !ok {
 		return ErrNoRunner
 	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	msg := runnerapi.Message{Type: runnerapi.MessageApplyPipelineRun, Payload: raw}
-	return ws.WriteJSON(msg)
+	return ws.WriteJSON(runnerapi.Message{Type: runnerapi.MessageNotifyJobs})
 }
 
 // HasLocalConn reports whether THIS instance holds the live WebSocket
 // connection for a target. The connection registry is per-pod state: with the
-// hub deployed as multiple replicas behind one Service, a push attempt from a
-// replica that does not hold the connection always yields ErrNoRunner. The
+// hub deployed as multiple replicas behind one Service, a notify attempt from
+// a replica that does not hold the connection always yields ErrNoRunner. The
 // pending-delivery pump uses this to let only the connection-owning replica
-// pick up offline-released dispatch jobs, so the other replicas skip without
-// touching the database.
+// emit the notify signal, so the other replicas skip without touching the
+// database. Since the §2.6 target-state switch this gates LATENCY only —
+// job delivery correctness rides the HTTP claim path against the shared PG.
 func (h *HubServer) HasLocalConn(targetID uuid.UUID) bool {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	_, ok := h.conns[targetID]
 	return ok
-}
-
-// Approve sends an ApproveTaskPayload to the Runner managing targetID,
-// relaying an approver's decision for a paused Approval task. It returns
-// ErrNoRunner if that target has no live connection, so the caller can
-// surface a clear "target offline, cannot deliver decision" error.
-func (h *HubServer) Approve(ctx context.Context, targetID uuid.UUID, payload *runnerapi.ApproveTaskPayload) error {
-	h.mu.RLock()
-	ws, ok := h.conns[targetID]
-	h.mu.RUnlock()
-	if !ok {
-		return ErrNoRunner
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	msg := runnerapi.Message{Type: runnerapi.MessageApproveTask, Payload: raw}
-	return ws.WriteJSON(msg)
-}
-
-// RolloutControl sends a RolloutControlPayload to the Runner managing
-// targetID, relaying an operator's pause/promote/rollback command for a
-// Release task's Rollout. It returns ErrNoRunner if that target has no live
-// connection, so the caller can surface a clear "target offline" error.
-func (h *HubServer) RolloutControl(ctx context.Context, targetID uuid.UUID, payload *runnerapi.RolloutControlPayload) error {
-	h.mu.RLock()
-	ws, ok := h.conns[targetID]
-	h.mu.RUnlock()
-	if !ok {
-		return ErrNoRunner
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	msg := runnerapi.Message{Type: runnerapi.MessageRolloutControl, Payload: raw}
-	return ws.WriteJSON(msg)
-}
-
-// RerunTask sends a RerunTaskPayload to the Runner managing targetID, asking
-// it to re-run a single task (and, on the Runner, every downstream task that
-// depends on it) without re-dispatching the whole run. It returns ErrNoRunner
-// if that target has no live connection, so the caller can surface a clear
-// "target offline, retry on reconnect" error.
-func (h *HubServer) RerunTask(ctx context.Context, targetID uuid.UUID, payload *runnerapi.RerunTaskPayload) error {
-	h.mu.RLock()
-	ws, ok := h.conns[targetID]
-	h.mu.RUnlock()
-	if !ok {
-		return ErrNoRunner
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	msg := runnerapi.Message{Type: runnerapi.MessageRerunTask, Payload: raw}
-	return ws.WriteJSON(msg)
-}
-
-// CancelPipelineRun sends a CancelPipelineRunPayload to the Runner managing
-// targetID, asking it to stop the run: the Runner marks the PipelineRun
-// Cancelled and tears down its in-flight TaskRuns. It returns ErrNoRunner if
-// that target has no live connection.
-func (h *HubServer) CancelPipelineRun(ctx context.Context, targetID uuid.UUID, payload *runnerapi.CancelPipelineRunPayload) error {
-	h.mu.RLock()
-	ws, ok := h.conns[targetID]
-	h.mu.RUnlock()
-	if !ok {
-		return ErrNoRunner
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	msg := runnerapi.Message{Type: runnerapi.MessageCancelPipelineRun, Payload: raw}
-	return ws.WriteJSON(msg)
 }
 
 // DispatchAgentOp sends an AgentOpDispatchPayload to the Runner managing

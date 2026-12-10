@@ -20,6 +20,11 @@ const (
 	// MessageRolloutControl relays an operator's pause/promote/rollback
 	// command for a Release task's Rollout CR.
 	MessageRolloutControl MessageType = "rollout_control"
+	// MessageNotifyJobs is the lightweight "work is waiting" ping (§2.6
+	// target state): the job payloads live in dispatch_jobs (shared PG) and
+	// are pulled via POST {gateway path}/claims — this frame carries no data
+	// and is safe to lose (the claim poller bounds the resulting delay).
+	MessageNotifyJobs MessageType = "notify_jobs"
 	// MessageAgentOp dispatches one agent operation to the Runner.
 	MessageAgentOp MessageType = "agent_op"
 

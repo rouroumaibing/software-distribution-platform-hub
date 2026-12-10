@@ -8,13 +8,11 @@ package service
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/gateway"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
 )
@@ -146,40 +144,28 @@ func TestReaperSparesProgressedDispatched(t *testing.T) {
 	}
 }
 
-// TestOfflineRoundDoesNotConsumeBudget: MarkDispatching increments attempts on
-// every CAS win, but an ErrNoRunner round (offline = queued, ADR-002 decision
-// A) must roll the counter back — a flapping target must not age into dead on
-// offline rounds alone (invariants.md §A2).
-func TestOfflineRoundDoesNotConsumeBudget(t *testing.T) {
+// TestNotifyRoundsNeverConsumeBudget: the notify path (post §2.6 switch)
+// writes no dispatch-job state at all — pending stays pending with zero
+// budget consumed across arbitrarily many rounds, including rounds where the
+// signal itself errors mid-write. Only the claim path mutates the job.
+func TestNotifyRoundsNeverConsumeBudget(t *testing.T) {
 	store := newFakeDispatchStore()
-	disp := &offlineDispatcher{fail: true, localConns: map[uuid.UUID]bool{}}
+	targetID := uuid.New()
+	disp := &offlineDispatcher{fail: true, localConns: map[uuid.UUID]bool{targetID: true}}
 	svc := reaperService(disp, store, newFakePipelineRunStore())
 
-	targetID := uuid.New()
 	jobID := pendingJob(t, store, uuid.New(), targetID)
 
-	// Two consecutive offline rounds.
-	for i := 0; i < 2; i++ {
-		if err := svc.tryDeliver(context.Background(), jobID); !errors.Is(err, gateway.ErrNoRunner) {
-			t.Fatalf("round %d: want ErrNoRunner, got %v", i, err)
+	for i := 0; i < 3; i++ {
+		if err := svc.tryDeliver(context.Background(), jobID); err != nil {
+			t.Fatalf("round %d: notify must never error, got %v", i, err)
 		}
 		j := store.mustGet(t, jobID)
 		if j.State != models.DispatchJobPending {
-			t.Fatalf("round %d: offline job must return to pending, state=%s", i, j.State)
+			t.Fatalf("round %d: job must stay pending, state=%s", i, j.State)
 		}
 		if j.Attempts != 0 {
-			t.Fatalf("round %d: offline round must not consume budget, attempts=%d", i, j.Attempts)
+			t.Fatalf("round %d: notify round must not consume budget, attempts=%d", i, j.Attempts)
 		}
-	}
-
-	// One genuine failure must land the job in failed with the budget consumed.
-	genuine := &genuineFailDispatcher{offlineDispatcher{localConns: map[uuid.UUID]bool{}}}
-	svc.dispatcher = genuine
-	if err := svc.tryDeliver(context.Background(), jobID); err == nil {
-		t.Fatal("genuine failure must surface")
-	}
-	j := store.mustGet(t, jobID)
-	if j.State != models.DispatchJobFailed || j.Attempts != 1 {
-		t.Fatalf("genuine failure must consume exactly one attempt, state=%s attempts=%d", j.State, j.Attempts)
 	}
 }

@@ -28,20 +28,17 @@ func pendingJob(t *testing.T, store *fakeDispatchStore, runID, targetID uuid.UUI
 	return store.all()[len(store.all())-1].ID
 }
 
-// TestPendingDeliveryPumpDeliversLocalConn: the replica holding the target's
-// connection delivers the pending job within one pump tick.
-func TestPendingDeliveryPumpDeliversLocalConn(t *testing.T) {
+// TestPendingDeliveryPumpSignalsLocalConn: the replica holding the target's
+// connection emits the "work is waiting" signal for the pending job within
+// one pump tick. The job itself stays pending — the claim path owns the
+// dispatched terminal state (§2.6 notify/claim switch).
+func TestPendingDeliveryPumpSignalsLocalConn(t *testing.T) {
 	store := newFakeDispatchStore()
-	disp := &offlineDispatcher{localConns: map[uuid.UUID]bool{}}
+	targetID := uuid.New()
+	disp := &offlineDispatcher{localConns: map[uuid.UUID]bool{targetID: true}}
 	svc := newTestService(disp, store)
 
-	targetID := uuid.New()
-	runID := uuid.New()
-	jobID := pendingJob(t, store, runID, targetID)
-
-	disp.mu.Lock()
-	disp.localConns[targetID] = true
-	disp.mu.Unlock()
+	jobID := pendingJob(t, store, uuid.New(), targetID)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -49,12 +46,15 @@ func TestPendingDeliveryPumpDeliversLocalConn(t *testing.T) {
 
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		j := store.mustGet(t, jobID)
-		if j.State == models.DispatchJobDispatched {
+		if disp.count() == 1 {
+			j := store.mustGet(t, jobID)
+			if j.State != models.DispatchJobPending {
+				t.Fatalf("pump signal must not mutate the job (claim owns terminal state), state=%s", j.State)
+			}
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("pending job not delivered by connection-owning replica, state=%s", j.State)
+			t.Fatalf("pending job not signalled by connection-owning replica, notifies=%d", disp.count())
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

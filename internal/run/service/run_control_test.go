@@ -14,39 +14,21 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 )
 
-// controlDispatcher records the rerun / cancel payloads the service pushes and
-// can be toggled offline to exercise the ErrNoRunner branch.
+// controlDispatcher was the push-path recorder for rerun / cancel payloads;
+// since the §2.6 notify/claim switch control commands ride the durable queue
+// and the dispatcher interface only carries the notify signal, so the fake
+// reduces to the two required methods.
 type controlDispatcher struct {
 	rerun  *runnerapi.RerunTaskPayload
 	cancel *runnerapi.CancelPipelineRunPayload
 	fail   error
 }
 
-func (d *controlDispatcher) Dispatch(context.Context, uuid.UUID, *runnerapi.ApplyPipelineRunPayload) error {
+func (d *controlDispatcher) NotifyJobs(context.Context, uuid.UUID) error {
 	return nil
 }
 
 func (d *controlDispatcher) HasLocalConn(uuid.UUID) bool { return false }
-func (d *controlDispatcher) Approve(context.Context, uuid.UUID, *runnerapi.ApproveTaskPayload) error {
-	return nil
-}
-func (d *controlDispatcher) RolloutControl(context.Context, uuid.UUID, *runnerapi.RolloutControlPayload) error {
-	return nil
-}
-func (d *controlDispatcher) RerunTask(_ context.Context, _ uuid.UUID, p *runnerapi.RerunTaskPayload) error {
-	if d.fail != nil {
-		return d.fail
-	}
-	d.rerun = p
-	return nil
-}
-func (d *controlDispatcher) CancelPipelineRun(_ context.Context, _ uuid.UUID, p *runnerapi.CancelPipelineRunPayload) error {
-	if d.fail != nil {
-		return d.fail
-	}
-	d.cancel = p
-	return nil
-}
 
 // taskRunStoreWithTask returns a TaskRun for any name so the rerun precondition
 // (task belongs to the run) is satisfied.

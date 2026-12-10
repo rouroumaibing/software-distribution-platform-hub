@@ -207,13 +207,14 @@ func newFullTestService(disp Dispatcher, store DispatchJobStore) *PipelineRunSer
 }
 
 // TestTriggerFanoutCreatesOneRunPerTarget: a trigger with TargetIDs fans
-// out to one independent run per environment, each delivered to its target.
+// out to one independent run per environment, each signalled to its target
+// (job payloads are claimed by the Runner over HTTP; jobs stay pending).
 func TestTriggerFanoutCreatesOneRunPerTarget(t *testing.T) {
 	store := newFakeDispatchStore()
-	disp := &fakeDispatcher{fail: false}
+	c1, c2 := uuid.New(), uuid.New()
+	disp := &fakeDispatcher{fail: false, localConns: map[uuid.UUID]bool{c1: true, c2: true}}
 	svc := newFullTestService(disp, store)
 
-	c1, c2 := uuid.New(), uuid.New()
 	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{
 		TargetIDs:   []uuid.UUID{c1, c2},
 		TriggeredBy: "tester",
@@ -229,7 +230,7 @@ func TestTriggerFanoutCreatesOneRunPerTarget(t *testing.T) {
 		t.Fatalf("expected 2 dispatch jobs, got %d", len(jobs))
 	}
 	if disp.count() != 2 {
-		t.Fatalf("expected 2 dispatches (one per target), got %d", disp.count())
+		t.Fatalf("expected 2 notify signals (one per target), got %d", disp.count())
 	}
 	seen := map[uuid.UUID]bool{}
 	for _, r := range runs {
@@ -239,8 +240,8 @@ func TestTriggerFanoutCreatesOneRunPerTarget(t *testing.T) {
 		t.Fatalf("runs not assigned to both targets: %v", runs)
 	}
 	for _, j := range jobs {
-		if j.State != models.DispatchJobDispatched {
-			t.Fatalf("job %s should be dispatched, got %s", j.ID, j.State)
+		if j.State != models.DispatchJobPending {
+			t.Fatalf("job %s should stay pending (claim owns the terminal state), got %s", j.ID, j.State)
 		}
 	}
 }
@@ -282,13 +283,18 @@ func TestTriggerFanoutOfflineTargetDoesNotFail(t *testing.T) {
 
 // TestRedispatchDeadJobRetriesAndDelivers: a run whose dispatch job is dead is
 // re-delivered via a fresh job carrying the same payload, and the run is reset
-// from Failed to Pending.
+// from Failed to Pending. The fresh job stays pending and gets its notify
+// signal — the Runner claims the payload over HTTP.
 func TestRedispatchDeadJobRetriesAndDelivers(t *testing.T) {
 	store := newFakeDispatchStore()
-	disp := &fakeDispatcher{fail: false}
+	disp := &fakeDispatcher{}
 	svc := newFullTestService(disp, store)
 
 	runID, targetID := uuid.New(), uuid.New()
+	disp.mu.Lock()
+	disp.fail = false
+	disp.localConns = map[uuid.UUID]bool{targetID: true}
+	disp.mu.Unlock()
 	if err := svc.repo.Create(&models.PipelineRun{ID: runID, TargetID: targetID, Phase: runnerapi.PipelineRunFailed}); err != nil {
 		t.Fatal(err)
 	}
@@ -306,11 +312,11 @@ func TestRedispatchDeadJobRetriesAndDelivers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("redispatch: %v", err)
 	}
-	if job.State != models.DispatchJobDispatched {
-		t.Fatalf("redispatch job should be dispatched, got %s", job.State)
+	if job.State != models.DispatchJobPending {
+		t.Fatalf("redispatch job should stay pending (claim owns the terminal state), got %s", job.State)
 	}
 	if disp.count() != 1 {
-		t.Fatalf("expected 1 dispatch from redispatch, got %d", disp.count())
+		t.Fatalf("expected 1 notify signal from redispatch, got %d", disp.count())
 	}
 	r, err := svc.repo.GetByID(runID)
 	if err != nil {

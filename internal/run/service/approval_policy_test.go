@@ -142,14 +142,16 @@ func itoa64(n int64) string {
 	return string(b)
 }
 
-// recordingDispatcher 记下 Approve 下发的载荷，并可切换为失败。
+// recordingDispatcher 记下 Approve 下发的载荷，并可切换为失败。通知/认领
+// 切换（§2.6）后 Dispatcher 只承载"有活"信号，载荷路由由 claim 按 Kind 完成，
+// 本 fake 只需要 NotifyJobs + HasLocalConn 即满足接口。
 type recordingDispatcher struct {
 	approvals  []*runnerapi.ApproveTaskPayload
 	approveErr error
 	targets    []uuid.UUID
 }
 
-func (d *recordingDispatcher) Dispatch(context.Context, uuid.UUID, *runnerapi.ApplyPipelineRunPayload) error {
+func (d *recordingDispatcher) NotifyJobs(context.Context, uuid.UUID) error {
 	return nil
 }
 
@@ -160,15 +162,6 @@ func (d *recordingDispatcher) Approve(_ context.Context, targetID uuid.UUID, p *
 	}
 	d.approvals = append(d.approvals, p)
 	d.targets = append(d.targets, targetID)
-	return nil
-}
-func (d *recordingDispatcher) RolloutControl(context.Context, uuid.UUID, *runnerapi.RolloutControlPayload) error {
-	return nil
-}
-func (d *recordingDispatcher) RerunTask(context.Context, uuid.UUID, *runnerapi.RerunTaskPayload) error {
-	return nil
-}
-func (d *recordingDispatcher) CancelPipelineRun(context.Context, uuid.UUID, *runnerapi.CancelPipelineRunPayload) error {
 	return nil
 }
 

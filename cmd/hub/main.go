@@ -438,7 +438,7 @@ func main() {
 		}
 		out := make([]gateway.ClaimedJob, 0, len(jobs))
 		for _, j := range jobs {
-			out = append(out, gateway.ClaimedJob{JobID: j.JobID, PipelineRunID: j.PipelineRunID, Payload: j.Payload})
+			out = append(out, gateway.ClaimedJob{JobID: j.JobID, PipelineRunID: j.PipelineRunID, Kind: j.Kind, Payload: j.Payload})
 		}
 		return out, nil
 	})
