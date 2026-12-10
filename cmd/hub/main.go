@@ -518,6 +518,12 @@ func main() {
 	// 且无重连兜底（连接早已建立，DrainTarget 不再触发）——每副本跑泵，
 	// 仅连接持有副本实际推送，standby 零 DB 写。
 	go agentOpSvc.RunPendingDelivery(ctx, cfg.PendingDeliveryInterval)
+	// Target liveness convergence: flips online targets whose WS heartbeat
+	// went silent offline. Clean disconnects already flip via Heartbeat(false)
+	// in the gateway teardown; this loop covers half-open connections, runner
+	// crashes and partitions where nobody calls Heartbeat. 60s = 4 missed
+	// heartbeats (runner ticks every 15s).
+	go targetsvc.RunTargetLiveness(ctx, targetRepo, 30*time.Second, 60*time.Second)
 	// 安装引导（ADR-0002）：配置了对外地址才启用 join-bundle，否则端点 501。
 	if cfg.PublicURL != "" {
 		targetHandler.SetJoinBundle(targetsvc.NewJoinBundleIssuer(

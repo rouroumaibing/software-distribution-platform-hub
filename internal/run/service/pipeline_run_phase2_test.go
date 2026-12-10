@@ -166,15 +166,27 @@ func (fakeTaskTemplateStore) ListByStageID(uuid.UUID) ([]pipelinemodels.Pipeline
 	}}, nil
 }
 
-type fakeTargetStore struct{ status string }
+type fakeTargetStore struct {
+	status    string
+	heartbeat *time.Time
+	targets   []targetmodels.Target // returned by List; overrides status/heartbeat when non-empty
+}
 
 func (f fakeTargetStore) Get(id uuid.UUID) (*targetmodels.Target, error) {
 	// 真实 repo 会把整行（含主键）读回来；fake 必须同样回填 ID，否则
 	// selectTarget 会返回零值 UUID，让"已解析出的 target"在下游变成空 —— 生产强
 	// 审批（B-11）按 target 判生产环境，就会因为这个假阴性被静默跳过。
-	return &targetmodels.Target{ID: id, Status: f.status}, nil
+	for i := range f.targets {
+		if f.targets[i].ID == id {
+			return &f.targets[i], nil
+		}
+	}
+	return &targetmodels.Target{ID: id, Status: f.status, LastHeartbeatAt: f.heartbeat}, nil
 }
 func (f fakeTargetStore) List(p common.Pagination) ([]targetmodels.Target, int64, error) {
+	if f.targets != nil {
+		return f.targets, int64(len(f.targets)), nil
+	}
 	return nil, 0, nil
 }
 
