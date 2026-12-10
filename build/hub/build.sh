@@ -341,42 +341,50 @@ function pull_keycloak_image(){
 # 引用的 repo/tag 同源），部署用例 ensure_bundle_images 按文件名解析备货。
 # 真源 = runner 仓 internal/agentops/handler.go DefaultImage / DefaultKubectlImage，
 # 换 tag/换源时两处同步（此处默认值 + runner 常量）。
-#   - busybox 必备（exec 核心路径）：拉不到且无本地缓存即构建失败（fail-closed，
-#     同 keycloak 先例）；拉取源默认 docker.io 官方镜像，受限网络经
-#     SDP_AGENT_BUSYBOX_IMAGE 指向可达镜像源，或直接复用节点 k8s.io ns 缓存。
-#   - kubectl 尽力备货（best-effort）：自升级 chart 默认关闭（runner.selfUpgrade.
-#     enabled=false），缺失仅告警不阻断构建。
-SDP_AGENT_BUSYBOX_IMAGE="${SDP_AGENT_BUSYBOX_IMAGE:-docker.io/library/busybox:1.36}"
-SDP_AGENT_KUBECTL_IMAGE="${SDP_AGENT_KUBECTL_IMAGE:-docker.io/library/bitnami/kubectl:1.30}"
+# 两镜像均必备（busybox = exec 核心路径；kubectl = 自升级 Job + TaskRun 兜底
+# 镜像）：全部源拉取失败且无 k8s.io 缓存即构建失败（fail-closed，同 keycloak
+# 先例）。拉取链 = SWR 受控镜像源 → 公网 registry → 节点 k8s.io ns 缓存：
+# SWR 为链上一源而非必配主源——未 mirror 时自动落到公网，构建不因 mirror
+# 缺位而失败；sdp-2026 仓库镜像需一次性 docker/nerdctl login 后 push。
+# bitnami 是组织命名空间（无 library 前缀），kubectl 公网引用为
+# docker.io/bitnami/kubectl。受限网络经 SDP_AGENT_*_IMAGE 覆盖整条链
+# （空格分隔多源）。
+SDP_AGENT_BUSYBOX_IMAGE="${SDP_AGENT_BUSYBOX_IMAGE:-swr.cn-north-4.myhuaweicloud.com/sdp-2026/busybox:1.36 docker.io/library/busybox:1.36}"
+SDP_AGENT_KUBECTL_IMAGE="${SDP_AGENT_KUBECTL_IMAGE:-swr.cn-north-4.myhuaweicloud.com/sdp-2026/kubectl:1.30 docker.io/bitnami/kubectl:1.30}"
 AGENTOPS_BUSYBOX_REF="harbor.sdpworkflow.com/sdp/busybox:1.36"
 AGENTOPS_KUBECTL_REF="harbor.sdpworkflow.com/sdp/kubectl:1.30"
 
 function stock_agentop_image(){
-    local required="$1" ref="$2" src="$3" tarpath="$4"
-    echo "== stock agentops image: ${ref} (pull src: ${src}) =="
+    local required="$1" ref="$2" srcs="$3" tarpath="$4"
+    echo "== stock agentops image: ${ref} (pull srcs: ${srcs}) =="
     if [ -f "${tarpath}" ]; then
         echo "  tar already present, skip."
         return 0
     fi
     if ! sdp_inspect "${ref}" > /dev/null 2>&1; then
-        # 引用不在本地：先试拉取源；再兜底 k8s.io ns 缓存（k8s 节点此前拉过的
-        # 镜像在 containerd k8s.io namespace，pull 源不可达时零外网补货）。
-        if ! sdp_pull "${src}" 2>/dev/null; then
-            echo "  pull ${src} failed, try k8s.io namespace cache fallback"
-        fi
-        if sdp_inspect "${src}" > /dev/null 2>&1; then
-            sdp_tag "${src}" "${ref}"
-        elif [ "${SDP_RUNTIME}" = "nerdctl" ] && nerdctl -n k8s.io image inspect "${ref}" > /dev/null 2>&1; then
+        # 引用不在本地：按链序逐源拉取（SWR → 公网）；全链失败再兜底 k8s.io
+        # ns 缓存（k8s 节点此前拉过的镜像在 containerd k8s.io namespace，
+        # 外网全不可达时零外网补货）。
+        local src pulled=""
+        for src in ${srcs}; do
+            if sdp_pull "${src}" 2>/dev/null; then
+                sdp_tag "${src}" "${ref}"
+                pulled="yes"
+                break
+            fi
+            echo "  pull ${src} failed, try next source"
+        done
+        if [ "${pulled}" != "yes" ] && [ "${SDP_RUNTIME}" = "nerdctl" ] && nerdctl -n k8s.io image inspect "${ref}" > /dev/null 2>&1; then
             nerdctl -n k8s.io image save -o "${tarpath}" "${ref}"
             echo "  stocked from k8s.io cache: ${tarpath}"
             return 0
         fi
         if ! sdp_inspect "${ref}" > /dev/null 2>&1; then
             if [ "${required}" = "yes" ]; then
-                echo "agentops image stock failed: ${ref} unavailable (pull src ${src}, no k8s.io cache)" >&2
+                echo "agentops image stock failed: ${ref} unavailable (srcs: ${srcs}, no k8s.io cache)" >&2
                 exit 1
             fi
-            echo "  WARN: ${ref} not stocked (optional; self-upgrade disabled by default), continuing." >&2
+            echo "  WARN: ${ref} not stocked, continuing." >&2
             return 0
         fi
     fi
@@ -441,6 +449,6 @@ build_hub
 build_hub_docker_image
 pull_keycloak_image
 stock_agentop_image yes "${AGENTOPS_BUSYBOX_REF}" "${SDP_AGENT_BUSYBOX_IMAGE}" "${OUTPUTDIR}/images/sdp/busybox-1.36.tar"
-stock_agentop_image no "${AGENTOPS_KUBECTL_REF}" "${SDP_AGENT_KUBECTL_IMAGE}" "${OUTPUTDIR}/images/sdp/kubectl-1.30.tar"
+stock_agentop_image yes "${AGENTOPS_KUBECTL_REF}" "${SDP_AGENT_KUBECTL_IMAGE}" "${OUTPUTDIR}/images/sdp/kubectl-1.30.tar"
 charts_pack
 pack
