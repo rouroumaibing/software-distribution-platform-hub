@@ -39,7 +39,7 @@
 | `db` / `config` / `common` | AutoMigrate（**只加不删**）、环境变量装配、响应壳/CRUD 泛型注册 |
 
 - **schema SSOT = AutoMigrate + `migrations/`**：列新增交给 AutoMigrate；删列/改名/列宽变更写 `migrations/*.sql`（幂等，现库需手工 `kubectl exec postgres -- psql` 执行）。
-- **agent op 全链路（2026-09-23 第十八批 §16.5）**：`exec` 创建即经 gateway WS 派发（`cmd/hub/agentop_dispatcher.go` 组装 payload；kubeconfig-access 环境在此解密凭据下发），runner `internal/agentops` 在目标集群建 Job 执行、`agent_op_status/log` 回传；输出落 `agent_op_logs`，SSE = `GET /agent-ops/:id/stream`（重放+增量），轮询兜底 `GET /agent-ops/:id`。`install` / `upgrade` **留守 queued 不派发**——执行器依赖 §9.9 bootstrap 流程（独立特性，裁定见 plan §16.5）。
+- **agent op 全链路（2026-09-23 第十八批 §16.5）**：`exec` 创建即发出 claim 通知、`upgrade` 审批通过后同样（`cmd/hub/agentop_payload_assembler.go` 在 claim 时组装 payload；kubeconfig-access 环境在此解密凭据下发），runner 经 HTTP claim 领取（Kind=`agent_op`，coordination §2.6）、`internal/agentops` 在目标集群建 Job 执行、`agent_op_status/log` 回传；输出落 `agent_op_logs`，SSE = `GET /agent-ops/:id/stream`（重放+增量），轮询兜底 `GET /agent-ops/:id`。`install` **留守 queued**——经 enroll 对账完成（§9.9）。
 - `internal/coordination/` 的分片队列（`ShardQueue` / `ShardSource` / `AttachWorkload`）当前未挂接到主路径，仅测试调用；阅读主链路时可跳过。
 
 ## 运行时配置（环境变量，`internal/config`）
