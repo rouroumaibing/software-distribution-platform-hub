@@ -200,7 +200,7 @@ data:
           "consentRequired": false,
           "redirectUris": [],
           "webOrigins": [],
-          "secret": "d28ad699e2a1bc1955f573cb73e80dc0df3c38d1fc18de62",
+          "secret": {{ required "auth.adminClientSecret is required (sdp-backend client secret, single source of truth)" .Values.auth.adminClientSecret | quote }},
           "protocol": "openid-connect",
           "attributes": {
             "post.logout.redirect.uris": "+"
