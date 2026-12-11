@@ -2084,7 +2084,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "subject": {
-                    "description": "Subject is the authenticated principal (Keycloak sub / dev user) —\nsame stable identity every binding keys on.",
+                    "description": "Subject is the authenticated principal (Keycloak sub) —\nsame stable identity every binding keys on.",
                     "type": "string"
                 },
                 "updatedAt": {

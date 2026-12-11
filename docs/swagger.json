@@ -2018,7 +2018,7 @@
                     "type": "boolean"
                 },
                 "approver": {
-                    "description": "Approver optionally overrides the identity recorded on the Runner;\ndefaults to the authenticated user (or the dev user in dev mode).",
+                    "description": "Approver optionally overrides the identity recorded on the Runner;\ndefaults to the authenticated user.",
                     "type": "string"
                 },
                 "reason": {
@@ -2039,7 +2039,7 @@
                     "type": "string"
                 },
                 "operator": {
-                    "description": "Operator optionally overrides the identity recorded on the Runner;\ndefaults to the authenticated user (or the dev user in dev mode).",
+                    "description": "Operator optionally overrides the identity recorded on the Runner;\ndefaults to the authenticated user.",
                     "type": "string"
                 },
                 "reason": {
@@ -2078,7 +2078,7 @@
                     "type": "string"
                 },
                 "subject": {
-                    "description": "Subject is the authenticated principal (Keycloak sub / dev user) —\nsame stable identity every binding keys on.",
+                    "description": "Subject is the authenticated principal (Keycloak sub) —\nsame stable identity every binding keys on.",
                     "type": "string"
                 },
                 "updatedAt": {
