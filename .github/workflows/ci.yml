@@ -13,6 +13,8 @@ on:
     paths-ignore: ['docs/**', '**/*.md', 'assets/**']
   pull_request:
     paths-ignore: ['docs/**', '**/*.md', 'assets/**']
+  # 手动触发：docs-only 提交被 paths-ignore 跳过时，可经此补跑当前 tip 的验证
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
