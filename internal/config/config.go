@@ -10,20 +10,19 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/db"
 )
 
-// AuthMode selects how the hub authenticates API callers. It is an explicit
-// runtime mode, not a side effect of an unrelated URL being empty.
+// AuthMode selects how the hub authenticates API callers. "oidc" is the only
+// valid value; the hub has no unauthenticated mode.
 type AuthMode string
 
 const (
 	// AuthModeOIDC verifies bearer tokens against the configured Keycloak issuer.
 	AuthModeOIDC AuthMode = "oidc"
-	// AuthModeDev skips OIDC verification (local development only).
-	AuthModeDev AuthMode = "dev"
 )
 
 // Config holds every runtime tunable for the hub. Values come from env vars
 // with the defaults shown below, so a local `go run ./cmd/hub` works with
-// zero configuration: Postgres on localhost and OIDC auth disabled (dev).
+// zero configuration beyond Postgres on localhost and the Keycloak settings
+// Validate requires.
 type Config struct {
 	// Addr is the host:port the HTTP + gateway server listens on.
 	Addr string
@@ -47,11 +46,11 @@ type Config struct {
 	GatewayToken string
 	// DBDSN is the Postgres connection string.
 	DBDSN string
-	// AuthMode is the explicit authentication mode (oidc|dev). When unset,
-	// Load derives it from KeycloakIssuer so existing deployments keep their
-	// current behavior (issuer empty => dev).
+	// AuthMode is the explicit authentication mode; only "oidc" is valid and
+	// unset is equivalent.
 	AuthMode AuthMode
-	// KeycloakIssuer is the OIDC issuer URL. Empty in dev mode.
+	// KeycloakIssuer is the OIDC issuer URL. Required: Validate fails when
+	// it is empty.
 	KeycloakIssuer string
 	// KeycloakRedirectURI is the console OIDC redirect URI handed to the BFF
 	// session layer. Empty lets the auth setup derive it.
@@ -68,8 +67,9 @@ type Config struct {
 	// service account to create org carrier groups (/org:<slug>) in Keycloak.
 	// Defaults to "sdp-backend" when a secret is configured.
 	KeycloakAdminClientID string
-	// KeycloakAdminClientSecret is the sdp-backend client secret. Empty disables
-	// group provisioning (dev mode): the hub stays a passive Resource Server.
+	// KeycloakAdminClientSecret is the sdp-backend client secret. Required:
+	// Validate fails when it is empty — it feeds org carrier-group
+	// provisioning, the BFF login flow and the directory proxy.
 	KeycloakAdminClientSecret string
 	// LoginModeSeed is the initial protocol-layer login mode (default|keycloak)
 	// seeded into the DB on first boot; subsequent switches persist in the DB
@@ -457,14 +457,12 @@ func Load() *Config {
 	}
 }
 
-// parseAuthMode resolves the auth mode: explicit SDP_AUTH_MODE wins; without
-// it, dev mode when no Keycloak issuer is configured, OIDC otherwise.
+// parseAuthMode resolves the explicit auth mode override; only "oidc" is a
+// valid value. Unset is equivalent to oidc — the hub has no unauthenticated
+// mode, and Validate fails closed when KEYCLOAK_ISSUER is missing.
 func parseAuthMode() AuthMode {
 	mode := AuthMode(strings.TrimSpace(getenv("SDP_AUTH_MODE", "")))
 	if mode == "" {
-		if os.Getenv("KEYCLOAK_ISSUER") == "" {
-			return AuthModeDev
-		}
 		return AuthModeOIDC
 	}
 	return mode
@@ -489,11 +487,16 @@ func parseCORSOrigins() []string {
 func (c *Config) Validate() error {
 	var errs []string
 	errs = append(errs, c.parseIssues...)
-	if m := c.EffectiveAuthMode(); m != AuthModeOIDC && m != AuthModeDev {
-		errs = append(errs, fmt.Sprintf("SDP_AUTH_MODE=%q: want %q or %q", m, AuthModeOIDC, AuthModeDev))
+	if m := c.EffectiveAuthMode(); m != AuthModeOIDC {
+		errs = append(errs, fmt.Sprintf("SDP_AUTH_MODE=%q: only %q is supported", m, AuthModeOIDC))
 	}
-	if c.EffectiveAuthMode() == AuthModeOIDC && c.KeycloakIssuer == "" {
-		errs = append(errs, "oidc auth mode requires KEYCLOAK_ISSUER")
+	// Fail-closed: auth is unconditionally wired, so a missing issuer is a
+	// startup failure, never a silent fallback to an unauthenticated mode.
+	if c.KeycloakIssuer == "" {
+		errs = append(errs, "KEYCLOAK_ISSUER is required")
+	}
+	if c.KeycloakAdminClientSecret == "" {
+		errs = append(errs, "KEYCLOAK_ADMIN_CLIENT_SECRET is required (org carrier-group sync, BFF login, directory proxy)")
 	}
 	if c.AuditLogRetentionDays < 0 || c.RunLogRetentionDays < 0 ||
 		c.ArtifactVersionRetention < 0 || c.RetentionGCBatch < 0 {
@@ -520,22 +523,11 @@ func (c *Config) DBConfig() db.Config {
 	}
 }
 
-// EffectiveAuthMode returns the normalized mode. Load derives it from
-// KeycloakIssuer when SDP_AUTH_MODE is unset, so existing deployments need no
-// extra env var.
+// EffectiveAuthMode returns the normalized mode; "oidc" is the only value it
+// can produce.
 func (c *Config) EffectiveAuthMode() AuthMode {
 	if c.AuthMode != "" {
 		return c.AuthMode
 	}
-	if c.KeycloakIssuer == "" {
-		return AuthModeDev
-	}
 	return AuthModeOIDC
 }
-
-// OIDCEnabled reports whether OIDC verification is active.
-func (c *Config) OIDCEnabled() bool { return c.EffectiveAuthMode() == AuthModeOIDC }
-
-// AuthDisabled is a compatibility wrapper kept for callers outside the
-// startup path. Business decisions use the explicit AuthMode fields.
-func (c *Config) AuthDisabled() bool { return !c.OIDCEnabled() }

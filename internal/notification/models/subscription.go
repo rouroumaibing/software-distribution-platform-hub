@@ -13,7 +13,7 @@ import (
 // （聚合型、无需订阅），企业 IM 经 webhook URL（飞书/钉钉/Slack 兼容入口）
 // 接入，不新增渠道适配器枚举。
 type Subscription struct {
-	// Subject is the authenticated principal (Keycloak sub / dev user) —
+	// Subject is the authenticated principal (Keycloak sub) —
 	// same stable identity every binding keys on.
 	Subject string `gorm:"size:256;primaryKey" json:"subject"`
 

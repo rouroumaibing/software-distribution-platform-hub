@@ -164,7 +164,7 @@ func (h *PipelineVersionHandler) Rollback(c *gin.Context) {
 	if !ok {
 		return
 	}
-	// 记录主体用 token 的 `sub`（D3 主体语义）；dev 模式下退回空串，不伪造身份。
+	// 记录主体用 token 的 `sub`（D3 主体语义）；无主体时退回空串，不伪造身份。
 	by, _ := middleware.CurrentSubject(c)
 	res, err := h.svc.Rollback(pipelineID, version, by)
 	if err != nil {

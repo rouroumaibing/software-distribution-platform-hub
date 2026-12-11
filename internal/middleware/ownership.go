@@ -48,8 +48,7 @@ type OrgAliasResolver interface {
 //
 // Like RequirePermission it runs against the *component* that owns the route's
 // resource, so pipelines and runs inherit their component's ownership instead
-// of needing their own rows. In dev mode (auth disabled) main.go does not
-// install it at all — the same escape hatch every other authz check uses.
+// of needing their own rows.
 func RequireResourceOwnership(checker OwnershipChecker, orgs OrgAliasResolver, loc ResourceLocator, req Requirement) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id, err := resourceID(c, req.Param)

@@ -23,7 +23,7 @@ type ProductionPolicy interface {
 }
 
 // SetProductionPolicy wires the 生产强审批 guard (B-11). Optional: nil means
-// "no platform-level production policy" — 与鉴权默认关闭时管理面裸挂同一口径，
+// "no platform-level production policy" — 与管理面无对应策略时同一口径，
 // 不在未装配时静默放行任何本该拒绝的请求（因为根本没有策略可查）。
 func (s *PipelineRunService) SetProductionPolicy(p ProductionPolicy) { s.productionPolicy = p }
 

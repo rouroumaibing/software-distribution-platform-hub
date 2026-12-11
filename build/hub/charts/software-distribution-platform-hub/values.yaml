@@ -54,9 +54,10 @@ gateway:
   path: /gateway/ws
   token: sdp-dev-token-2026
 
-# 鉴权（hub 侧 OIDC 校验）：键名与 console chart 的 auth.* 对齐 —— 同一套值同时喂两端，避免 issuer 漂移。
-# keycloakIssuerUrl 置空 => KEYCLOAK_ISSUER 为空 => hub 走 dev 模式、不挂鉴权中间件（当前默认）。
-# 打开时必须与 console 的 VITE_KEYCLOAK_ISSUER_URL 完全一致：hub 校验 token 的 iss（来源）与 azp（客户端）。
+# 鉴权（hub 侧 OIDC 校验，恒开 + fail-closed）：键名与 console chart 的 auth.* 对齐 ——
+# 同一套值同时喂两端，避免 issuer 漂移。keycloakIssuerUrl / adminClientSecret 必填：
+# hub 启动即 Validate（缺任一 fail-fast），本 chart 模板亦 required（缺任一 helm install 失败）。
+# issuer 必须与 console 的 VITE_KEYCLOAK_ISSUER_URL 完全一致：hub 校验 token 的 iss（来源）与 azp（客户端）。
 # 取值即 realm 的公开地址，例：https://www.sdpworkflow.com/keycloak/realms/sdp（末尾斜杠会被模板去掉）。
 auth:
   keycloakIssuerUrl: ""
@@ -66,9 +67,9 @@ auth:
   # hub 自有资源客户端（realm 预置里的 sdp-backend）；API bearer/azp 校验以此客户端为准
   # （AUTH-ARCHITECTURE §2.1 / D2）。与 login client（sdp-console）刻意不同。
   resourceClientId: "sdp-backend"
-  # hub 用 sdp-backend service account 调 Keycloak Admin API（org 载体组预置）。
+  # hub 用 sdp-backend service account 调 Keycloak Admin API（org 载体组预置 + BFF 登录 + 目录代理）。
   # 取值须与 realm 预置里 sdp-backend 的 secret 字面量一致（keycloak-realm-configmap.yaml）。
-  # 置空 => issuer 打开时也只告警不建组（cmd/hub main()）。生产改 valueFrom secretKeyRef。
+  # 生产改 valueFrom secretKeyRef。
   adminClientSecret: ""
   # dev-only 脚手架：issuer 走自签证书（本地 cert-create.sh 的 sdp-local-ca）时，挂该 secret 的
   # ca.crt 到 /etc/sdp-ca 并设 SSL_CERT_FILE。生产用公共 CA，留空。
@@ -242,7 +243,7 @@ alerting:
     labels: {}
 
 # Keycloak 子 chart：官方 codecentric/keycloakx 7.3.2 / appVersion 26.7.4（干净通用版，非华为 CCE fork），
-# 已 vendor 进 charts/keycloak（固定版本，随 hub 一并安装）；console 本期仍 authDisabled，keycloak 先随 hub 起好。
+# 已 vendor 进 charts/keycloak（固定版本，随 hub 一并安装）。
 # 值结构透传 keycloakx chart（子 chart 作用域即 keycloak.*）；DB 接本平台 postgres（sdp-workflow）。
 keycloak:
   # 私有 registry 拉取凭据，透传 keycloakx 子 chart 的顶层 imagePullSecrets。

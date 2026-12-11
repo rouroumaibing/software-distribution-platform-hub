@@ -2024,7 +2024,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "approver": {
-                    "description": "Approver optionally overrides the identity recorded on the Runner;\ndefaults to the authenticated user (or the dev user in dev mode).",
+                    "description": "Approver optionally overrides the identity recorded on the Runner;\ndefaults to the authenticated user.",
                     "type": "string"
                 },
                 "reason": {
@@ -2045,7 +2045,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "operator": {
-                    "description": "Operator optionally overrides the identity recorded on the Runner;\ndefaults to the authenticated user (or the dev user in dev mode).",
+                    "description": "Operator optionally overrides the identity recorded on the Runner;\ndefaults to the authenticated user.",
                     "type": "string"
                 },
                 "reason": {

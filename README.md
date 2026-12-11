@@ -48,10 +48,10 @@
 | --- | --- | --- |
 | `DB_DSN` | `postgres://postgresql:postgresql%40123@localhost:5432/CMDB?sslmode=disable`（口令含 `@` 等保留字符须按 URL 编码，如 `%40`） | Postgres 连接串 |
 | `HUB_ADDR` | `:8080` | 监听地址（部署态为 TLS：wss/https 同端口 8080；证书由 chart 经 `hub-tls` 注入 `TLSCertFile`/`TLSKeyFile`，未配置则回退明文） |
-| `SDP_AUTH_MODE` | 按 `KEYCLOAK_ISSUER` 派生 | 显式鉴权模式 `oidc\|dev`；未设置时 issuer 为空 ⇒ dev。启动日志打印生效模式 |
-| `KEYCLOAK_ISSUER` | **空** | 空且 `SDP_AUTH_MODE` 未设置 ⇒ dev 模式（auth 中间件与 org 组预置同时关闭）。须与 Keycloak 实际通告的 issuer **一字不差**（KC 26 通告短名 svc、剥默认端口） |
+| `SDP_AUTH_MODE` | 未设置 | 显式鉴权模式，仅 `oidc`（未设置等价）。启动日志打印生效模式 |
+| `KEYCLOAK_ISSUER` | **必填** | 认证恒开（fail-closed）：缺失即启动失败。须与 Keycloak 实际通告的 issuer **一字不差**（KC 26 通告短名 svc、剥默认端口） |
 | `KEYCLOAK_REDIRECT_URI` | 空 | console OIDC 回调地址，交给 BFF session 层 |
-| `KEYCLOAK_CLIENT_ID` / `KEYCLOAK_ADMIN_CLIENT_ID` / `KEYCLOAK_ADMIN_CLIENT_SECRET` | `sdp-console` / `sdp-backend` / 空 | JWT `azp` 校验 / org 组预置的 Admin API 凭据 |
+| `KEYCLOAK_CLIENT_ID` / `KEYCLOAK_ADMIN_CLIENT_ID` / `KEYCLOAK_ADMIN_CLIENT_SECRET` | `sdp-console` / `sdp-backend` / **必填** | JWT `azp` 校验 / org 组预置 + BFF 登录 + 目录代理的 Admin API 凭据（secret 缺失即启动失败） |
 | `ARTIFACT_STORE_SIGN_SECRET` | **空（local 模式必填）** | local 驱动签名 URL 的 HMAC 密钥，独立于 `GATEWAY_TOKEN`；空则 local 模式拒绝启动 |
 | `HUB_AUDIT_LOG_RETENTION_DAYS` / `HUB_RUN_LOG_RETENTION_DAYS` / `HUB_ARTIFACT_VERSION_RETENTION` / `HUB_RETENTION_GC_BATCH` / `HUB_RETENTION_GC_INTERVAL` | `0` | 数据生命周期保留阈值与 GC 周期（秒），`0` = 关闭 |
 | `HUB_RATE_LIMIT_RPS` / `HUB_RATE_LIMIT_BURST` / `HUB_CORS_ORIGINS` | `0` / `2*rps+1` / 空 | 认证接口限流与 CORS 白名单（逗号分隔），空/零 = 不启用 |

@@ -64,7 +64,7 @@ type SessionClearer interface {
 type KeycloakDirectoryHandler struct {
 	kc KeycloakDirectory
 	// cascade deps are optional: wired via WithCascade so the handler can run
-	// in tests or dev mode without them. When present, user/group deletes also
+	// in tests without them. When present, user/group deletes also
 	// clear hub RoleBindings + active sessions (坑2, ACCESS-CONTROL §10).
 	// Interface types (not concrete repositories) so tests inject fakes.
 	platformBindingRepo  SubjectBindingClearer

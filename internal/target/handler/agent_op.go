@@ -48,8 +48,7 @@ func (h *AgentOpHandler) RegisterRoutes(rg *gin.RouterGroup) {
 // ops. These are platform-level management actions (any target's upgrade may
 // be approved/rejected by an ops-role holder), so the caller must mount this
 // group behind RequirePlatformPermission(ops:manage) — exactly like the
-// platformGroup in main.go, which only installs that middleware when auth is
-// on, leaving dev mode (auth==nil) unauthenticated.
+// platformGroup in main.go.
 func (h *AgentOpHandler) RegisterApprovalRoutes(rg *gin.RouterGroup) {
 	rg.GET("/agent-ops", h.ListAll) // 平台级台账，可选 ?status= 过滤（审批中心用 pending_approval）
 	// 通配符统一 :id（gin 禁止同一路径段两个通配符名，:opId 会启动 panic）

@@ -37,7 +37,7 @@ func (h *ComponentRoleHandler) RegisterRoutes(rg *gin.RouterGroup) {
 // RegisterAdminRoutes mounts the **write** surface (B-11 自定义角色).
 //
 // 定义角色是平台级动作 —— 与 `/platform-roles` 同级。所以它挂到
-// `platformGroup`（开启鉴权后要求平台级 `user:manage`），而不是跟 List 一起裸挂：
+// `platformGroup`（要求平台级 `user:manage`），而不是跟 List 一起裸挂：
 // 角色是权限的来源，能改角色就等于能给自己加权限，写端点不能只靠"登录了"。
 func (h *ComponentRoleHandler) RegisterAdminRoutes(rg *gin.RouterGroup) {
 	rg.POST("/component-roles", h.Create)

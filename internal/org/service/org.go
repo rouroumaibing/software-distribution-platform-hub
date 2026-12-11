@@ -18,8 +18,8 @@ import (
 type OrgService struct {
 	orgRepo         *repository.OrgRepository
 	serviceTreeRepo *repository.ServiceTreeRepository
-	// kc is the Keycloak Admin client. When nil (dev mode / no Keycloak admin
-	// secret) org carrier groups are not synced; the hub DB row remains the
+	// kc is the Keycloak Admin client. When nil (tests may pass nil) org
+	// carrier groups are not synced; the hub DB row remains the
 	// source of truth and org creation still succeeds.
 	kc *keycloak.Client
 }
@@ -225,7 +225,7 @@ func (s *OrgService) Update(id uuid.UUID, o *models.Org) error {
 func (s *OrgService) Delete(id uuid.UUID) error {
 	// 平台级管理员权限校验在路由层完成：本方法只经 OrgHandler.RegisterAdminRoutes
 	// 挂载于 platform-admin 路由组（与 componentRoleHandler.RegisterAdminRoutes 同手法），
-	// 该组在 auth 开启时挂 RequirePlatformPermission，dev 模式（auth==nil）下不加守卫——
+	// 该组挂 RequirePlatformPermission——
 	// 与 ACCOUNT-PERMISSION-MODEL §11 步骤 4 的平台守卫收口一致。故此处不重复鉴权。
 	//
 	// 删除语义（DELETE-CONTRACT §6.4 表格 #1）：

@@ -42,10 +42,10 @@ spec:
               value: {{ .Values.gateway.path }}
             - name: GATEWAY_TOKEN
               value: {{ .Values.gateway.token }}
-            # 鉴权（OIDC）：与 console chart 的 auth.* 同源（values.yaml 的 auth 段）。
-            # ISSUER 为空 => hub 关闭鉴权（dev 模式，AuthDisabled() 为真）；打开须与 console 的 issuer 一致。
+            # 鉴权（OIDC，恒开 + fail-closed）：与 console chart 的 auth.* 同源（values.yaml 的 auth 段）。
+            # 两键必填（required）：缺任一 helm install 即失败；issuer 须与 console 的一字不差。
             - name: KEYCLOAK_ISSUER
-              value: {{ .Values.auth.keycloakIssuerUrl | default "" | trimSuffix "/" | quote }}
+              value: {{ required "auth.keycloakIssuerUrl is required (hub auth is fail-closed)" .Values.auth.keycloakIssuerUrl | trimSuffix "/" | quote }}
             - name: KEYCLOAK_CLIENT_ID
               value: {{ .Values.auth.keycloakClientId | default "sdp-console" | quote }}
             # 资源客户端（API bearer/azp 校验以此为准，AUTH-ARCHITECTURE §2.1 / D2）；
@@ -55,13 +55,11 @@ spec:
             # 协议层登录模式种子（AUTH-ARCHITECTURE §2）；空 = default。
             - name: LOGIN_MODE
               value: {{ .Values.auth.loginModeSeed | default "default" | quote }}
-            {{- if and .Values.auth.keycloakIssuerUrl .Values.auth.adminClientSecret }}
-            # hub 以 sdp-backend service account 调 Keycloak Admin API（org 载体组预置，
-            # cmd/hub main()：secret 缺失只告警、跳过组同步）。取值须与 realm 预置里
-            # sdp-backend 的 secret 字面量一致（keycloak-realm-configmap.yaml）。生产改 secretKeyRef。
+            # hub 以 sdp-backend service account 调 Keycloak Admin API（org 载体组预置
+            # + BFF 登录 + 目录代理）。取值须与 realm 预置里 sdp-backend 的 secret 字面量
+            # 一致（keycloak-realm-configmap.yaml）。生产改 valueFrom secretKeyRef。
             - name: KEYCLOAK_ADMIN_CLIENT_SECRET
-              value: {{ .Values.auth.adminClientSecret | quote }}
-            {{- end }}
+              value: {{ required "auth.adminClientSecret is required (hub auth is fail-closed)" .Values.auth.adminClientSecret | quote }}
             {{- if .Values.auth.trustedCASecret }}
             # dev-only 脚手架：issuer 走自签证书（本地 cert-create.sh 的 sdp-local-ca）时，
             # 挂 CA 并用 SSL_CERT_FILE 替换 Go 系统信任池（crypto/x509 在 Linux 上读该变量）。

@@ -113,7 +113,7 @@ func main() {
 	if err := cfg.Validate(); err != nil {
 		applog.Fatalf("hub: invalid configuration: %v", err)
 	}
-	applog.Infof("hub: auth mode=%s (keycloak issuer configured=%t)", cfg.EffectiveAuthMode(), cfg.OIDCEnabled())
+	applog.Infof("hub: auth mode=oidc (issuer=%s)", cfg.KeycloakIssuer)
 
 	gdb, err := db.Open(cfg.DBConfig())
 	if err != nil {
@@ -230,19 +230,10 @@ func main() {
 		applog.Warnf("hub: role→action registry sync failed (continuing): %v", serr)
 	}
 	// Org carrier groups (hierarchical /<slug> + /<slug>/admins model,
-	// ACCESS-CONTROL §11) are provisioned in Keycloak when auth is enabled and
-	// the sdp-backend service-account secret is configured. Without it the hub
-	// stays a passive Resource Server and skips group sync (dev mode).
-	// Provisioning is best-effort everywhere it is used, so a Keycloak outage
-	// never blocks org creation or hub startup.
-	var kcAdmin *keycloak.Client
-	if cfg.OIDCEnabled() {
-		if cfg.KeycloakAdminClientSecret == "" {
-			applog.Warnf("hub: KEYCLOAK_ADMIN_CLIENT_SECRET not set — org carrier groups will not be synced to Keycloak and the directory proxy stays unmounted")
-		} else {
-			kcAdmin = keycloak.NewClient(cfg.KeycloakIssuer, cfg.KeycloakAdminClientID, cfg.KeycloakAdminClientSecret)
-		}
-	}
+	// ACCESS-CONTROL §11) are provisioned in Keycloak with the sdp-backend
+	// service account. Provisioning is best-effort everywhere it is used, so
+	// a Keycloak outage never blocks org creation or hub startup.
+	kcAdmin := keycloak.NewClient(cfg.KeycloakIssuer, cfg.KeycloakAdminClientID, cfg.KeycloakAdminClientSecret)
 	orgSvc := orgsvc.NewOrgService(orgRepo, serviceTreeRepo, kcAdmin)
 	// Startup orchestration (ACCESS-CONTROL §2.2): create the default org with
 	// its admins subgroup + register the bootstrap admin as org manager (L2),
@@ -556,32 +547,26 @@ func main() {
 	releaseHandler := runhandler.NewReleaseHandler(releaseSvc)
 	pkgVerHandler := packageversion.NewHandler(cfg)
 
-	// --- auth (optional) ----------------------------------------------------
-	// The effective AuthMode is logged at startup; OIDC middleware and the
-	// PAT verification chain only run in oidc mode.
-	var auth *middleware.Authenticator
-	// §6.4 PAT：无论鉴权开关都先建好 service —— 令牌管理端点走 scoped 组
-	// （dev 模式裸挂，与全部管理面同口径），PAT 校验链仅在开鉴权时有意义。
-	patSvc := permissionsvc.NewPATService(permbrepo.NewPATRepository(gdb))
-	if !cfg.OIDCEnabled() {
-		applog.Info("hub: dev auth mode — OIDC middleware disabled")
-	} else {
-		auth, err = middleware.NewAuthenticator(ctx, middleware.AuthConfig{
-			IssuerURL: cfg.KeycloakIssuer,
-			ClientID:  cfg.KeycloakResourceClientID,
-		})
-		if err != nil {
-			applog.Fatalf("hub: failed to init authenticator: %v", err)
-		}
-		// PAT bearer（sdp_pat_ 前缀）→ 哈希查表，以属主身份放行。
-		auth.SetPATVerifier(func(rawToken string) (string, error) {
-			row, verr := patSvc.Verify(rawToken)
-			if verr != nil {
-				return "", verr
-			}
-			return row.Subject, nil
-		})
+	// --- auth (unconditionally wired; fail-closed) --------------------------
+	// config.Validate guarantees KEYCLOAK_ISSUER is set, so the OIDC
+	// middleware and the PAT verification chain are always active.
+	auth, err := middleware.NewAuthenticator(ctx, middleware.AuthConfig{
+		IssuerURL: cfg.KeycloakIssuer,
+		ClientID:  cfg.KeycloakResourceClientID,
+	})
+	if err != nil {
+		applog.Fatalf("hub: failed to init authenticator: %v", err)
 	}
+	// §6.4 PAT：令牌管理端点走 scoped 组（与全部管理面同口径）；PAT bearer
+	// （sdp_pat_ 前缀）→ 哈希查表，以属主身份放行。
+	patSvc := permissionsvc.NewPATService(permbrepo.NewPATRepository(gdb))
+	auth.SetPATVerifier(func(rawToken string) (string, error) {
+		row, verr := patSvc.Verify(rawToken)
+		if verr != nil {
+			return "", verr
+		}
+		return row.Subject, nil
+	})
 
 	// --- router -------------------------------------------------------------
 	// One-time backfill: ensure every existing org already has its `/org:<slug>`
@@ -620,15 +605,13 @@ func main() {
 	r.Use(middleware.SecurityHeaders())
 
 	// --- BFF session layer (AUTH-ARCHITECTURE.md) -------------------------
-	// Pre-auth endpoints (/api/v1/auth/*) + session-cookie verification path.
-	// No-op in dev (auth disabled); wiring lives in auth_setup.go.
+	// Pre-auth endpoints (/api/v1/auth/*) + session-cookie verification path;
+	// wiring lives in auth_setup.go.
 	_ = setupBFFAuth(r, gdb, auth, kcAdmin, cfg.KeycloakIssuer, cfg.KeycloakClientID, cfg.KeycloakRedirectURI, loginMode)
 
 	api := r.Group("/api/v1")
 
-	if auth != nil {
-		api.Use(auth.Middleware())
-	}
+	api.Use(auth.Middleware())
 	// UserContext runs after auth and lifts the token's identity dimensions
 	// (subject / display name / groups / orgs) into the request context. It is
 	// pure — no DB, no provisioned row — because hub keeps no user table
@@ -678,13 +661,10 @@ func main() {
 	bindingHandler := permhandler.NewBindingHandler(bindingSvc, componentRepo)
 	bindingHandler.RegisterRoutes(api)
 	// C-10 平台级 RBAC 端点 + §3 / §5.1③ / §6 / §7.2 的四张表端点。
-	// §11 步骤 4 收口：开启鉴权后这些平台级路由要求持有平台级 user:manage
-	// 动作（种子里 `/sdp-admin` 组 → sdp-admin 角色即含该动作）；鉴权关闭
-	// （dev 模式）时仍裸挂，与其余管理面一致。
+	// §11 步骤 4 收口：平台级路由要求持有平台级 user:manage
+	// 动作（种子里 `/sdp-admin` 组 → sdp-admin 角色即含该动作）。
 	platformGroup := api.Group("/")
-	if auth != nil {
-		platformGroup.Use(middleware.RequirePlatformPermission(bindingSvc, permmodels.ActionUserManage))
-	}
+	platformGroup.Use(middleware.RequirePlatformPermission(bindingSvc, permmodels.ActionUserManage))
 	permhandler.NewPlatformRoleHandler(platformRoleSvc).RegisterRoutes(platformGroup)
 	permhandler.NewPlatformRoleBindingHandler(platformBindingSvc).RegisterRoutes(platformGroup)
 	// §5.1 变更窗口 / §6.3 平台设置（平台级 KV）：读挂在平台组同权限；
@@ -715,20 +695,16 @@ func main() {
 	// 目录代理（D3 重估后的管理面，ui-05 §7.14 M1 / ui-09 N-34）：console 的
 	// 用户/组目录选择器与账号管理经 hub 代理 Keycloak Admin REST，前端不持
 	// Admin 凭据。挂本组（user:manage）；/org: 前缀组对代理只读（orgsvc 专属，
-	// handler 侧强制）。KC 未配置（dev 模式 / 无 secret）时不挂载，目录选择器
-	// 退化为手输主体（§7.14 M2 兜底）。
-	if kcAdmin != nil {
-		// 目录代理的删号端点（/keycloak/users/:id、/keycloak/groups/:id）须先
-		// 级联清 hub 绑定与活动会话，否则删除后残留 grant 仍可授权（坑2）。
-		// session.Repository 是 *gorm.DB 的无状态薄包装，这里用同一 gdb 建实例；
-		// setupBFFAuth 里那个实例在其函数作用域内，取不到。
-		permhandler.NewKeycloakDirectoryHandler(kcAdmin).
-			WithCascade(platformBindRepo, bindingRepo, session.NewRepository(gdb)).
-			RegisterRoutes(platformGroup)
-		// realmsettings 管理面（AUTH-ARCHITECTURE §5）：login 模式切换 + IDP CRUD。
-		// 与目录代理同口径：KC 未配置时不挂载。
-		realmsettings.NewHandler(kcAdmin, loginMode).RegisterRoutes(platformGroup)
-	}
+	// handler 侧强制）。
+	// 目录代理的删号端点（/keycloak/users/:id、/keycloak/groups/:id）须先
+	// 级联清 hub 绑定与活动会话，否则删除后残留 grant 仍可授权（坑2）。
+	// session.Repository 是 *gorm.DB 的无状态薄包装，这里用同一 gdb 建实例；
+	// setupBFFAuth 里那个实例在其函数作用域内，取不到。
+	permhandler.NewKeycloakDirectoryHandler(kcAdmin).
+		WithCascade(platformBindRepo, bindingRepo, session.NewRepository(gdb)).
+		RegisterRoutes(platformGroup)
+	// realmsettings 管理面（AUTH-ARCHITECTURE §5）：login 模式切换 + IDP CRUD。
+	realmsettings.NewHandler(kcAdmin, loginMode).RegisterRoutes(platformGroup)
 	// ACCESS-CONTROL §7 / §8 — K8s RBAC 授权层：集群权限 CRUD + kubeconfig
 	// 签发（CSR）+ 吊销（换 subject）。复用环境凭据直连目标集群，hub 不持 CA。
 	// 挂平台组（user:manage）：集群权限是高危平台级动作。
@@ -737,8 +713,7 @@ func main() {
 	k8srbacSvc := k8srbac.NewService(k8srbacRepo, k8srbacResolver)
 	k8srbac.NewClusterPermissionHandler(k8srbacSvc).RegisterRoutes(platformGroup)
 
-	// 协调框架 drain（§4.6）：高危平台级动作，与集群权限同组（user:manage；
-	// dev 模式随组裸挂）。
+	// 协调框架 drain（§4.6）：高危平台级动作，与集群权限同组（user:manage）。
 	if coord != nil {
 		coordination.NewAdminHandler(coord).RegisterRoutes(platformGroup)
 	}
@@ -748,31 +723,26 @@ func main() {
 	// RequireAuditAccess 中间件 + handler 过滤双保险；写入仍由
 	// AuditMiddleware 独占。
 	auditGroup := api.Group("/")
-	if auth != nil {
-		auditGroup.Use(middleware.RequireAuditAccess(bindingSvc, bindingSvc))
-	}
+	auditGroup.Use(middleware.RequireAuditAccess(bindingSvc, bindingSvc))
 	permhandler.NewAuditLogHandler(auditRepo).RegisterRoutes(auditGroup)
 	// B4 平台自升级审批流：upgrade op 入审批闸，
 	// 审批/拒绝是平台级运维动作，要求持有 ops:manage（种子 sdp-admin 已含）。
 	// 读侧（GET /agent-ops 列表、GET /targets/:id/agent-ops、台账 SSE）挂在
 	// 裸 api（与既有 agentOpHandler.RegisterRoutes 一致）；写侧审批动作挂本组。
 	agentOpApprovalGroup := api.Group("/")
-	if auth != nil {
-		agentOpApprovalGroup.Use(middleware.RequirePlatformPermission(bindingSvc, permmodels.ActionOpsManage))
-	}
+	agentOpApprovalGroup.Use(middleware.RequirePlatformPermission(bindingSvc, permmodels.ActionOpsManage))
 	agentOpHandler.RegisterApprovalRoutes(agentOpApprovalGroup)
 	userInfoHandler.RegisterRoutes(api)
 	searchHandler.RegisterRoutes(api)
 	// §9.10 版本矩阵（CM package-versions → env → 只读端点）。
 	pkgVerHandler.RegisterRoutes(api)
 
-	// Component-scoped routes get a RequirePermission wrapper, but only when
-	// auth is enabled; in dev mode they're mounted bare. The locator resolves
-	// the pipeline/run ids some of these routes carry to the component that
-	// owns them, so the binding check runs against the right component
-	// instead of looking a pipeline id up as if it were a component id
-	// (ACCOUNT-PERMISSION-MODEL §10 #14).
-	// 组件作用域路由挂两层守卫（仅开启鉴权时；dev 模式裸挂）。§4 的鉴权链是
+	// Component-scoped routes get a RequirePermission wrapper. The locator
+	// resolves the pipeline/run ids some of these routes carry to the
+	// component that owns them, so the binding check runs against the right
+	// component instead of looking a pipeline id up as if it were a component
+	// id (ACCOUNT-PERMISSION-MODEL §10 #14).
+	// 组件作用域路由挂两层守卫。§4 的鉴权链是
 	// 两段固定顺序，短路语义一致：
 	//   a 段 资源归属（吃 token 的 `/org:<slug>`，查 resource_ownership）
 	//   b 段 RBAC 决策（吃 hub 绑定表，按 token `sub`/组查绑定）
@@ -780,9 +750,6 @@ func main() {
 	// 运行继承其组件的归属 —— 归属只需登记一次，不必每个 pipeline 一行。
 	permLocator := permissionsvc.NewComponentLocator(pipelineRepo, pipelineRunRepo)
 	wrap := func(res middleware.Resource, param, perm string, h gin.HandlerFunc) []gin.HandlerFunc {
-		if auth == nil {
-			return []gin.HandlerFunc{h}
-		}
 		req := middleware.Requirement{Resource: res, Param: param, Permission: perm}
 		return []gin.HandlerFunc{
 			middleware.RequireResourceOwnership(resourceOwnershipSvc, orgRepo, permLocator, req),

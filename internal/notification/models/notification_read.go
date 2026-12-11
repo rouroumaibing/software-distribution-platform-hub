@@ -16,7 +16,7 @@ import (
 // timestamp is a no-op) so a stale client can never re-mark seen items as
 // unread.
 type NotificationRead struct {
-	// Subject is the authenticated principal (Keycloak sub / dev user).
+	// Subject is the authenticated principal (Keycloak sub).
 	Subject string `gorm:"size:256;primaryKey" json:"subject"`
 
 	LastReadAt time.Time `json:"lastReadAt"`

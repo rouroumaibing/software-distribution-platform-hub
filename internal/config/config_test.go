@@ -5,8 +5,9 @@ import (
 	"testing"
 )
 
-func TestLoadDefaultsAndAuthModeDerivation(t *testing.T) {
+func TestValidateRequiresIssuerAndAdminSecret(t *testing.T) {
 	t.Setenv("KEYCLOAK_ISSUER", "")
+	t.Setenv("KEYCLOAK_ADMIN_CLIENT_SECRET", "")
 	t.Setenv("SDP_AUTH_MODE", "")
 	t.Setenv("ARTIFACT_STORE_DRIVER", "")
 	t.Setenv("HUB_AUDIT_LOG_RETENTION_DAYS", "")
@@ -15,22 +16,37 @@ func TestLoadDefaultsAndAuthModeDerivation(t *testing.T) {
 	t.Setenv("HUB_CORS_ORIGINS", "")
 
 	cfg := Load()
-	if got := cfg.EffectiveAuthMode(); got != AuthModeDev {
-		t.Fatalf("empty issuer should derive dev mode, got %q", got)
+	if got := cfg.EffectiveAuthMode(); got != AuthModeOIDC {
+		t.Fatalf("auth mode must always be oidc, got %q", got)
 	}
-	if !cfg.AuthDisabled() || cfg.OIDCEnabled() {
-		t.Fatal("derived dev mode must keep the compatibility wrapper consistent")
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("empty Keycloak settings must fail validation (fail-closed)")
 	}
-	if cfg.AuditLogRetentionDays != 0 || cfg.RetentionGCInterval != 0 || cfg.RateLimitRPS != 0 {
-		t.Fatal("retention and rate-limit values must default to off")
+	if !strings.Contains(err.Error(), "KEYCLOAK_ISSUER") ||
+		!strings.Contains(err.Error(), "KEYCLOAK_ADMIN_CLIENT_SECRET") {
+		t.Fatalf("validation must name both required settings, got %v", err)
 	}
+}
+
+func TestValidateAcceptsFullKeycloakSettings(t *testing.T) {
+	t.Setenv("KEYCLOAK_ISSUER", "https://issuer.example/realms/sdp")
+	t.Setenv("KEYCLOAK_ADMIN_CLIENT_SECRET", "sdp-backend-secret")
+	t.Setenv("SDP_AUTH_MODE", "")
+	t.Setenv("HUB_AUDIT_LOG_RETENTION_DAYS", "")
+	t.Setenv("HUB_RATE_LIMIT_RPS", "")
+	t.Setenv("HUB_RATE_LIMIT_BURST", "")
+	t.Setenv("HUB_CORS_ORIGINS", "")
+
+	cfg := Load()
 	if err := cfg.Validate(); err != nil {
-		t.Fatalf("default config must validate: %v", err)
+		t.Fatalf("full Keycloak settings must validate, got %v", err)
 	}
 }
 
 func TestLoadExplicitOIDCModeAndStrictParsing(t *testing.T) {
 	t.Setenv("KEYCLOAK_ISSUER", "https://issuer.example/realms/sdp")
+	t.Setenv("KEYCLOAK_ADMIN_CLIENT_SECRET", "sdp-backend-secret")
 	t.Setenv("SDP_AUTH_MODE", "oidc")
 	t.Setenv("HUB_AUDIT_LOG_RETENTION_DAYS", "not-an-int")
 	t.Setenv("HUB_RATE_LIMIT_RPS", "4")
@@ -38,8 +54,8 @@ func TestLoadExplicitOIDCModeAndStrictParsing(t *testing.T) {
 	t.Setenv("HUB_CORS_ORIGINS", " https://a.example , https://b.example ")
 
 	cfg := Load()
-	if !cfg.OIDCEnabled() {
-		t.Fatal("explicit oidc mode must enable OIDC")
+	if got := cfg.EffectiveAuthMode(); got != AuthModeOIDC {
+		t.Fatalf("explicit oidc mode must be kept, got %q", got)
 	}
 	if cfg.AuditLogRetentionDays != 0 {
 		t.Fatal("malformed int must fall back to default")
@@ -57,7 +73,8 @@ func TestLoadExplicitOIDCModeAndStrictParsing(t *testing.T) {
 }
 
 func TestValidateRejectsUnknownAuthMode(t *testing.T) {
-	t.Setenv("KEYCLOAK_ISSUER", "")
+	t.Setenv("KEYCLOAK_ISSUER", "https://issuer.example/realms/sdp")
+	t.Setenv("KEYCLOAK_ADMIN_CLIENT_SECRET", "sdp-backend-secret")
 	t.Setenv("SDP_AUTH_MODE", "sso")
 	cfg := Load()
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "SDP_AUTH_MODE") {

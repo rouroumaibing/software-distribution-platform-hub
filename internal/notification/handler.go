@@ -23,8 +23,8 @@ type Handler struct {
 func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
 
 // subjectOf reads the RBAC subject via middleware.CurrentSubject — the same
-// single identity key bindings/audit use (token sub, or the dev pseudo-subject
-// in dev mode). Empty means the identity middleware never ran (public route).
+// single identity key bindings/audit use (token sub). Empty means the identity
+// middleware never ran (public route).
 func subjectOf(c *gin.Context) string {
 	s, _ := middleware.CurrentSubject(c)
 	return s

@@ -27,15 +27,11 @@ import (
 //   - session-cookie verification path on the Authenticator (highest priority,
 //     AUTH-ARCHITECTURE §8; missing/expired cookie falls through to bearer)
 //
-// No-op (returns nil) when auth is disabled (dev, no issuer) or the SA client
-// is absent — the admin REST calls (GetUserByName / ResetPassword /
-// ClearRequiredActions / LogoutAll) need the sdp-backend secret. The grant
-// calls themselves take an explicit loginClientID, so the same SA-tuned Client
-// serves both roles.
+// Auth is unconditionally wired (config.Validate guarantees the issuer and the
+// SA client secret), so this function always mounts the full session layer.
+// The grant calls themselves take an explicit loginClientID, so the same
+// SA-tuned Client serves both roles.
 func setupBFFAuth(r *gin.Engine, gdb *gorm.DB, auth *middleware.Authenticator, kcAdmin *keycloak.Client, issuer, loginClientID, redirectURI string, loginMode auth.LoginModeService) *authhandler.AuthHandler {
-	if auth == nil || kcAdmin == nil {
-		return nil
-	}
 	if err := gdb.AutoMigrate(&session.Session{}); err != nil {
 		applog.Fatalf("hub: session AutoMigrate: %v", err)
 	}

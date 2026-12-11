@@ -318,7 +318,7 @@ type ApprovalDecisionRequest struct {
 	// Approved is true to sign off, false to reject.
 	Approved bool `json:"approved"`
 	// Approver optionally overrides the identity recorded on the Runner;
-	// defaults to the authenticated user (or the dev user in dev mode).
+	// defaults to the authenticated user.
 	Approver string `json:"approver,omitempty"`
 	// Reason is free text for the audit trail (stored by the Runner).
 	Reason string `json:"reason,omitempty"`
@@ -329,7 +329,7 @@ type ApprovalDecisionRequest struct {
 
 // Approve relays an approver's decision for a paused Approval task to the
 // Runner via the gateway. Approver defaults to the current user; the body
-// may override it (e.g. for service accounts or dev mode without SSO).
+// may override it (e.g. for service accounts).
 // Approve godoc
 // @Summary Submit an approval decision for a paused Approval task
 // @Description Relays an approver's decision to the Runner via the gateway. Approver defaults to the current user.
@@ -383,7 +383,7 @@ type RolloutControlRequest struct {
 	// Action is one of pause | promote | rollback.
 	Action string `json:"action"`
 	// Operator optionally overrides the identity recorded on the Runner;
-	// defaults to the authenticated user (or the dev user in dev mode).
+	// defaults to the authenticated user.
 	Operator string `json:"operator,omitempty"`
 	// Reason / Ticket are the structured high-risk-operation context (ui-12
 	// §4.4): promote/rollback are gated on a mandatory reason in the console
