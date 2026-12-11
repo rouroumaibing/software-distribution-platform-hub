@@ -194,15 +194,13 @@ data:
           "publicClient": false,
           "standardFlowEnabled": true,
           "implicitFlowEnabled": false,
-          "directAccessGrantsEnabled": true,
+          "directAccessGrantsEnabled": false,
           "serviceAccountsEnabled": true,
           "bearerOnly": false,
           "consentRequired": false,
-          "redirectUris": [
-            "*"
-          ],
+          "redirectUris": [],
           "webOrigins": [],
-          "secret": "**********",
+          "secret": "d28ad699e2a1bc1955f573cb73e80dc0df3c38d1fc18de62",
           "protocol": "openid-connect",
           "attributes": {
             "post.logout.redirect.uris": "+"
