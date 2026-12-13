@@ -94,7 +94,7 @@ func errPlatformBindingNotFound() *common.APIError {
 //	        local users table (which is being deleted, §12 D3).
 //	group → the token claim verbatim. This realm mounts the groups mapper with
 //	        full.path=true, so every group arrives as "/name" with a leading
-//	        slash; a binding written as "sdp-admins" would silently never
+//	        slash; a binding written as "admins" would silently never
 //	        match. The check turns that silent failure into a 400.
 func NormalizeSubject(subjectType, subjectID string) (string, string, error) {
 	st := strings.TrimSpace(subjectType)

@@ -87,9 +87,9 @@ func TestPlatformBindingCreate_RejectsInvalidSubject(t *testing.T) {
 		{"group missing id", "group", "", "ERR.10400021"},
 		{"unknown type", "robot", "sub-1", "ERR.10400020"},
 		{"empty type", "", "sub-1", "ERR.10400020"},
-		// §5.3 的反例：claim 是 /sdp-admins（full.path=true），写成 sdp-admins
+		// §5.3 的反例：claim 是 /admins（full.path=true），写成 admins
 		// 会**静默不匹配** —— 这里必须变成 400 而不是存下一行永远不生效的绑定。
-		{"group without leading slash", "group", "sdp-admins", "ERR.10400022"},
+		{"group without leading slash", "group", "admins", "ERR.10400022"},
 		// D1 硬约定：/org: 是组织维度，不得作 RBAC 主体（§2.3）。
 		{"group under reserved org prefix", "group", "/org:acme", "ERR.10400023"},
 	}
@@ -117,7 +117,7 @@ func TestPlatformBindingCreate_RejectsInvalidSubject(t *testing.T) {
 func TestPlatformBindingCreate_TrimsSubjectAndPersists(t *testing.T) {
 	for _, tc := range []struct{ st, id, want string }{
 		{"user", "  sub-1  ", "sub-1"},
-		{"group", "/sdp-admin", "/sdp-admin"},
+		{"group", "/admin", "/admin"},
 	} {
 		store := &stubBindingStore{}
 		svc := NewPlatformBindingService(store, stubRoleLookup{found: true})
@@ -219,10 +219,10 @@ func TestPlatformBindingList_RejectsBogusSubjectType(t *testing.T) {
 	}
 
 	// 合法过滤（含空过滤）应透传，且两侧空白被裁掉。
-	if _, err := svc.List(nil, "  group  ", " /sdp-admin "); err != nil {
+	if _, err := svc.List(nil, "  group  ", " /admin "); err != nil {
 		t.Fatalf("合法过滤不应报错：%v", err)
 	}
-	if store.lastList.subjectType != "group" || store.lastList.subjectID != "/sdp-admin" {
+	if store.lastList.subjectType != "group" || store.lastList.subjectID != "/admin" {
 		t.Fatalf("过滤值未裁剪：%+v", store.lastList)
 	}
 }

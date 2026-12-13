@@ -127,7 +127,7 @@ func RequirePermission(checker PermissionChecker, loc ResourceLocator, req Requi
 // RequirePlatformPermission gates the platform-level management routes
 // (roles, bindings, ownership, permission requests). It checks the subject's
 // *global* platform bindings (orgID == nil), which is where the seeded
-// `/sdp-admin` → sdp-admin grant lives; org-scoped platform grants are a
+// `/admin` → admin grant lives; org-scoped platform grants are a
 // follow-up once the org carrier is wired into the token.
 func RequirePlatformPermission(checker PlatformPermissionChecker, permission string) gin.HandlerFunc {
 	return func(c *gin.Context) {

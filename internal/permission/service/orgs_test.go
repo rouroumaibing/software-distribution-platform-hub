@@ -22,7 +22,7 @@ func TestOrgsFromGroups(t *testing.T) {
 	}{
 		{"empty", nil, nil},
 		{"legacy org prefix", []string{"/org:acme", "/org:globex"}, []string{"acme", "globex"}},
-		{"new model: top-level groups are orgs", []string{"/sdp-admin", "/org:acme", "/Engineering"}, []string{"sdp-admin", "acme", "Engineering"}},
+		{"new model: top-level groups are orgs", []string{"/admin", "/org:acme", "/Engineering"}, []string{"admin", "acme", "Engineering"}},
 		{"new model: subgroup resolves to parent org", []string{"/acme/team-a", "/globex/team-b"}, []string{"acme", "globex"}},
 		{"dedupes", []string{"/org:acme", "/org:acme"}, []string{"acme"}},
 		{"skips bare prefix", []string{"/org:"}, nil},

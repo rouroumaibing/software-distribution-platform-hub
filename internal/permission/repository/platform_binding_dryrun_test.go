@@ -62,7 +62,7 @@ func TestPlatformListMatching_ExcludesExpiredGrants(t *testing.T) {
 	repo := NewPlatformRoleBindingRepository(gdb)
 
 	org := uuid.New()
-	if _, err := repo.ListMatching(&org, "sub-1", []string{"/sdp-admin"}); err != nil {
+	if _, err := repo.ListMatching(&org, "sub-1", []string{"/admin"}); err != nil {
 		t.Fatalf("ListMatching: %v", err)
 	}
 	sql := rec.joined()
@@ -117,7 +117,7 @@ func TestPlatformList_KeepsExpiredForManagementView(t *testing.T) {
 	repo := NewPlatformRoleBindingRepository(gdb)
 
 	org := uuid.New()
-	if _, err := repo.List(&org, "group", "/sdp-admin"); err != nil {
+	if _, err := repo.List(&org, "group", "/admin"); err != nil {
 		t.Fatalf("List: %v", err)
 	}
 	sql := rec.joined()
@@ -137,7 +137,7 @@ func TestPlatformExistsActive_ExcludesExpiredGrants(t *testing.T) {
 	rec, gdb := openDryRun(t)
 	repo := NewPlatformRoleBindingRepository(gdb)
 
-	if _, err := repo.ExistsActive(nil, "group", "/sdp-admin", uuid.New()); err != nil {
+	if _, err := repo.ExistsActive(nil, "group", "/admin", uuid.New()); err != nil {
 		t.Fatalf("ExistsActive: %v", err)
 	}
 	sql := rec.joined()
@@ -160,7 +160,7 @@ func TestComponentListMatching_ExcludesExpiredGrants(t *testing.T) {
 	rec, gdb := openDryRun(t)
 	repo := NewBindingRepository(gdb)
 
-	if _, err := repo.ListMatching(uuid.New(), "sub-1", []string{"/sdp-admin"}); err != nil {
+	if _, err := repo.ListMatching(uuid.New(), "sub-1", []string{"/admin"}); err != nil {
 		t.Fatalf("ListMatching: %v", err)
 	}
 	sql := rec.joined()

@@ -28,7 +28,7 @@ func (h *OrgHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.GET("/orgs/:id/service-tree", h.GetServiceTree)
 }
 
-// RegisterAdminRoutes mounts org deletion on the platform-admin group. Deleting
+// RegisterAdminRoutes mounts org deletion on the admin group. Deleting
 // an organisation is a platform-level, high-blast-radius action
 // (org/service/org.go Delete TODO: 平台级管理员权限校验), so it must not be
 // reachable by every authenticated user. The group carries the platform guard —

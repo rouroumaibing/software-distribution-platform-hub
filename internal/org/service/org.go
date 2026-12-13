@@ -224,7 +224,7 @@ func (s *OrgService) Update(id uuid.UUID, o *models.Org) error {
 
 func (s *OrgService) Delete(id uuid.UUID) error {
 	// 平台级管理员权限校验在路由层完成：本方法只经 OrgHandler.RegisterAdminRoutes
-	// 挂载于 platform-admin 路由组（与 componentRoleHandler.RegisterAdminRoutes 同手法），
+	// 挂载于 admin 路由组（与 componentRoleHandler.RegisterAdminRoutes 同手法），
 	// 该组挂 RequirePlatformPermission——
 	// 与 ACCOUNT-PERMISSION-MODEL §11 步骤 4 的平台守卫收口一致。故此处不重复鉴权。
 	//

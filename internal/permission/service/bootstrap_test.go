@@ -88,7 +88,7 @@ func TestEnsureBuiltinPlatformRBAC_SeedsRoleAndBinding(t *testing.T) {
 	}
 	role := roles.byName[BuiltinPlatformAdminRoleName]
 	if role == nil {
-		t.Fatal("built-in platform-admin role was not created")
+		t.Fatal("built-in admin role was not created")
 	}
 	if !role.IsSystem {
 		t.Fatal("built-in role must be flagged IsSystem")
@@ -108,6 +108,25 @@ func TestEnsureBuiltinPlatformRBAC_SeedsRoleAndBinding(t *testing.T) {
 	}
 	if b.PlatformRoleID != role.ID {
 		t.Fatal("binding does not point at the built-in role")
+	}
+}
+
+func TestEnsureBuiltinPlatformViewerRole_SeedsAndIsIdempotent(t *testing.T) {
+	roles := newBootstrapRoleStub()
+	for i := 0; i < 2; i++ {
+		if err := EnsureBuiltinPlatformViewerRole(roles); err != nil {
+			t.Fatalf("viewer seed run %d: %v", i, err)
+		}
+	}
+	role := roles.byName[BuiltinPlatformViewerRoleName]
+	if role == nil || !role.IsSystem {
+		t.Fatal("built-in viewer role was not seeded as a system role")
+	}
+	if roles.createCalls != 1 {
+		t.Fatalf("viewer role create called %d times, want 1", roles.createCalls)
+	}
+	if string(role.Actions) != builtinPlatformViewerActionsJSON {
+		t.Fatalf("viewer actions = %s, want %s", role.Actions, builtinPlatformViewerActionsJSON)
 	}
 }
 

@@ -58,7 +58,7 @@ data:
             "attributes": {}
           },
           {
-            "name": "platform-admin",
+            "name": "admin",
             "composite": false,
             "clientRole": false,
             "containerId": "ac7952e2-2d39-4fce-aea9-6c9ae4b2763d",
@@ -224,8 +224,8 @@ data:
       ],
       "groups": [
         {
-          "name": "sdp-admin",
-          "path": "/sdp-admin",
+          "name": "admin",
+          "path": "/admin",
           "attributes": {},
           "realmRoles": [],
           "clientRoles": {},
@@ -251,11 +251,11 @@ data:
           "requiredActions": [],
           "realmRoles": [
             "default-roles-sdp",
-            "platform-admin"
+            "admin"
           ],
           "notBefore": 0,
           "groups": [
-            "/sdp-admin"
+            "/admin"
           ]
         },
         {

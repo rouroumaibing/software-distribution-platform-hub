@@ -7,20 +7,27 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/models"
 )
 
-// BuiltinPlatformAdminRoleName is the platform-admin role name. It matches the
+// BuiltinPlatformAdminRoleName is the admin platform role name. It matches the
 // console's L1 route guard and the bootstrap admin's realm role, so userinfo
 // can drive menu visibility without a name mapping. It is also the seed's
 // idempotency key: the role is matched by name, not by a fixed UUID.
-const BuiltinPlatformAdminRoleName = "platform-admin"
+const BuiltinPlatformAdminRoleName = "admin"
+
+// BuiltinPlatformViewerRoleName is the read-only platform role. Seeding it
+// keeps a code-seeded install's role set identical to the SQL seed's.
+const BuiltinPlatformViewerRoleName = "viewer"
 
 // BuiltinPlatformAdminActions is the full action set for the built-in admin.
 // It mirrors 09_rbac_multiorg.sql so a code-seeded role and a SQL-seeded role
 // grant exactly the same permissions.
 const builtinPlatformAdminActionsJSON = `["page:overview:view","page:servicetree:view","page:settings:view","org:manage","user:manage","ops:manage","component:create","environment:create"]`
 
+// builtinPlatformViewerActionsJSON mirrors 09_rbac_multiorg.sql's viewer row.
+const builtinPlatformViewerActionsJSON = `["page:overview:view","page:servicetree:view","page:settings:view"]`
+
 // builtinAdminGroup is the realm group the bootstrap admin belongs to. With the
-// groups mapper's full.path=true the token claim is "/sdp-admin" verbatim.
-const builtinAdminGroup = "/sdp-admin"
+// groups mapper's full.path=true the token claim is "/admin" verbatim.
+const builtinAdminGroup = "/admin"
 
 // bootstrapRoleStore and bootstrapBindingStore are the narrow persistence
 // surfaces EnsureBuiltinPlatformRBAC needs. The concrete repositories satisfy
@@ -46,7 +53,7 @@ type bootstrapBindingStore interface {
 // pre-existing rows of an upgraded install without a data migration.
 //
 // This removes the dependency on manually importing conf SQL: a freshly
-// rebuilt environment gets a working platform-admin grant on first boot.
+// rebuilt environment gets a working admin grant on first boot.
 // Built-in component roles seeded at startup. They mirror 09_rbac_multiorg.sql
 // exactly (same names and action sets) so a code-seeded install and a
 // SQL-seeded install grant identical permissions. GetByName("component-admin")
@@ -117,6 +124,30 @@ func EnsureBuiltinComponentRoles(roles componentRoleSeedStore) error {
 type componentRoleSeedStore interface {
 	GetByName(name string) (*models.ComponentRole, error)
 	Create(item *models.ComponentRole) error
+}
+
+// EnsureBuiltinPlatformViewerRole seeds the read-only platform role on startup,
+// idempotently by name. It closes the gap where the SQL seed defined a viewer
+// role but the Go boot path did not, leaving code-seeded installs without a
+// grantable read-only role.
+func EnsureBuiltinPlatformViewerRole(roles bootstrapRoleStore) error {
+	role, err := roles.GetByName(BuiltinPlatformViewerRoleName)
+	if err == nil && role != nil {
+		return nil
+	}
+	role = &models.PlatformRole{
+		Name:        BuiltinPlatformViewerRoleName,
+		Description: "平台只读：仅页面查看",
+		Actions:     datatypes.JSON(builtinPlatformViewerActionsJSON),
+		IsSystem:    true,
+	}
+	if err := roles.Create(role); err != nil {
+		if raced, rerr := roles.GetByName(BuiltinPlatformViewerRoleName); rerr == nil && raced != nil {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 func EnsureBuiltinPlatformRBAC(roles bootstrapRoleStore, bindings bootstrapBindingStore) error {

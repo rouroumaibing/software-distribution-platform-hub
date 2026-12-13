@@ -182,13 +182,16 @@ func main() {
 	auditRepo := permbrepo.NewAuditLogRepository(gdb)
 	permRequestRepo := permbrepo.NewPermissionRequestRepository(gdb)
 
-	// Seed the built-in platform role and bootstrap admin group binding on a
-	// fresh database. Idempotent: an existing role/binding is left untouched,
+	// Seed the built-in platform roles and bootstrap admin group binding on a
+	// fresh database. Idempotent: existing roles/bindings are left untouched,
 	// so this closes the "rebuilt env has zero platform grants" gap without a
 	// manual SQL import. Failure is fatal — a hub with no platform grant is a
 	// hub where every authenticated user lands on /forbidden.
 	if err := permissionsvc.EnsureBuiltinPlatformRBAC(platformRoleRepo, platformBindRepo); err != nil {
 		applog.Fatalf("hub: ensure builtin platform RBAC: %v", err)
+	}
+	if err := permissionsvc.EnsureBuiltinPlatformViewerRole(platformRoleRepo); err != nil {
+		applog.Fatalf("hub: ensure builtin platform viewer role: %v", err)
 	}
 	// Seed the four built-in component roles on the same boot path. Owner
 	// auto-binding on component create and the owner override on every
@@ -662,7 +665,7 @@ func main() {
 	bindingHandler.RegisterRoutes(api)
 	// C-10 平台级 RBAC 端点 + §3 / §5.1③ / §6 / §7.2 的四张表端点。
 	// §11 步骤 4 收口：平台级路由要求持有平台级 user:manage
-	// 动作（种子里 `/sdp-admin` 组 → sdp-admin 角色即含该动作）。
+	// 动作（种子里 `/admin` 组 → admin 角色即含该动作）。
 	platformGroup := api.Group("/")
 	platformGroup.Use(middleware.RequirePlatformPermission(bindingSvc, permmodels.ActionUserManage))
 	permhandler.NewPlatformRoleHandler(platformRoleSvc).RegisterRoutes(platformGroup)
@@ -726,7 +729,7 @@ func main() {
 	auditGroup.Use(middleware.RequireAuditAccess(bindingSvc, bindingSvc))
 	permhandler.NewAuditLogHandler(auditRepo).RegisterRoutes(auditGroup)
 	// B4 平台自升级审批流：upgrade op 入审批闸，
-	// 审批/拒绝是平台级运维动作，要求持有 ops:manage（种子 sdp-admin 已含）。
+	// 审批/拒绝是平台级运维动作，要求持有 ops:manage（种子 admin 已含）。
 	// 读侧（GET /agent-ops 列表、GET /targets/:id/agent-ops、台账 SSE）挂在
 	// 裸 api（与既有 agentOpHandler.RegisterRoutes 一致）；写侧审批动作挂本组。
 	agentOpApprovalGroup := api.Group("/")

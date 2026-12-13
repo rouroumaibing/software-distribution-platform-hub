@@ -12,7 +12,7 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 )
 
-// Handler exposes the platform-admin object-storage switch. Read returns no
+// Handler exposes the admin object-storage switch. Read returns no
 // credential material; write stores it encrypted and swaps the live client.
 type Handler struct {
 	store    Store

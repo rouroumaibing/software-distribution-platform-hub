@@ -13,11 +13,11 @@
 
 -- ---------- 平台级角色 ----------
 INSERT INTO platform_roles (id, org_id, name, description, actions, is_system, created_at) VALUES
-(gen_random_uuid(), NULL, 'platform-admin',
+(gen_random_uuid(), NULL, 'admin',
  '平台管理员：全部页面与全局动作（角色名对齐 console L1 守卫与 realm 角色）',
  '["page:overview:view","page:servicetree:view","page:settings:view","org:manage","user:manage","ops:manage","component:create","environment:create"]'::jsonb,
  true, now()),
-(gen_random_uuid(), NULL, 'sdp-viewer',
+(gen_random_uuid(), NULL, 'viewer',
  '平台只读：仅页面查看',
  '["page:overview:view","page:servicetree:view","page:settings:view"]'::jsonb,
  true, now())
@@ -53,11 +53,11 @@ ON CONFLICT (id) DO NOTHING;
 -- 为什么用**组**而不是用户：用户绑定的主体是 Keycloak `sub`，运行时才生成，
 -- 无法写进静态 SQL；组主体与 sub 无关，可随本文件导入。
 --
--- 前置（realm 侧，已随 realm JSON 补齐）：realm `sdp` 现在含顶层组 `/sdp-admin`，
+-- 前置（realm 侧，已随 realm JSON 补齐）：realm `sdp` 现在含顶层组 `/admin`，
 --   且预置用户 `admin` 已加入它（见
 --   build/hub/charts/software-distribution-platform-hub/templates/keycloak-realm-configmap.yaml
 --   的顶层 `groups` 与 `users[admin].groups`）。`sdp-console` 的 groups mapper 已挂
---   且 `full.path=true`，故 claim 里的值是 **`/sdp-admin`**（带前导斜杠，§5.3）。
+--   且 `full.path=true`，故 claim 里的值是 **`/admin`**（带前导斜杠，§5.3）。
 --   ⚠️ `--import-realm` **不覆盖已存在的 realm**：既有安装需手工在 Keycloak 里建组
 --   并加人（或删 realm 重装），否则本绑定解析不到主体 —— 表现为开启鉴权后平台级
 --   路由恒 403（ACCOUNT-PERMISSION-MODEL §5.3「装了没数据」）。
@@ -70,14 +70,14 @@ ON CONFLICT (id) DO NOTHING;
 -- NOT EXISTS 仅挡生效中的重复绑定（expires_at IS NULL OR > now），与仓库
 -- ExistsActive 一致，过期后允许重投。
 INSERT INTO platform_role_bindings (id, org_id, subject_type, subject_id, platform_role_id, expires_at, created_at)
-SELECT gen_random_uuid(), NULL, 'group', '/sdp-admin', pr.id, NULL, now()
+SELECT gen_random_uuid(), NULL, 'group', '/admin', pr.id, NULL, now()
 FROM platform_roles pr
-WHERE pr.name = 'platform-admin' AND pr.org_id IS NULL
+WHERE pr.name = 'admin' AND pr.org_id IS NULL
   AND NOT EXISTS (
     SELECT 1 FROM platform_role_bindings b
     WHERE b.org_id IS NULL
       AND b.subject_type = 'group'
-      AND b.subject_id = '/sdp-admin'
+      AND b.subject_id = '/admin'
       AND b.platform_role_id = pr.id
       AND (b.expires_at IS NULL OR b.expires_at > now())
   );

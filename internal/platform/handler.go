@@ -9,7 +9,7 @@ import (
 )
 
 // Handler exposes platform settings (ui-12 §5.1 变更窗口 / §6.3 平台设置).
-// Routes live on the platform-admin group — org:manage-level visibility.
+// Routes live on the admin group — org:manage-level visibility.
 type Handler struct{ store SettingStore }
 
 func NewHandler(store SettingStore) *Handler { return &Handler{store: store} }

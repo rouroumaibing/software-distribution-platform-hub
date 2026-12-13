@@ -149,15 +149,15 @@ func TestPlatformRoleUpdate(t *testing.T) {
 		}
 	})
 
-	// 内置角色可改的话，一次控制台误操作就能把 sdp-admin 的 actions 清空，
+	// 内置角色可改的话，一次控制台误操作就能把 admin 的 actions 清空，
 	// 结果是所有人（包括管理员自己）都进不去平台。
 	t.Run("built-in is immutable", func(t *testing.T) {
 		store := newStubRoleStore()
-		builtin := &models.PlatformRole{ID: id, Name: "sdp-admin", IsSystem: true, Actions: validActionsJSON}
+		builtin := &models.PlatformRole{ID: id, Name: "admin", IsSystem: true, Actions: validActionsJSON}
 		store.byID[id] = builtin
 		svc := NewPlatformRoleService(store)
 
-		err := svc.Update(id, &models.PlatformRole{Name: "sdp-admin", Actions: validActionsJSON})
+		err := svc.Update(id, &models.PlatformRole{Name: "admin", Actions: validActionsJSON})
 		if got := errCode(t, err); got != "ERR.10409003" {
 			t.Fatalf("错误码 = %s，期望 ERR.10409003", got)
 		}
@@ -206,7 +206,7 @@ func TestPlatformRoleDelete(t *testing.T) {
 
 	t.Run("built-in is immutable", func(t *testing.T) {
 		store := newStubRoleStore()
-		store.byID[id] = &models.PlatformRole{ID: id, Name: "sdp-admin", IsSystem: true}
+		store.byID[id] = &models.PlatformRole{ID: id, Name: "admin", IsSystem: true}
 		svc := NewPlatformRoleService(store)
 
 		if got := errCode(t, svc.Delete(id)); got != "ERR.10409003" {

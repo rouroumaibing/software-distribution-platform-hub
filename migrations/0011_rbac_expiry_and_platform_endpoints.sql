@@ -24,7 +24,7 @@
 --
 -- ⚠️ 若下面第 4 步报 check constraint violated:
 --   说明库里已有不符合 §5.3 的行（例如 subject_type 写了别的值、或组写成了
---   `sdp-admins` 缺前导斜杠）。**先查再改**，不要盲目放宽约束:
+--   `admins` 缺前导斜杠）。**先查再改**，不要盲目放宽约束:
 --     select id, subject_type, subject_id from platform_role_bindings
 --      where subject_type not in ('user','group');
 --   列本身在第 1~2 步已加好，约束失败不影响补列结果，修完数据重跑本文件即可。
@@ -61,7 +61,7 @@ alter table component_role_bindings
     check (subject_type is null or subject_type in ('user', 'group'));
 
 -- 5) 组主体必须带前导斜杠（groups mapper 设了 full.path=true；见 §5.3 反例
---    「写 sdp-admins 而 claim 是 /sdp-admins ⇒ 静默不匹配」）。
+--    「写 admins 而 claim 是 /admins ⇒ 静默不匹配」）。
 --    只对非空且 subject_type='group' 的行校验。
 alter table platform_role_bindings
     drop constraint if exists platform_role_bindings_group_path_check;

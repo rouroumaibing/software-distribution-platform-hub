@@ -117,7 +117,7 @@ func auditComponentOf(loc ResourceLocator, resourceType, resourceID string) *uui
 	return &componentID
 }
 
-// auditPlatformScopeKey marks "caller passed the platform-admin branch" on
+// auditPlatformScopeKey marks "caller passed the admin branch" on
 // the gin context; the audit handler reads it to decide whether the query is
 // platform-wide or forced onto the caller's component filter.
 const auditPlatformScopeKey = "sdp.audit.platformScope"

@@ -102,7 +102,7 @@ func (s *PlatformRoleService) Create(in *models.PlatformRole) error {
 }
 
 // Update rewrites name/description/actions of a custom role. Built-ins are
-// immutable so a console mistake cannot strip sdp-admin of its actions and
+// immutable so a console mistake cannot strip admin of its actions and
 // lock everyone out of the platform.
 func (s *PlatformRoleService) Update(id uuid.UUID, in *models.PlatformRole) error {
 	cur, err := s.store.GetByID(id)

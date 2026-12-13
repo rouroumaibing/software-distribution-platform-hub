@@ -1,4 +1,4 @@
-// Package objectstore implements the platform-admin switchable artifact object
+// Package objectstore implements the admin switchable artifact object
 // store. Connection metadata lives in platform_settings; credentials are
 // encrypted at rest with a key held only by the hub process and are never
 // returned by the read API.
