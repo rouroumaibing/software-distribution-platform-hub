@@ -285,7 +285,7 @@ func TestEnsureBuiltinComponentRoles_AdminHasTriggerAndRead(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 	admin := string(store.byName[BuiltinComponentAdminRoleName].Actions)
-	for _, action := range []string{"component:read", "pipeline:read", "pipeline:trigger", "artifact:read", "approval:approve"} {
+	for _, action := range []string{"component:component:read", "pipeline:pipeline:read", "pipeline:pipeline:trigger", "artifact:artifact:read", "pipeline:approval:approve"} {
 		if !strings.Contains(admin, `"`+action+`"`) {
 			t.Fatalf("component-admin missing action %s: %s", action, admin)
 		}

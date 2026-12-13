@@ -15,11 +15,11 @@
 INSERT INTO platform_roles (id, org_id, name, description, actions, is_system, created_at) VALUES
 (gen_random_uuid(), NULL, 'admin',
  '平台管理员：全部页面与全局动作（角色名对齐 console L1 守卫与 realm 角色）',
- '["page:overview:view","page:servicetree:view","page:settings:view","org:manage","user:manage","ops:manage","component:create","environment:create"]'::jsonb,
+ '["console:overview:view","console:servicetree:view","console:settings:view","org:org:manage","iam:user:manage","ops:ops:manage","component:component:create","environment:environment:create"]'::jsonb,
  true, now()),
 (gen_random_uuid(), NULL, 'viewer',
  '平台只读：仅页面查看',
- '["page:overview:view","page:servicetree:view","page:settings:view"]'::jsonb,
+ '["console:overview:view","console:servicetree:view","console:settings:view"]'::jsonb,
  true, now())
 ON CONFLICT (name) WHERE org_id IS NULL DO NOTHING;
 
@@ -29,19 +29,19 @@ ON CONFLICT (name) WHERE org_id IS NULL DO NOTHING;
 INSERT INTO component_roles (id, org_id, name, description, actions, is_system, created_at) VALUES
 ('f2000000-0000-0000-0000-000000000001', NULL, 'component-viewer',
  '组件只读',
- '["component:read","pipeline:read","config:read","artifact:read"]'::jsonb,
+ '["component:component:read","pipeline:pipeline:read","config:config:read","artifact:artifact:read"]'::jsonb,
  true, now()),
 ('f2000000-0000-0000-0000-000000000002', NULL, 'component-editor',
  '组件编辑 + 触发流水线',
- '["component:read","component:update","pipeline:read","pipeline:create","pipeline:update","pipeline:delete","pipeline:trigger","config:read","config:update","artifact:read","artifact:download"]'::jsonb,
+ '["component:component:read","component:component:update","pipeline:pipeline:read","pipeline:pipeline:create","pipeline:pipeline:update","pipeline:pipeline:delete","pipeline:pipeline:trigger","config:config:read","config:config:update","artifact:artifact:read","artifact:artifact:download"]'::jsonb,
  true, now()),
 ('f2000000-0000-0000-0000-000000000003', NULL, 'component-approver',
- '组件审批人（仅 approver 持有 approval:approve）',
- '["component:read","pipeline:read","approval:approve","artifact:read"]'::jsonb,
+ '组件审批人（仅 approver 持有审批决策）',
+ '["component:component:read","pipeline:pipeline:read","pipeline:approval:approve","artifact:artifact:read"]'::jsonb,
  true, now()),
 ('f2000000-0000-0000-0000-000000000004', NULL, 'component-admin',
  '组件管理员：组件全部动作（创建组件的 owner 自动绑定此角色，见 §7.4）',
- '["component:read","component:update","component:delete","component:create","component:manage","pipeline:read","pipeline:create","pipeline:update","pipeline:delete","pipeline:trigger","approval:approve","config:read","config:update","artifact:read","artifact:download"]'::jsonb,
+ '["component:component:read","component:component:update","component:component:delete","component:component:create","component:component:manage","pipeline:pipeline:read","pipeline:pipeline:create","pipeline:pipeline:update","pipeline:pipeline:delete","pipeline:pipeline:trigger","pipeline:approval:approve","config:config:read","config:config:update","artifact:artifact:read","artifact:artifact:download"]'::jsonb,
  true, now())
 ON CONFLICT (id) DO NOTHING;
 

@@ -164,7 +164,7 @@ func (s *BindingService) HasPermission(componentID uuid.UUID, subject string, gr
 		return false, err
 	}
 	for _, a := range actions {
-		if a == permission {
+		if models.MatchAction(a, permission) {
 			return true, nil
 		}
 	}
@@ -185,12 +185,12 @@ func (s *BindingService) HasPlatformPermission(orgID *uuid.UUID, subject string,
 			continue
 		}
 		for _, a := range unmarshalActions(pr.Actions) {
-			if a == permission {
+			if models.MatchAction(a, permission) {
 				return true, nil
 			}
 		}
 		for _, a := range s.mappedActions("platform", b.PlatformRoleID) {
-			if a == permission {
+			if models.MatchAction(a, permission) {
 				return true, nil
 			}
 		}

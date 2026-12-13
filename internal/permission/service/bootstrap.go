@@ -17,13 +17,27 @@ const BuiltinPlatformAdminRoleName = "admin"
 // keeps a code-seeded install's role set identical to the SQL seed's.
 const BuiltinPlatformViewerRoleName = "viewer"
 
-// BuiltinPlatformAdminActions is the full action set for the built-in admin.
-// It mirrors 09_rbac_multiorg.sql so a code-seeded role and a SQL-seeded role
-// grant exactly the same permissions.
-const builtinPlatformAdminActionsJSON = `["page:overview:view","page:servicetree:view","page:settings:view","org:manage","user:manage","ops:manage","component:create","environment:create"]`
+// BuiltinPlatformAdminActions is the explicit action set for the built-in
+// admin — every platform permission point enumerated, never a blanket
+// wildcard (a new permission point must be consciously registered here and
+// in PERMISSION-ACTION-VOCABULARY, not silently inherited). It mirrors
+// 09_rbac_multiorg.sql so a code-seeded role and a SQL-seeded role grant
+// exactly the same permissions.
+const builtinPlatformAdminActionsJSON = `["` +
+	models.ActionPageOverviewView + `","` +
+	models.ActionPageServicetreeView + `","` +
+	models.ActionPageSettingsView + `","` +
+	models.ActionOrgManage + `","` +
+	models.ActionUserManage + `","` +
+	models.ActionOpsManage + `","` +
+	models.ActionComponentCreate + `","` +
+	models.ActionEnvironmentCreate + `"]`
 
 // builtinPlatformViewerActionsJSON mirrors 09_rbac_multiorg.sql's viewer row.
-const builtinPlatformViewerActionsJSON = `["page:overview:view","page:servicetree:view","page:settings:view"]`
+const builtinPlatformViewerActionsJSON = `["` +
+	models.ActionPageOverviewView + `","` +
+	models.ActionPageServicetreeView + `","` +
+	models.ActionPageSettingsView + `"]`
 
 // builtinAdminGroup is the realm group the bootstrap admin belongs to. With the
 // groups mapper's full.path=true the token claim is "/admin" verbatim.
@@ -75,19 +89,28 @@ var builtinComponentRoles = []struct {
 }{
 	{
 		BuiltinComponentViewerRoleName, "组件只读",
-		`["component:read","pipeline:read","config:read","artifact:read"]`,
+		`["` + models.ActionComponentRead + `","` + models.ActionPipelineRead + `","` + models.ActionConfigRead + `","` + models.ActionArtifactRead + `"]`,
 	},
 	{
 		BuiltinComponentEditorRoleName, "组件编辑 + 触发流水线",
-		`["component:read","component:update","pipeline:read","pipeline:create","pipeline:update","pipeline:delete","pipeline:trigger","config:read","config:update","artifact:read","artifact:download"]`,
+		`["` + models.ActionComponentRead + `","` + models.ActionComponentUpdate + `","` +
+			models.ActionPipelineRead + `","` + models.ActionPipelineCreate + `","` + models.ActionPipelineUpdate + `","` +
+			models.ActionPipelineDelete + `","` + models.ActionPipelineTrigger + `","` +
+			models.ActionConfigRead + `","` + models.ActionConfigUpdate + `","` +
+			models.ActionArtifactRead + `","` + models.ActionArtifactDownload + `"]`,
 	},
 	{
-		BuiltinComponentApproverRoleName, "组件审批人（仅 approver 持有 approval:approve）",
-		`["component:read","pipeline:read","approval:approve","artifact:read"]`,
+		BuiltinComponentApproverRoleName, "组件审批人（仅 approver 持有审批决策）",
+		`["` + models.ActionComponentRead + `","` + models.ActionPipelineRead + `","` + models.ActionApprovalApprove + `","` + models.ActionArtifactRead + `"]`,
 	},
 	{
 		BuiltinComponentAdminRoleName, "组件管理员：组件全部动作（创建组件的 owner 自动绑定此角色，见 §7.4）",
-		`["component:read","component:update","component:delete","component:create","component:manage","pipeline:read","pipeline:create","pipeline:update","pipeline:delete","pipeline:trigger","approval:approve","config:read","config:update","artifact:read","artifact:download"]`,
+		`["` + models.ActionComponentRead + `","` + models.ActionComponentUpdate + `","` +
+			models.ActionComponentDelete + `","` + models.ActionComponentCreate + `","` + models.ActionComponentManage + `","` +
+			models.ActionPipelineRead + `","` + models.ActionPipelineCreate + `","` + models.ActionPipelineUpdate + `","` +
+			models.ActionPipelineDelete + `","` + models.ActionPipelineTrigger + `","` + models.ActionApprovalApprove + `","` +
+			models.ActionConfigRead + `","` + models.ActionConfigUpdate + `","` +
+			models.ActionArtifactRead + `","` + models.ActionArtifactDownload + `"]`,
 	},
 }
 
