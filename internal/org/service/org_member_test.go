@@ -1,11 +1,13 @@
 package service
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/org/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/org/repository"
 )
@@ -15,11 +17,19 @@ import (
 type stubMemberStore struct {
 	upserted []*models.OrgMember
 	deleted  []uuid.UUID
+	rows     map[uuid.UUID]*repository.OrgMembershipRow // GetByID 的固定返回
 }
 
 func (s *stubMemberStore) Upsert(m *models.OrgMember) error {
 	s.upserted = append(s.upserted, m)
 	return nil
+}
+
+func (s *stubMemberStore) GetByID(id uuid.UUID) (*repository.OrgMembershipRow, error) {
+	if s.rows == nil {
+		return nil, nil
+	}
+	return s.rows[id], nil
 }
 func (s *stubMemberStore) ListByOrg(uuid.UUID) ([]repository.OrgMembershipRow, error) {
 	return nil, nil
@@ -92,5 +102,69 @@ func TestOrgMemberBind_OrgMustExist(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "orgId") && !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("错误信息应指明 org 问题: %v", err)
+	}
+}
+
+func TestOrgMemberUnbind_DefaultAdminMembership(t *testing.T) {
+	// bootstrap 归属（group /admin → default org，role admin）不可解绑：
+	// 解绑会让 admin 在默认组织失去管理员身份，与默认组织/组/绑定同一公理。
+	defaultOrgID := uuid.New()
+	anchorID := uuid.New()
+	anchor := &repository.OrgMembershipRow{
+		OrgMember: models.OrgMember{
+			Base:        common.Base{ID: anchorID},
+			SubjectType: models.OrgSubjectGroup,
+			SubjectID:   "/admin",
+			OrgID:       defaultOrgID,
+			Role:        models.OrgMemberRoleAdmin,
+		},
+		OrgSlug: "default",
+	}
+	store := &stubMemberStore{rows: map[uuid.UUID]*repository.OrgMembershipRow{anchorID: anchor}}
+	svc := NewOrgMemberService(store, &stubOrgLookup{exists: true})
+
+	err := svc.Unbind(anchorID)
+	if err == nil {
+		t.Fatal("默认管理员归属解绑应报错")
+	}
+	ae, ok := err.(*common.APIError)
+	if !ok || ae.Code != http.StatusForbidden {
+		t.Fatalf("应返回 403，实际 %v", err)
+	}
+	if ae.ErrorCode != "ERR.03403003" {
+		t.Fatalf("错误码 = %q, want ERR.03403003", ae.ErrorCode)
+	}
+	if len(store.deleted) != 0 {
+		t.Fatalf("被保护归属却下发了删除: %v", store.deleted)
+	}
+}
+
+func TestOrgMemberUnbind_OrdinaryMembership(t *testing.T) {
+	// 三条判定维度任一不满足即非锚点，放行解绑；查不到的行也按幂等放行。
+	ordinaryID := uuid.New()
+	otherOrgID := uuid.New()
+	store := &stubMemberStore{rows: map[uuid.UUID]*repository.OrgMembershipRow{
+		ordinaryID: {
+			OrgMember: models.OrgMember{
+				Base:        common.Base{ID: ordinaryID},
+				SubjectType: models.OrgSubjectGroup,
+				SubjectID:   "/admin",
+				OrgID:       otherOrgID,
+				Role:        models.OrgMemberRoleAdmin,
+			},
+			OrgSlug: "rnd-center", // 非 default 组织
+		},
+	}}
+	svc := NewOrgMemberService(store, &stubOrgLookup{exists: true})
+
+	if err := svc.Unbind(ordinaryID); err != nil {
+		t.Fatalf("普通归属应放行: %v", err)
+	}
+	missing := uuid.New()
+	if err := svc.Unbind(missing); err != nil {
+		t.Fatalf("不存在的归属应幂等放行: %v", err)
+	}
+	if len(store.deleted) != 2 {
+		t.Fatalf("删除行数 = %d, want 2", len(store.deleted))
 	}
 }

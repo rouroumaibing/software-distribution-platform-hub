@@ -367,8 +367,10 @@ func (h *KeycloakDirectoryHandler) assertMutableGroup(c *gin.Context) (keycloak.
 	// 主组）不可删：删掉会让 bootstrap 身份失去主组、平台绑定悬空。与 /org:
 	// 载体组一样在 handler 挡在 KC 调用之前。
 	if g.Path == builtinAdminGroupPath {
+		// 文案需覆盖删除/加人/移出三种变更：该组由平台管理，任何成员变更都会
+		// 动摇 bootstrap 身份锚点（token 的 /admin claim 与平台绑定悬挂）。
 		common.Fail(c, http.StatusForbidden, common.DomainError(common.KindPermission, http.StatusForbidden, 38,
-			"the default admin group cannot be deleted"))
+			"the default admin group is managed by the platform and cannot be modified"))
 		return keycloak.Group{}, false
 	}
 	return g, true

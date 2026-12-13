@@ -17,6 +17,7 @@ import (
 // *repository.OrgRepository satisfies it unchanged.
 type MemberStore interface {
 	Upsert(m *models.OrgMember) error
+	GetByID(id uuid.UUID) (*repository.OrgMembershipRow, error)
 	ListByOrg(orgID uuid.UUID) ([]repository.OrgMembershipRow, error)
 	ListBySubject(subjectType, subjectID string) ([]repository.OrgMembershipRow, error)
 	ListAll() ([]repository.OrgMembershipRow, error)
@@ -114,6 +115,31 @@ func (s *OrgMemberService) ListAll() ([]repository.OrgMembershipRow, error) {
 	return s.store.ListAll()
 }
 
+// errDefaultAdminMembershipImmutable 拦下 bootstrap 组织归属的解绑。该归属
+// （group /admin → default org，role admin）是 admin 的组织管理员身份锚点：
+// 解绑会让 admin 在默认组织失去管理员身份，与默认组织/组/平台绑定同一公理。
+func errDefaultAdminMembershipImmutable() *common.APIError {
+	return common.DomainError(common.KindOrg, http.StatusForbidden, 3,
+		"the default admin organization membership cannot be removed")
+}
+
+// isDefaultAdminMembership 判定一条归属是否为 bootstrap 组织管理员归属：
+// group 主体 /admin + default 组织 + admin 角色；三者缺一即非锚点，放行解绑。
+func isDefaultAdminMembership(row *repository.OrgMembershipRow) bool {
+	return row != nil &&
+		row.SubjectType == models.OrgSubjectGroup &&
+		row.SubjectID == builtinAdminGroup &&
+		row.Role == models.OrgMemberRoleAdmin &&
+		row.OrgSlug == models.DefaultOrg().Slug
+}
+
 func (s *OrgMemberService) Unbind(id uuid.UUID) error {
+	row, err := s.store.GetByID(id)
+	if err != nil {
+		return err
+	}
+	if isDefaultAdminMembership(row) {
+		return errDefaultAdminMembershipImmutable()
+	}
 	return s.store.Delete(id)
 }

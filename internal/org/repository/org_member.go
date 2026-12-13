@@ -71,6 +71,25 @@ func (r *OrgMemberRepository) ListAll() ([]OrgMembershipRow, error) {
 	return r.list(r.db)
 }
 
+// GetByID returns one membership row with the org slug/name joined, or nil
+// when the row no longer exists. The service guard needs the org slug to
+// recognize the bootstrap default-org admin membership before unbind.
+func (r *OrgMemberRepository) GetByID(id uuid.UUID) (*OrgMembershipRow, error) {
+	var row OrgMembershipRow
+	err := r.db.
+		Select("org_members.*, orgs.slug AS org_slug, orgs.name AS org_name").
+		Joins("JOIN orgs ON orgs.id = org_members.org_id AND orgs.deleted_at IS NULL").
+		Where("org_members.id = ?", id).
+		First(&row).Error
+	if err == gorm.ErrRecordNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
 // Delete removes one membership row by its primary key.
 func (r *OrgMemberRepository) Delete(id uuid.UUID) error {
 	return r.db.Delete(&models.OrgMember{}, "id = ?", id).Error

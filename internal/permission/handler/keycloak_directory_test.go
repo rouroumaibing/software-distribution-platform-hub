@@ -294,6 +294,39 @@ func TestOrgCarrierGroupMembershipIsForbidden(t *testing.T) {
 	}
 }
 
+// 默认 admin 组（/admin）是 bootstrap 身份锚点：移出/加入成员与删组一样被 403
+// 挡在 KC 调用之前。只读列表仍放行，供成员弹窗展示。
+func TestDefaultAdminGroup_MembershipIsImmutable(t *testing.T) {
+	r, stub := directoryRouter(t)
+	stub.groups["g-admin"] = keycloak.Group{ID: "g-admin", Name: "admin", Path: "/admin"}
+	stub.members["g-admin"] = []keycloak.User{{ID: "u-admin", Username: "admin"}}
+
+	for _, method := range []string{http.MethodDelete, http.MethodPut} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(method, "/api/v1/keycloak/groups/g-admin/members/u-admin", nil)
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("%s member of /admin: expected 403, got %d", method, w.Code)
+		}
+		var env common.Envelope
+		if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+			t.Fatalf("%s member of /admin: decode body: %v", method, err)
+		}
+		if env.ErrorCode != "ERR.10403038" {
+			t.Fatalf("%s member of /admin: errorCode = %q, want ERR.10403038", method, env.ErrorCode)
+		}
+	}
+	if len(stub.members["g-admin"]) != 1 {
+		t.Fatalf("member must stay in /admin after blocked mutations")
+	}
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/keycloak/groups/g-admin/members", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 listing /admin members, got %d", w.Code)
+	}
+}
+
 // 删除用户：/keycloak/users/:id 与 /users/:id 共用 DeleteOrgUser，二者行为一致。
 // 无级联依赖时（directoryRouter 不注入 repo）删除仍 204 —— cascade 是 best-effort。
 func TestDeleteUser_NoCascadeStillSucceeds(t *testing.T) {

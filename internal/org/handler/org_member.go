@@ -109,7 +109,7 @@ func (h *OrgMemberHandler) Unbind(c *gin.Context) {
 		return
 	}
 	if err := h.svc.Unbind(id); err != nil {
-		common.Fail(c, http.StatusInternalServerError, err)
+		common.AbortWithError(c, err)
 		return
 	}
 	c.Status(http.StatusNoContent)
