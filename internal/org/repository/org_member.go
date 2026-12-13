@@ -27,11 +27,18 @@ func NewOrgMemberRepository(db *gorm.DB) *OrgMemberRepository {
 
 // Upsert writes one membership row, reconciling the role when the relation
 // already exists (the (subject_type, subject_id, org_id) unique key is the
-// idempotency anchor — re-adding a member just updates the role).
+// idempotency anchor — re-adding a member just updates the role). An all-org
+// scope row (org_id NULL) matches on org_id IS NULL: SQL `= NULL` never
+// matches, so the nil case needs its own predicate.
 func (r *OrgMemberRepository) Upsert(m *models.OrgMember) error {
+	q := r.db.Where("subject_type = ? AND subject_id = ?", m.SubjectType, m.SubjectID)
+	if m.OrgID == nil {
+		q = q.Where("org_id IS NULL")
+	} else {
+		q = q.Where("org_id = ?", *m.OrgID)
+	}
 	var existing models.OrgMember
-	err := r.db.Where("subject_type = ? AND subject_id = ? AND org_id = ?",
-		m.SubjectType, m.SubjectID, m.OrgID).First(&existing).Error
+	err := q.First(&existing).Error
 	if err == nil {
 		existing.Role = m.Role
 		return r.db.Save(&existing).Error
@@ -56,9 +63,12 @@ func (r *OrgMemberRepository) ListBySubject(subjectType, subjectID string) ([]Or
 
 func (r *OrgMemberRepository) list(q *gorm.DB) ([]OrgMembershipRow, error) {
 	var rows []OrgMembershipRow
+	// LEFT JOIN keeps all-org scope rows (org_id NULL) in the projection —
+	// an inner JOIN would silently drop them. Their org_slug/org_name stay
+	// empty; consumers recognize the scope via the null orgId.
 	err := q.
 		Select("org_members.*, orgs.slug AS org_slug, orgs.name AS org_name").
-		Joins("JOIN orgs ON orgs.id = org_members.org_id AND orgs.deleted_at IS NULL").
+		Joins("LEFT JOIN orgs ON orgs.id = org_members.org_id AND orgs.deleted_at IS NULL").
 		Order("org_members.created_at").
 		Find(&rows).Error
 	return rows, err
@@ -71,14 +81,15 @@ func (r *OrgMemberRepository) ListAll() ([]OrgMembershipRow, error) {
 	return r.list(r.db)
 }
 
-// GetByID returns one membership row with the org slug/name joined, or nil
-// when the row no longer exists. The service guard needs the org slug to
-// recognize the bootstrap default-org admin membership before unbind.
+// GetByID returns one membership row with the org slug/name joined (LEFT
+// JOIN so all-org scope rows are reachable too), or nil when the row no
+// longer exists. The service guard needs the org slug to recognize the
+// bootstrap default-org admin membership before unbind.
 func (r *OrgMemberRepository) GetByID(id uuid.UUID) (*OrgMembershipRow, error) {
 	var row OrgMembershipRow
 	err := r.db.
 		Select("org_members.*, orgs.slug AS org_slug, orgs.name AS org_name").
-		Joins("JOIN orgs ON orgs.id = org_members.org_id AND orgs.deleted_at IS NULL").
+		Joins("LEFT JOIN orgs ON orgs.id = org_members.org_id AND orgs.deleted_at IS NULL").
 		Where("org_members.id = ?", id).
 		First(&row).Error
 	if err == gorm.ErrRecordNotFound {
@@ -107,15 +118,66 @@ func (r *OrgMemberRepository) DeleteBySubjectID(subjectID string) (int64, error)
 // (the token `sub` plus its group paths) in one query. It returns slug+role
 // rows — everything the orgs / orgAdmins context dimensions need. Empty input
 // returns nil without touching the DB.
+//
+// All-org scope rows (org_id NULL) are expanded at resolution time into one
+// row per existing organization, carrying the scope row's role — the wildcard
+// semantics of ORG-ALL-SCOPE §2: newly created orgs are covered automatically
+// because the expansion reads the current org table, never a snapshot.
+// Synthesized rows come first so the middleware's dedup (first slug wins)
+// lets the scope role (admin) shadow an explicit member row of the same org.
 func (r *OrgMemberRepository) ResolveForSubjects(subjectIDs []string) ([]OrgMembershipRow, error) {
 	if len(subjectIDs) == 0 {
 		return nil, nil
 	}
 	var rows []OrgMembershipRow
 	err := r.db.
-		Select("org_members.role, orgs.slug").
-		Joins("JOIN orgs ON orgs.id = org_members.org_id AND orgs.deleted_at IS NULL").
+		Select("org_members.role, org_members.org_id, orgs.slug").
+		Joins("LEFT JOIN orgs ON orgs.id = org_members.org_id AND orgs.deleted_at IS NULL").
 		Where("org_members.subject_id IN ?", subjectIDs).
 		Find(&rows).Error
-	return rows, err
+	if err != nil {
+		return nil, err
+	}
+	hasAll := false
+	for _, row := range rows {
+		if row.OrgID == nil {
+			hasAll = true
+			break
+		}
+	}
+	if !hasAll {
+		return rows, nil
+	}
+	var slugs []string
+	if err := r.db.Model(&models.Org{}).Where("deleted_at IS NULL").
+		Order("slug").Pluck("slug", &slugs).Error; err != nil {
+		return nil, err
+	}
+	return expandAllOrgScope(rows, slugs), nil
+}
+
+// expandAllOrgScope is the pure core of the all-org expansion: every all-org
+// scope row is replaced by one synthesized row per org slug (prepended so the
+// caller's first-slug-wins dedup lets the scope role shadow an explicit row
+// of the same org), and the scope row itself leaves the output — it names no
+// organization. Unit-tested without a database.
+func expandAllOrgScope(rows []OrgMembershipRow, orgSlugs []string) []OrgMembershipRow {
+	out := make([]OrgMembershipRow, 0, len(rows)+len(orgSlugs))
+	for _, row := range rows {
+		if row.OrgID != nil {
+			continue
+		}
+		for _, slug := range orgSlugs {
+			out = append(out, OrgMembershipRow{
+				OrgMember: models.OrgMember{Role: row.Role},
+				OrgSlug:   slug,
+			})
+		}
+	}
+	for _, row := range rows {
+		if row.OrgID != nil {
+			out = append(out, row)
+		}
+	}
+	return out
 }

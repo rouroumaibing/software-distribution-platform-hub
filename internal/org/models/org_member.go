@@ -25,13 +25,22 @@ const (
 // principal belong to, and is it an org admin". Identity itself stays in
 // Keycloak; the org dimension is a hub resource and never inferred from a
 // token group claim (ACCESS-CONTROL §3).
+//
+// OrgID == nil marks the all-org scope (the "All" level): the subject holds
+// the row's role in *every* organization, including ones created later. The
+// scope is resolved at authorization time (repository.ResolveForSubjects
+// expands it), never materialized per org — the same stance as a
+// ClusterRoleBinding or a `GRANT … ON *.*` (ORG-ALL-SCOPE §2).
 type OrgMember struct {
 	common.Base
-	SubjectType string    `gorm:"size:16;not null;uniqueIndex:idx_org_members_subject_org" json:"subjectType"`
-	SubjectID   string    `gorm:"size:256;not null;uniqueIndex:idx_org_members_subject_org" json:"subjectId"`
-	OrgID       uuid.UUID `gorm:"type:uuid;not null;index;uniqueIndex:idx_org_members_subject_org" json:"orgId"`
-	Role        string    `gorm:"size:16;not null;default:member" json:"role"`
+	SubjectType string     `gorm:"size:16;not null;uniqueIndex:idx_org_members_subject_org" json:"subjectType"`
+	SubjectID   string     `gorm:"size:256;not null;uniqueIndex:idx_org_members_subject_org" json:"subjectId"`
+	OrgID       *uuid.UUID `gorm:"type:uuid;index;uniqueIndex:idx_org_members_subject_org" json:"orgId,omitempty"`
+	Role        string     `gorm:"size:16;not null;default:member" json:"role"`
 }
+
+// IsAllOrg reports whether the row carries the all-org scope (org_id NULL).
+func (m *OrgMember) IsAllOrg() bool { return m.OrgID == nil }
 
 func (OrgMember) TableName() string { return "org_members" }
 

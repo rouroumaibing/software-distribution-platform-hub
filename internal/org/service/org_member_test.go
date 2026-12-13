@@ -115,7 +115,7 @@ func TestOrgMemberUnbind_DefaultAdminMembership(t *testing.T) {
 			Base:        common.Base{ID: anchorID},
 			SubjectType: models.OrgSubjectGroup,
 			SubjectID:   "/admin",
-			OrgID:       defaultOrgID,
+			OrgID:       &defaultOrgID,
 			Role:        models.OrgMemberRoleAdmin,
 		},
 		OrgSlug: "default",
@@ -149,7 +149,7 @@ func TestOrgMemberUnbind_OrdinaryMembership(t *testing.T) {
 				Base:        common.Base{ID: ordinaryID},
 				SubjectType: models.OrgSubjectGroup,
 				SubjectID:   "/admin",
-				OrgID:       otherOrgID,
+				OrgID:       &otherOrgID,
 				Role:        models.OrgMemberRoleAdmin,
 			},
 			OrgSlug: "rnd-center", // 非 default 组织
@@ -166,5 +166,58 @@ func TestOrgMemberUnbind_OrdinaryMembership(t *testing.T) {
 	}
 	if len(store.deleted) != 2 {
 		t.Fatalf("删除行数 = %d, want 2", len(store.deleted))
+	}
+}
+
+func TestOrgMemberUnbind_AllOrgScopeAnchor(t *testing.T) {
+	// all-org 作用域锚点（org_id NULL，group /admin，role admin）同样不可解绑：
+	// 它是 admin「全部组织」管理员身份的载体，解绑即失去全部组织权限。
+	allID := uuid.New()
+	all := &repository.OrgMembershipRow{
+		OrgMember: models.OrgMember{
+			Base:        common.Base{ID: allID},
+			SubjectType: models.OrgSubjectGroup,
+			SubjectID:   "/admin",
+			OrgID:       nil,
+			Role:        models.OrgMemberRoleAdmin,
+		},
+	}
+	store := &stubMemberStore{rows: map[uuid.UUID]*repository.OrgMembershipRow{allID: all}}
+	svc := NewOrgMemberService(store, &stubOrgLookup{exists: true})
+
+	err := svc.Unbind(allID)
+	if err == nil {
+		t.Fatal("all-org 锚点解绑应报错")
+	}
+	ae, ok := err.(*common.APIError)
+	if !ok || ae.Code != http.StatusForbidden || ae.ErrorCode != "ERR.03403003" {
+		t.Fatalf("应返回 403 / ERR.03403003，实际 %v", err)
+	}
+	if len(store.deleted) != 0 {
+		t.Fatalf("all-org 锚点却下发了删除: %v", store.deleted)
+	}
+}
+
+func TestOrgMemberUnbind_AllOrgScopeOfOtherSubject(t *testing.T) {
+	// 非 /admin 主体的 all-org 行不受锚点保护（当前 Bind 也不会产生它，但
+	// 保护面必须精确：锚点只属于 bootstrap admin 组）。
+	otherID := uuid.New()
+	row := &repository.OrgMembershipRow{
+		OrgMember: models.OrgMember{
+			Base:        common.Base{ID: otherID},
+			SubjectType: models.OrgSubjectGroup,
+			SubjectID:   "/team-x",
+			OrgID:       nil,
+			Role:        models.OrgMemberRoleMember,
+		},
+	}
+	store := &stubMemberStore{rows: map[uuid.UUID]*repository.OrgMembershipRow{otherID: row}}
+	svc := NewOrgMemberService(store, &stubOrgLookup{exists: true})
+
+	if err := svc.Unbind(otherID); err != nil {
+		t.Fatalf("非锚点的 all-org 行应放行解绑: %v", err)
+	}
+	if len(store.deleted) != 1 {
+		t.Fatalf("删除行数 = %d, want 1", len(store.deleted))
 	}
 }

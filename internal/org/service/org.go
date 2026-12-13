@@ -89,10 +89,22 @@ func (s *OrgService) EnsureDefaultOrgWithAdmin(adminUsername string) error {
 		if err := s.memberStore.Upsert(&models.OrgMember{
 			SubjectType: models.OrgSubjectGroup,
 			SubjectID:   builtinAdminGroup,
-			OrgID:       def.ID,
+			OrgID:       &def.ID,
 			Role:        models.OrgMemberRoleAdmin,
 		}); err != nil {
 			return fmt.Errorf("org: seed default-org admin membership: %w", err)
+		}
+		// All-org scope anchor (ORG-ALL-SCOPE §3): the bootstrap admin group
+		// holds admin in *every* organization — org_id NULL is the wildcard,
+		// expanded at authorization time so orgs created later are covered
+		// without another seed. Idempotent via the same Upsert reconciliation.
+		if err := s.memberStore.Upsert(&models.OrgMember{
+			SubjectType: models.OrgSubjectGroup,
+			SubjectID:   builtinAdminGroup,
+			OrgID:       nil,
+			Role:        models.OrgMemberRoleAdmin,
+		}); err != nil {
+			return fmt.Errorf("org: seed all-org admin membership: %w", err)
 		}
 	}
 	return nil

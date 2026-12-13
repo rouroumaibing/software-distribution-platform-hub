@@ -84,7 +84,7 @@ func (s *OrgMemberService) Bind(in *BindParams) (*models.OrgMember, error) {
 	m := &models.OrgMember{
 		SubjectType: in.SubjectType,
 		SubjectID:   in.SubjectID,
-		OrgID:       in.OrgID,
+		OrgID:       &in.OrgID,
 		Role:        role,
 	}
 	if err := s.store.Upsert(m); err != nil {
@@ -116,21 +116,24 @@ func (s *OrgMemberService) ListAll() ([]repository.OrgMembershipRow, error) {
 }
 
 // errDefaultAdminMembershipImmutable 拦下 bootstrap 组织归属的解绑。该归属
-// （group /admin → default org，role admin）是 admin 的组织管理员身份锚点：
-// 解绑会让 admin 在默认组织失去管理员身份，与默认组织/组/平台绑定同一公理。
+// （group /admin → default org 或 all-org 作用域，role admin）是 admin 的组织
+// 管理员身份锚点：解绑会让 admin 失去对应范围的组织管理员身份，与默认组织/
+// 组/平台绑定同一公理。
 func errDefaultAdminMembershipImmutable() *common.APIError {
 	return common.DomainError(common.KindOrg, http.StatusForbidden, 3,
 		"the default admin organization membership cannot be removed")
 }
 
-// isDefaultAdminMembership 判定一条归属是否为 bootstrap 组织管理员归属：
-// group 主体 /admin + default 组织 + admin 角色；三者缺一即非锚点，放行解绑。
+// isDefaultAdminMembership 判定一条归属是否为 bootstrap 组织管理员锚点，
+// 两种形态都算：default 组织行（org_id 指向 default）与 all-org 作用域行
+// （org_id NULL）。group 主体 /admin + admin 角色 + 二者之一的范围，缺一即
+// 非锚点，放行解绑。
 func isDefaultAdminMembership(row *repository.OrgMembershipRow) bool {
 	return row != nil &&
 		row.SubjectType == models.OrgSubjectGroup &&
 		row.SubjectID == builtinAdminGroup &&
 		row.Role == models.OrgMemberRoleAdmin &&
-		row.OrgSlug == models.DefaultOrg().Slug
+		(row.OrgID == nil || row.OrgSlug == models.DefaultOrg().Slug)
 }
 
 func (s *OrgMemberService) Unbind(id uuid.UUID) error {
