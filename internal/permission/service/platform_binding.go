@@ -160,9 +160,22 @@ func (s *PlatformBindingService) Create(in *models.PlatformRoleBinding) error {
 	return s.store.Create(in)
 }
 
+func errPlatformBindingImmutable() *common.APIError {
+	return common.DomainError(common.KindPermission, http.StatusForbidden, 26,
+		"the default admin platform binding cannot be removed")
+}
+
 func (s *PlatformBindingService) Delete(id uuid.UUID) error {
-	if _, err := s.store.GetByID(id); err != nil {
+	binding, err := s.store.GetByID(id)
+	if err != nil {
 		return errPlatformBindingNotFound()
+	}
+	// 默认 admin 绑定由 EnsureBuiltinPlatformRBAC 写入（group + /admin，
+	// 指向内置 admin 角色），是 bootstrap 平台的权限锚点：解绑后 admin 在
+	// 重启补回之前失去全部平台权限。按主体判定即可覆盖手工加在 /admin
+	// 上的绑定，与"默认 admin 主体不可解绑"语义一致。
+	if binding.SubjectType == SubjectTypeGroup && binding.SubjectID == builtinAdminGroup {
+		return errPlatformBindingImmutable()
 	}
 	return s.store.Delete(id)
 }

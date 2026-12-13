@@ -47,6 +47,11 @@ type KeycloakDirectory interface {
 // deleted through the console proxy.
 const reservedAdminGroupName = "admins"
 
+// builtinAdminGroupPath is the top-level bootstrap admin group path. It mirrors
+// service.builtinAdminGroup (kept unexported there) and is the subject of the
+// seeded platform-admin binding; deleting it would orphan that identity.
+const builtinAdminGroupPath = "/admin"
+
 // SubjectBindingClearer is the narrow cascade capability the directory delete
 // handlers need: drop every binding row for a subject. Extracted as an
 // interface so handler tests can inject fakes without a live DB (previously
@@ -342,6 +347,14 @@ func (h *KeycloakDirectoryHandler) assertMutableGroup(c *gin.Context) (keycloak.
 	if strings.HasPrefix(g.Path, "/org:") {
 		common.Fail(c, http.StatusForbidden, common.DomainError(common.KindPermission, http.StatusForbidden, 35,
 			"Org carrier groups are managed by the platform and read-only through the directory"))
+		return keycloak.Group{}, false
+	}
+	// 默认 admin 组（service.builtinAdminGroup = "/admin"，bootstrap admin 的
+	// 主组）不可删：删掉会让 bootstrap 身份失去主组、平台绑定悬空。与 /org:
+	// 载体组一样在 handler 挡在 KC 调用之前。
+	if g.Path == builtinAdminGroupPath {
+		common.Fail(c, http.StatusForbidden, common.DomainError(common.KindPermission, http.StatusForbidden, 38,
+			"the default admin group cannot be deleted"))
 		return keycloak.Group{}, false
 	}
 	return g, true

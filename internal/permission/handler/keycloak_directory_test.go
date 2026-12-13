@@ -348,6 +348,17 @@ func TestDeleteGroup_SuccessAndGuards(t *testing.T) {
 	if _, ok := stub.groups["g-org"]; !ok {
 		t.Fatalf("org carrier group must not be deleted")
 	}
+
+	// 默认 admin 组（/admin）不可删：删掉会让 bootstrap 身份失去主组。
+	stub.groups["g-admin"] = keycloak.Group{ID: "g-admin", Name: "admin", Path: "/admin"}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/v1/keycloak/groups/g-admin", nil))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for default admin group, got %d: %s", w.Code, w.Body.String())
+	}
+	if _, ok := stub.groups["g-admin"]; !ok {
+		t.Fatalf("default admin group must not be deleted")
+	}
 }
 
 func TestUpdateUser_NoEmptyPatch(t *testing.T) {

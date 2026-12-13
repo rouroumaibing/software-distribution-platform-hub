@@ -3,9 +3,11 @@ package service
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
@@ -14,9 +16,21 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/org/repository"
 )
 
+// OrgStore is the narrow persistence surface OrgService needs. Extracted from
+// the concrete *repository.OrgRepository so the delete guard (default org is
+// immutable) can be unit-tested with a stub, mirroring PlatformBindingStore in
+// the permission package. *repository.OrgRepository satisfies it unchanged.
+type OrgStore interface {
+	Create(o *models.Org) error
+	GetByID(id uuid.UUID) (*models.Org, error)
+	List(p common.Pagination, scopes ...func(*gorm.DB) *gorm.DB) ([]models.Org, int64, error)
+	Update(o *models.Org) error
+	Delete(id uuid.UUID) error
+}
+
 // OrgService satisfies common.CRUDService[models.Org].
 type OrgService struct {
-	orgRepo         *repository.OrgRepository
+	orgRepo         OrgStore
 	serviceTreeRepo *repository.ServiceTreeRepository
 	// kc is the Keycloak Admin client. When nil (tests may pass nil) org
 	// carrier groups are not synced; the hub DB row remains the
@@ -24,7 +38,7 @@ type OrgService struct {
 	kc *keycloak.Client
 }
 
-func NewOrgService(orgRepo *repository.OrgRepository, serviceTreeRepo *repository.ServiceTreeRepository, kc *keycloak.Client) *OrgService {
+func NewOrgService(orgRepo OrgStore, serviceTreeRepo *repository.ServiceTreeRepository, kc *keycloak.Client) *OrgService {
 	return &OrgService{orgRepo: orgRepo, serviceTreeRepo: serviceTreeRepo, kc: kc}
 }
 
@@ -222,7 +236,23 @@ func (s *OrgService) Update(id uuid.UUID, o *models.Org) error {
 	return s.orgRepo.Update(o)
 }
 
+// errDefaultOrgImmutable 拦下默认组织的删除。默认组织由 models.DefaultOrg()
+// 定义（slug == "default"），是平台读时自举的锚点：List 在 orgs 表为空时会
+// 重新插入它，删掉只会在下次读取时复活，同时清空其服务树，故在 service 层
+// 拒绝，绕过 handler 直接调 service 也挡得住。
+func errDefaultOrgImmutable() *common.APIError {
+	return common.DomainError(common.KindOrg, http.StatusForbidden, 1,
+		"the default organization cannot be deleted")
+}
+
 func (s *OrgService) Delete(id uuid.UUID) error {
+	org, err := s.Get(id)
+	if err != nil {
+		return err
+	}
+	if org.Slug == models.DefaultOrg().Slug {
+		return errDefaultOrgImmutable()
+	}
 	// 平台级管理员权限校验在路由层完成：本方法只经 OrgHandler.RegisterAdminRoutes
 	// 挂载于 admin 路由组（与 componentRoleHandler.RegisterAdminRoutes 同手法），
 	// 该组挂 RequirePlatformPermission——

@@ -20,6 +20,7 @@ type stubBindingStore struct {
 	exists   bool
 	listErr  error
 	getErr   error
+	getItem  *models.PlatformRoleBinding
 	lastList struct {
 		orgID       *uuid.UUID
 		subjectType string
@@ -35,6 +36,11 @@ func (s *stubBindingStore) List(orgID *uuid.UUID, subjectType, subjectID string)
 func (s *stubBindingStore) GetByID(id uuid.UUID) (*models.PlatformRoleBinding, error) {
 	if s.getErr != nil {
 		return nil, s.getErr
+	}
+	if s.getItem != nil {
+		item := *s.getItem
+		item.ID = id
+		return &item, nil
 	}
 	return &models.PlatformRoleBinding{ID: id}, nil
 }
@@ -235,6 +241,35 @@ func TestPlatformBindingDelete_MapsMissingTo404(t *testing.T) {
 	}
 	if len(store.deleted) != 0 {
 		t.Fatalf("目标不存在却执行了删除")
+	}
+}
+
+func TestPlatformBindingDelete_DefaultAdminImmutable(t *testing.T) {
+	store := &stubBindingStore{getItem: &models.PlatformRoleBinding{
+		SubjectType: SubjectTypeGroup, SubjectID: builtinAdminGroup,
+	}}
+	svc := NewPlatformBindingService(store, stubRoleLookup{found: true})
+
+	if got := errCode(t, svc.Delete(uuid.New())); got != "ERR.10403026" {
+		t.Fatalf("错误码 = %s，期望 ERR.10403026（403 保留）", got)
+	}
+	if len(store.deleted) != 0 {
+		t.Fatalf("默认 admin 绑定被拒绝却仍执行了删除")
+	}
+}
+
+func TestPlatformBindingDelete_CustomSubjectAllowed(t *testing.T) {
+	store := &stubBindingStore{getItem: &models.PlatformRoleBinding{
+		SubjectType: SubjectTypeGroup, SubjectID: "/team-a",
+	}}
+	svc := NewPlatformBindingService(store, stubRoleLookup{found: true})
+
+	id := uuid.New()
+	if err := svc.Delete(id); err != nil {
+		t.Fatalf("自定义主体绑定应可解绑，实际 %v", err)
+	}
+	if len(store.deleted) != 1 || store.deleted[0] != id {
+		t.Fatalf("repo.Delete 未按预期调用：%+v", store.deleted)
 	}
 }
 
