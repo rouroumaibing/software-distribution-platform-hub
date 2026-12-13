@@ -97,6 +97,9 @@ func Open(cfg Config) (*gorm.DB, error) {
 
 	if err := gdb.AutoMigrate(
 		&orgmodels.Org{}, &orgmodels.ServiceTree{},
+		// 组织归属关系（ACCESS-CONTROL §3）：主体（user sub / 组路径）↔ 组织
+		// 的显式绑定 + 角色（member/admin），hub 侧组织维度的唯一真源。
+		&orgmodels.OrgMember{},
 		&catalogmodels.Service{},
 		&componentmodels.Component{}, &componentmodels.ComponentConfig{}, &componentmodels.ComponentConfigHistory{},
 		&componentmodels.ConfigSnapshot{}, &componentmodels.VariableGroup{}, &componentmodels.ComponentVariableGroupBinding{},

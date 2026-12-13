@@ -66,6 +66,13 @@ type SessionClearer interface {
 	DeleteBySubject(ctx context.Context, subjectID string) error
 }
 
+// OrgMembershipClearer is the cascade capability for the hub-side org
+// membership relations (org_members): deleting a principal must not leave its
+// org relations orphaned (ACCESS-CONTROL §3, same stance as 坑2).
+type OrgMembershipClearer interface {
+	DeleteBySubjectID(subjectID string) (int64, error)
+}
+
 type KeycloakDirectoryHandler struct {
 	kc KeycloakDirectory
 	// cascade deps are optional: wired via WithCascade so the handler can run
@@ -75,6 +82,7 @@ type KeycloakDirectoryHandler struct {
 	platformBindingRepo  SubjectBindingClearer
 	componentBindingRepo SubjectBindingClearer
 	sessionRepo          SessionClearer
+	orgMembers           OrgMembershipClearer
 }
 
 func NewKeycloakDirectoryHandler(kc KeycloakDirectory) *KeycloakDirectoryHandler {
@@ -89,16 +97,19 @@ func (h *KeycloakDirectoryHandler) WithCascade(
 	platform *repository.PlatformRoleBindingRepository,
 	component *repository.BindingRepository,
 	sess *session.Repository,
+	orgMembers OrgMembershipClearer,
 ) *KeycloakDirectoryHandler {
 	h.platformBindingRepo = platform
 	h.componentBindingRepo = component
 	h.sessionRepo = sess
+	h.orgMembers = orgMembers
 	return h
 }
 
-// cascadeClearForSubject removes every hub binding + active session tied to a
-// subject (user `sub` or group path) so deleting a Keycloak principal never
-// leaves an orphan grant (坑2). Best-effort: missing repos are skipped.
+// cascadeClearForSubject removes every hub binding + active session + org
+// membership tied to a subject (user `sub` or group path) so deleting a
+// Keycloak principal never leaves an orphan grant or org relation (坑2).
+// Best-effort: missing repos are skipped.
 func (h *KeycloakDirectoryHandler) cascadeClearForSubject(ctx context.Context, subjectType, subjectID string) {
 	if subjectID == "" {
 		return
@@ -111,6 +122,9 @@ func (h *KeycloakDirectoryHandler) cascadeClearForSubject(ctx context.Context, s
 	}
 	if h.sessionRepo != nil {
 		_ = h.sessionRepo.DeleteBySubject(ctx, subjectID)
+	}
+	if h.orgMembers != nil {
+		_, _ = h.orgMembers.DeleteBySubjectID(subjectID)
 	}
 }
 

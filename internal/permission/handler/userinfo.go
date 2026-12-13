@@ -8,7 +8,6 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/repository"
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/service"
 )
 
 // UserInfoHandler serves GET /api/userinfo — the console's only auth-related
@@ -69,11 +68,14 @@ func (h *UserInfoHandler) Get(c *gin.Context) {
 		roles = append(roles, pr.Name)
 	}
 
+	// Orgs / orgAdmins come from the same context dimensions the ownership
+	// chain consumes — the hub-side org_members relation table when wired,
+	// the token-groups fallback otherwise. Never re-parsed here.
 	common.OK(c, userInfoResponse{
 		Subject:   subject,
 		Username:  middleware.CurrentPreferredUsername(c),
 		Groups:    groups,
-		Orgs:      service.OrgsFromGroups(groups),
+		Orgs:      middleware.CurrentOrgs(c),
 		OrgAdmins: middleware.CurrentOrgAdmins(c),
 		Roles:     roles,
 	})

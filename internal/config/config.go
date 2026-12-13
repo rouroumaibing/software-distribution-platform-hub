@@ -64,12 +64,12 @@ type Config struct {
 	// the public login client.
 	KeycloakResourceClientID string
 	// KeycloakAdminClientID is the confidential client the hub uses as a
-	// service account to create org carrier groups (/org:<slug>) in Keycloak.
-	// Defaults to "sdp-backend" when a secret is configured.
+	// service account for the directory proxy (user/group CRUD) and the BFF
+	// login flow. Defaults to "sdp-backend" when a secret is configured.
 	KeycloakAdminClientID string
 	// KeycloakAdminClientSecret is the sdp-backend client secret. Required:
-	// Validate fails when it is empty — it feeds org carrier-group
-	// provisioning, the BFF login flow and the directory proxy.
+	// Validate fails when it is empty — it feeds the directory proxy and the
+	// BFF login flow.
 	KeycloakAdminClientSecret string
 	// LoginModeSeed is the initial protocol-layer login mode (default|keycloak)
 	// seeded into the DB on first boot; subsequent switches persist in the DB
@@ -496,7 +496,7 @@ func (c *Config) Validate() error {
 		errs = append(errs, "KEYCLOAK_ISSUER is required")
 	}
 	if c.KeycloakAdminClientSecret == "" {
-		errs = append(errs, "KEYCLOAK_ADMIN_CLIENT_SECRET is required (org carrier-group sync, BFF login, directory proxy)")
+		errs = append(errs, "KEYCLOAK_ADMIN_CLIENT_SECRET is required (BFF login, directory proxy)")
 	}
 	if c.AuditLogRetentionDays < 0 || c.RunLogRetentionDays < 0 ||
 		c.ArtifactVersionRetention < 0 || c.RetentionGCBatch < 0 {

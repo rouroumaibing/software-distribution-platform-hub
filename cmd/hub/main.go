@@ -232,20 +232,19 @@ func main() {
 	if serr := roleMappingSvc.SyncFromRoles(); serr != nil {
 		applog.Warnf("hub: role→action registry sync failed (continuing): %v", serr)
 	}
-	// Org carrier groups (hierarchical /<slug> + /<slug>/admins model,
-	// ACCESS-CONTROL §11) are provisioned in Keycloak with the sdp-backend
-	// service account. Provisioning is best-effort everywhere it is used, so
-	// a Keycloak outage never blocks org creation or hub startup.
+	// Org dimension is a hub resource: the orgs table is the source of truth
+	// and the subject↔org relations live in org_members (ACCESS-CONTROL §3).
+	// Keycloak is identity-only — no carrier groups, no org_admin attribute
+	// sync.
 	kcAdmin := keycloak.NewClient(cfg.KeycloakIssuer, cfg.KeycloakAdminClientID, cfg.KeycloakAdminClientSecret)
-	orgSvc := orgsvc.NewOrgService(orgRepo, serviceTreeRepo, kcAdmin)
-	// Startup orchestration (ACCESS-CONTROL §2.2): create the default org with
-	// its admins subgroup + register the bootstrap admin as org manager (L2),
-	// then reconcile legacy /org:<slug> groups into the new hierarchical model.
-	// Best-effort: a Keycloak outage must not block hub startup.
-	if err := orgSvc.EnsureDefaultOrgWithAdmin(context.Background(), "admin"); err != nil {
+	orgMemberRepo := orgrepo.NewOrgMemberRepository(gdb)
+	orgSvc := orgsvc.NewOrgService(orgRepo, serviceTreeRepo, orgMemberRepo)
+	// Startup orchestration (ACCESS-CONTROL §2.2): create the default org and
+	// register the bootstrap admin (via its /admin group path) as its
+	// administrator in org_members. Best-effort: it must not block hub startup.
+	if err := orgSvc.EnsureDefaultOrgWithAdmin("admin"); err != nil {
 		applog.Warnf("hub: ensure default org failed (continuing): %v", err)
 	}
-	orgSvc.MigrateOrgGroups(context.Background())
 	// searchSvc 是跨资源的**导航**搜索：服务树页与 ⌘K 浮层共用同一个端点
 	// （CONSOLE-UI-DESIGN.md 附 A N-8）。它无状态、无写路径，只做跨表查询。
 	searchSvc := searchsvc.NewSearchService(searchRepo)
@@ -572,11 +571,8 @@ func main() {
 	})
 
 	// --- router -------------------------------------------------------------
-	// One-time backfill: ensure every existing org already has its `/org:<slug>`
-	// carrier group in Keycloak (orgs created before group provisioning existed
-	// have none). Best-effort and idempotent — a Keycloak outage is logged, not
-	// fatal. Runs before the router so groups exist by the time the API serves.
-	orgSvc.ReconcileGroups(ctx)
+	// (Org carrier-group reconcile removed: the org dimension lives in the
+	// hub org_members relation table, not in Keycloak groups.)
 
 	r := gin.Default()
 
@@ -616,10 +612,12 @@ func main() {
 
 	api.Use(auth.Middleware())
 	// UserContext runs after auth and lifts the token's identity dimensions
-	// (subject / display name / groups / orgs) into the request context. It is
-	// pure — no DB, no provisioned row — because hub keeps no user table
-	// (ACCOUNT-PERMISSION-MODEL §2.2 / D3).
-	api.Use(middleware.UserContext())
+	// (subject / display name / groups / orgs) into the request context. The
+	// org dimension resolves from the hub-side org_members relation table
+	// (ACCESS-CONTROL §3): the token `sub` + group paths are the lookup keys,
+	// the same ids bindings and membership rows key on. Token-groups parsing
+	// remains only as the resolver-error fallback.
+	api.Use(middleware.UserContextWithOrgs(orgMembershipSource(orgMemberRepo)))
 	// AuditMiddleware is the single cross-cutting writer for mutating requests
 	// (§6). It runs after UserContext so the subject is resolved, and wraps
 	// every route so business code never writes audit rows itself. The
@@ -689,6 +687,11 @@ func main() {
 	// 组织删除是高危平台级动作（org/service Delete 的 TODO「平台级管理员权限校验」）：
 	// 读/建/改仍挂裸 api，仅 DELETE 收到本组，开鉴权后要求平台级 user:manage。
 	orgHandler.RegisterAdminRoutes(platformGroup)
+	// 组织归属关系（ACCESS-CONTROL §3）：主体（user sub / 组路径）↔ 组织的
+	// 显式绑定。挂平台组（user:manage）——归属是管理面动作；资源创建端点
+	// 不携带组织，前端选定组织后经这组端点落库。
+	orghandler.NewOrgMemberHandler(orgsvc.NewOrgMemberService(orgMemberRepo, orgRepo)).
+		RegisterRoutes(platformGroup)
 	// B-11 自定义角色：组件级角色的**读**在上面的裸 api（console 角色选择器要用），
 	// **写**与平台级角色同组 —— 角色定义是权限来源，必须过平台级 user:manage。
 	componentRoleHandler.RegisterAdminRoutes(platformGroup)
@@ -697,14 +700,14 @@ func main() {
 	permRequestHandler.RegisterRoutes(platformGroup)
 	// 目录代理（D3 重估后的管理面，ui-05 §7.14 M1 / ui-09 N-34）：console 的
 	// 用户/组目录选择器与账号管理经 hub 代理 Keycloak Admin REST，前端不持
-	// Admin 凭据。挂本组（user:manage）；/org: 前缀组对代理只读（orgsvc 专属，
-	// handler 侧强制）。
+	// Admin 凭据。挂本组（user:manage）；存量 legacy /org: 前缀组对代理只读
+	// （handler 侧强制）。
 	// 目录代理的删号端点（/keycloak/users/:id、/keycloak/groups/:id）须先
 	// 级联清 hub 绑定与活动会话，否则删除后残留 grant 仍可授权（坑2）。
 	// session.Repository 是 *gorm.DB 的无状态薄包装，这里用同一 gdb 建实例；
 	// setupBFFAuth 里那个实例在其函数作用域内，取不到。
 	permhandler.NewKeycloakDirectoryHandler(kcAdmin).
-		WithCascade(platformBindRepo, bindingRepo, session.NewRepository(gdb)).
+		WithCascade(platformBindRepo, bindingRepo, session.NewRepository(gdb), orgMemberRepo).
 		RegisterRoutes(platformGroup)
 	// realmsettings 管理面（AUTH-ARCHITECTURE §5）：login 模式切换 + IDP CRUD。
 	realmsettings.NewHandler(kcAdmin, loginMode).RegisterRoutes(platformGroup)
@@ -947,6 +950,29 @@ func coordGate(coord *coordination.Coordinator) func() bool {
 		return nil
 	}
 	return func() bool { return coord.Role() == coordination.RoleMaster }
+}
+
+// orgMembershipSource adapts the org_members repository onto the middleware
+// OrgMembershipSource interface, keeping middleware free of an org-layer
+// import.
+func orgMembershipSource(repo *orgrepo.OrgMemberRepository) middleware.OrgMembershipSource {
+	return middlewareOrgMembershipSource{repo: repo}
+}
+
+type middlewareOrgMembershipSource struct {
+	repo *orgrepo.OrgMemberRepository
+}
+
+func (s middlewareOrgMembershipSource) ResolveForSubjects(subjectIDs []string) ([]middleware.OrgMembership, error) {
+	rows, err := s.repo.ResolveForSubjects(subjectIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]middleware.OrgMembership, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, middleware.OrgMembership{OrgSlug: r.OrgSlug, Role: r.Role})
+	}
+	return out, nil
 }
 
 func truncate(s string, n int) string {

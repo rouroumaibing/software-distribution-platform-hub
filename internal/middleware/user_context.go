@@ -3,6 +3,7 @@ package middleware
 import (
 	"github.com/gin-gonic/gin"
 
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/service"
 )
 
@@ -28,20 +29,54 @@ const contextKeyGroups = "auth.groups"
 const contextKeyOrgs = "auth.orgs"
 
 // contextKeyOrgAdmins is where UserContext stashes the L2 org-admin dimension
-// parsed from the `org_admin` token claim (ACCESS-CONTROL §1.2). The console's
-// /org/dashboard guard reads it via CurrentOrgAdmins; it is frontend-only
-// visibility input, never an authorization input (不动式①).
+// (ACCESS-CONTROL §1.2). The console's /org/dashboard guard reads it via
+// CurrentOrgAdmins; it is frontend-only visibility input, never an
+// authorization input (不动式①).
 const contextKeyOrgAdmins = "auth.orgAdmins"
 
+// OrgMembership is one resolved membership of the request's principals: the
+// org slug and the role held in it. Declared here (not in org/repository) so
+// middleware keeps no import on the org layer; main.go adapts the repository
+// rows onto it at wiring time.
+type OrgMembership struct {
+	OrgSlug string
+	Role    string
+}
+
+// OrgMembershipSource resolves the org memberships of a request's principals
+// (token `sub` + group paths) from the hub-side relation table. hub owns the
+// org dimension; the token is never re-derived into orgs when a source is
+// wired (ACCESS-CONTROL §3).
+type OrgMembershipSource interface {
+	ResolveForSubjects(subjectIDs []string) ([]OrgMembership, error)
+}
+
 // UserContext must run after Authenticator.Middleware(). It turns the verified
-// Keycloak claims into the three things the §4 authorization chain needs: the
-// RBAC subject (`sub`, §5.3), the display name (audit only) and the group /
-// org dimensions (§7 / §2.3).
+// Keycloak claims into the things the §4 authorization chain needs: the RBAC
+// subject (`sub`, §5.3), the display name (audit only) and the group / org
+// dimensions (§7 / §3).
 //
-// It deliberately touches no database. hub is stateless with respect to
-// identity (§2.2) and reads the subject straight out of the token, so an
-// authenticated request costs zero identity writes.
+// The org dimension comes from the OrgMembershipSource when one is wired (the
+// hub-side org_members relation table — the source of truth since orgs stopped
+// being Keycloak carrier groups). Without a source (tests, pure-JWT wiring) it
+// falls back to parsing the `groups` claim via the /org:<slug> convention
+// (D1, §2.3) — the pre-relation-table behavior.
+//
+// It otherwise deliberately touches no database: the subject is read straight
+// out of the token, so an authenticated request costs zero identity writes.
 func UserContext() gin.HandlerFunc {
+	return userContextWithOrgs(nil)
+}
+
+// UserContextWithOrgs is UserContext with the hub-side membership resolver
+// wired. A resolver error degrades to the token-groups fallback (logged, never
+// fatal): the org dimension feeds ownership/visibility, and a transient DB
+// hiccup must not 500 every request.
+func UserContextWithOrgs(src OrgMembershipSource) gin.HandlerFunc {
+	return userContextWithOrgs(src)
+}
+
+func userContextWithOrgs(src OrgMembershipSource) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		raw, exists := c.Get(contextKeyClaims)
 		if !exists {
@@ -60,10 +95,47 @@ func UserContext() gin.HandlerFunc {
 		c.Set(contextKeySubject, claims.Subject)
 		c.Set(contextKeyPreferredUsername, claims.PreferredUsername)
 		c.Set(contextKeyGroups, claims.Groups)
-		c.Set(contextKeyOrgs, service.OrgsFromGroups(claims.Groups))
-		c.Set(contextKeyOrgAdmins, claims.OrgAdmins)
+
+		orgs, orgAdmins := resolveOrgDimensions(src, claims)
+		c.Set(contextKeyOrgs, orgs)
+		c.Set(contextKeyOrgAdmins, orgAdmins)
 		c.Next()
 	}
+}
+
+// resolveOrgDimensions computes the orgs / orgAdmins context values. With a
+// source: the relation table is the only input (subject sub + group paths —
+// the same ids the bindings and the membership rows key on). Without one (or
+// on resolver error): the legacy token-groups parse.
+func resolveOrgDimensions(src OrgMembershipSource, claims keycloakClaims) (orgs []string, orgAdmins []string) {
+	if src == nil {
+		return service.OrgsFromGroups(claims.Groups), claims.OrgAdmins
+	}
+	subjects := make([]string, 0, len(claims.Groups)+1)
+	if claims.Subject != "" {
+		subjects = append(subjects, claims.Subject)
+	}
+	subjects = append(subjects, claims.Groups...)
+	rows, err := src.ResolveForSubjects(subjects)
+	if err != nil {
+		logger.Warnf("auth: org membership resolve failed, falling back to token groups: %v", err)
+		return service.OrgsFromGroups(claims.Groups), claims.OrgAdmins
+	}
+	seen := map[string]struct{}{}
+	for _, r := range rows {
+		if r.OrgSlug == "" {
+			continue
+		}
+		if _, dup := seen[r.OrgSlug]; dup {
+			continue
+		}
+		seen[r.OrgSlug] = struct{}{}
+		orgs = append(orgs, r.OrgSlug)
+		if r.Role == "admin" {
+			orgAdmins = append(orgAdmins, r.OrgSlug)
+		}
+	}
+	return orgs, orgAdmins
 }
 
 // CurrentSubject reads the RBAC subject (the Keycloak `sub`). Returns "",
