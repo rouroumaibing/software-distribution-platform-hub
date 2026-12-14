@@ -26,14 +26,21 @@ func TestVerbsFor(t *testing.T) {
 		t.Errorf("expected resource pods, got %v", rule.Resources)
 	}
 
-	// manage 含全部动词。
+	// manage 含全部动词；services 类含 core（services/endpoints）与
+	// networking.k8s.io（ingresses）两组。
 	got = VerbsFor([]string{ResServices}, []string{OpManage})
-	if len(got) != 1 {
-		t.Fatalf("expected 1 rule, got %d", len(got))
+	if len(got) != 2 {
+		t.Fatalf("expected 2 rules (core + networking), got %d", len(got))
 	}
 	wantManage := map[string]bool{"create": true, "update": true, "patch": true, "delete": true, "deletecollection": true}
 	if len(got[0].Verbs) != len(wantManage) {
 		t.Fatalf("expected manage verbs %v, got %v", wantManage, got[0].Verbs)
+	}
+	if got[0].APIGroups[0] != "" || len(got[0].Resources) != 2 {
+		t.Errorf("core rule = %+v, want services+endpoints", got[0])
+	}
+	if got[1].APIGroups[0] != "networking.k8s.io" || len(got[1].Resources) != 1 || got[1].Resources[0] != "ingresses" {
+		t.Errorf("networking rule = %+v, want ingresses", got[1])
 	}
 
 	// 空输入 → 无规则。
@@ -63,15 +70,28 @@ func TestRoleTemplate(t *testing.T) {
 			}
 		}},
 		{RoleCustom, []string{ResPods, ResDeployments}, []string{OpQuery, OpManage}, func(t *testing.T, r []rbacv1.PolicyRule) {
-			if len(r) != 1 {
-				t.Fatalf("custom: expected 1 rule, got %d", len(r))
+			// 每个资源的 API group 一条规则：pods → core（""），工作负载 → apps。
+			if len(r) != 2 {
+				t.Fatalf("custom: expected 2 rules (core + apps), got %d: %+v", len(r), r)
 			}
-			// pods + 6 deployment kinds
-			if len(r[0].Resources) != 7 {
-				t.Errorf("custom: expected 7 resources, got %v", r[0].Resources)
+			if r[0].APIGroups[0] != "" || len(r[0].Resources) != 1 || r[0].Resources[0] != "pods" {
+				t.Errorf("custom: core rule = %+v, want pods only", r[0])
 			}
-			if len(r[0].Verbs) != 8 {
-				t.Errorf("custom: expected 8 verbs, got %v", r[0].Verbs)
+			if r[1].APIGroups[0] != "apps" || len(r[1].Resources) != 6 {
+				t.Errorf("custom: apps rule = %+v, want 6 workload kinds", r[1])
+			}
+			if len(r[0].Verbs) != 8 || len(r[1].Verbs) != 8 {
+				t.Errorf("custom: expected 8 verbs per rule, got %+v", r)
+			}
+		}},
+		// 全部落在 core 组的资源必须合成一条 core 规则（ResServices 含
+		// ingresses，见 TestVerbsFor；这里只用纯 core 类）。
+		{RoleCustom, []string{ResPods, ResConfigmapsSecrets, ResNamespaces}, []string{OpQuery}, func(t *testing.T, r []rbacv1.PolicyRule) {
+			if len(r) != 1 || r[0].APIGroups[0] != "" {
+				t.Fatalf("core resources must stay in one core rule, got %+v", r)
+			}
+			if len(r[0].Resources) != 6 { // pods, configmaps, secrets, namespaces, limitranges, resourcequotas
+				t.Errorf("core resources = %v, want 6", r[0].Resources)
 			}
 		}},
 	}
@@ -86,6 +106,30 @@ func TestRoleTemplate(t *testing.T) {
 	// 未知角色 → nil。
 	if RoleTemplate("bogus", nil, nil) != nil {
 		t.Errorf("unknown role should yield nil rules")
+	}
+}
+
+func TestRoleOpsDevRulesGrouped(t *testing.T) {
+	ops := RoleTemplate(RoleOps, nil, nil)
+	var sawCore, sawApps, sawNetworking bool
+	for _, r := range ops {
+		switch {
+		case len(r.APIGroups) == 1 && r.APIGroups[0] == "":
+			sawCore = true
+		case len(r.APIGroups) == 1 && r.APIGroups[0] == "apps":
+			sawApps = true
+		case len(r.APIGroups) == 1 && r.APIGroups[0] == "networking.k8s.io":
+			sawNetworking = true
+		default:
+			t.Errorf("ops rule with unexpected APIGroups %v", r.APIGroups)
+		}
+	}
+	if !sawCore || !sawApps || !sawNetworking {
+		t.Errorf("ops rules must cover core/apps/networking, got %+v", ops)
+	}
+	dev := RoleTemplate(RoleDev, nil, nil)
+	if len(dev) != 2 {
+		t.Errorf("dev rules = %d, want 2 (core + apps)", len(dev))
 	}
 }
 

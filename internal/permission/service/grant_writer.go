@@ -27,11 +27,23 @@ func NewGrantWriter(
 	return &GrantWriterImpl{bindingRepo: bindingRepo, platformBindRepo: platformBindRepo}
 }
 
+// GrantFromRequest materializes the request's binding. It is idempotent on an
+// active grant: when the same (subject, role, resource) grant already exists
+// and is still in force it returns nil without creating a second row, so a
+// retried approve (Approved-but-ungranted re-entry) or a lost granted-flag
+// write can never stack duplicate bindings.
 func (w *GrantWriterImpl) GrantFromRequest(_ context.Context, req models.PermissionRequest) error {
 	roleID := req.RequestedRoleID
 	if req.RequestedRoleKind == "component" {
 		if req.RequestedResourceID == uuid.Nil {
 			return common.ErrBadRequest.WithMessage("component grant needs requestedResourceId")
+		}
+		exists, err := w.bindingRepo.ExistsActive(req.RequestedResourceID, "user", req.Requester, roleID)
+		if err != nil {
+			return err
+		}
+		if exists {
+			return nil
 		}
 		return w.bindingRepo.Create(&models.ComponentRoleBinding{
 			ComponentID:     req.RequestedResourceID,
@@ -42,6 +54,13 @@ func (w *GrantWriterImpl) GrantFromRequest(_ context.Context, req models.Permiss
 		})
 	}
 	// Default platform grant (RequestedRoleKind == "platform").
+	exists, err := w.platformBindRepo.ExistsActive(nil, "user", req.Requester, roleID)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
 	return w.platformBindRepo.Create(&models.PlatformRoleBinding{
 		SubjectType:    "user",
 		SubjectID:      req.Requester,

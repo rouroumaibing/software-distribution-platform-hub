@@ -25,6 +25,16 @@ var ErrRunTerminal = common.DomainErrorWithReasons(
 	"only a Pending / PendingQueue / Running / WaitingApproval run can be cancelled",
 )
 
+// errApprovalAlreadyDecided is returned when a decision loses the Pending CAS
+// against a concurrent writer (a human decision or the timeout sweep). Coded
+// 409 so the HTTP layer maps it without a generic 500; on the transactional
+// decision path it rolls the enqueue back with the audit intact.
+var errApprovalAlreadyDecided = common.DomainErrorWithReasons(
+	common.KindRun, http.StatusConflict, 4,
+	"Approval already decided",
+	"the approval was decided by a concurrent writer (human decision or timeout sweep); reload before retrying",
+)
+
 // ErrRunnerOffline is returned when the runner's WebSocket connection is not
 // held by the replica serving the request. The connection registry is per-pod
 // state (see gateway.HubServer.HasLocalConn): with the hub behind multiple
@@ -51,20 +61,43 @@ func (s *PipelineRunService) CancelRun(ctx context.Context, runID uuid.UUID, ope
 
 	// O-41：排队 run 尚未派发、无 runner 侧在途工作，取消为 hub 侧本地终态
 	// —— 置 Cancelled + 退役 held dispatch job（否则 run 卡队列或唤醒后
-	// 仍被投递）。
+	// 仍被投递）。The phase write is a PendingQueue-guarded CAS: when the
+	// promotion sweep wins the race, this reloads and falls through to the
+	// active-run path below instead of overwriting the promotion.
 	if run.Phase == runnerapi.PipelineRunPendingQueue {
-		run.Phase = runnerapi.PipelineRunCancelled
-		now := time.Now()
-		run.CompletionTime = &now
-		run.Message = "cancelled while queued"
-		if err := s.repo.Update(run); err != nil {
-			return err
+		cancelled := false
+		if cas, ok := s.repo.(phaseCASStore); ok {
+			now := time.Now()
+			rows, uerr := cas.TransitionPhase(run.ID,
+				[]string{string(runnerapi.PipelineRunPendingQueue)},
+				runnerapi.PipelineRunCancelled, "cancelled while queued", &now)
+			if uerr != nil {
+				return uerr
+			}
+			cancelled = rows > 0
+		} else {
+			run.Phase = runnerapi.PipelineRunCancelled
+			now := time.Now()
+			run.CompletionTime = &now
+			run.Message = "cancelled while queued"
+			if err := s.repo.Update(run); err != nil {
+				return err
+			}
+			cancelled = true
 		}
-		if err := s.dispatchRepo.MarkDead(run.ID, "cancelled while queued"); err != nil {
-			applog.Warnf("run: retire held job of queued-cancelled run %s: %v", runID, err)
+		if cancelled {
+			if err := s.dispatchRepo.MarkDead(run.ID, "cancelled while queued"); err != nil {
+				applog.Warnf("run: retire held job of queued-cancelled run %s: %v", runID, err)
+			}
+			applog.Infof("run: queued run %s cancelled by %s (hub-side)", runID, operator)
+			return nil
 		}
-		applog.Infof("run: queued run %s cancelled by %s (hub-side)", runID, operator)
-		return nil
+		// Lost the race to the promotion sweep: reload and treat the run as
+		// an active one below.
+		run, err = s.repo.GetByID(runID)
+		if err != nil {
+			return fmt.Errorf("run %s not found: %w", runID, err)
+		}
 	}
 
 	switch run.Phase {

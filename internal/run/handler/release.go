@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/service"
 )
@@ -61,7 +62,18 @@ func (h *ReleaseHandler) List(c *gin.Context) {
 	}
 	// state: 发布视图语义筛选（STATUS §2 #14）。
 	state := c.Query("state")
-	items, total, err := h.svc.List(p, prID, state)
+	// 组织可见域：ResolveOrgScope 已把主体的可见 org 集合注入 ctx。平台
+	// 管理员（OrgScopeAll）不过滤；普通用户只看自己可见 org 的发布；中间件
+	// 未挂载（装配遗漏）= fail closed 空可见域。
+	var orgIDs []uuid.UUID
+	if !middleware.OrgScopeAll(c) {
+		ids, ok := middleware.OrgScopeIDs(c)
+		if !ok {
+			ids = []uuid.UUID{}
+		}
+		orgIDs = ids
+	}
+	items, total, err := h.svc.List(p, prID, state, orgIDs)
 	if err != nil {
 		common.Fail(c, http.StatusBadRequest, err)
 		return

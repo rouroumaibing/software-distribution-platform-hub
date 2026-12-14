@@ -502,6 +502,9 @@ func main() {
 	go reaper.Run(ctx, cfg.BindingReapInterval)
 
 	approvalCenterHandler := runhandler.NewApprovalCenterHandler(runSvc)
+	// pending 视图的未指派池按 approval:approve 收窄（checker 供 handler 内
+	// 逐请求判定，权限模型与 wrap() 同源）。
+	approvalCenterHandler.SetPermissionChecker(bindingSvc)
 
 	// --- handlers -----------------------------------------------------------
 	orgHandler := orghandler.NewOrgHandler(orgSvc)
@@ -983,6 +986,9 @@ func main() {
 	// outside auth middleware: browser downloads carry no Authorization
 	// header, the HMAC token IS the authorization.
 	if artifactWire.local != nil {
+		// The legacy signed PUT route sits outside the streaming-upload path;
+		// without this cap its body is unbounded and can fill the disk.
+		artifactWire.local.SetPutLimit(cfg.ArtifactStoreMaxSize)
 		r.Any(artifactstorage.RoutePrefixPattern(), artifactWire.local.GinHandler())
 	}
 

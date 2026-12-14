@@ -40,7 +40,10 @@ type ClusterClient interface {
 	IssueUserKubeconfig(ctx context.Context, commonName, org string) (string, error)
 	// RevokeUserSubject swaps the binding's subject name in place (§9): the old
 	// cert no longer matches any binding → access revoked, structure preserved.
-	RevokeUserSubject(ctx context.Context, bindingName, newSubjectName string) error
+	// clusterScoped selects ClusterRoleBinding vs RoleBinding (namespace); a
+	// namespace-scoped binding looked up as a ClusterRoleBinding is always
+	// NotFound, so the scope must come from the hub record.
+	RevokeUserSubject(ctx context.Context, bindingName, newSubjectName string, clusterScoped bool, namespace string) error
 }
 
 // clientSetClient is the client-go-backed ClusterClient.
@@ -189,18 +192,33 @@ func (c *clientSetClient) waitForCertificate(ctx context.Context, csrName string
 	}
 }
 
-func (c *clientSetClient) RevokeUserSubject(ctx context.Context, bindingName, newSubjectName string) error {
-	// 绑定名 = CRBName(bindingID)；集群权限绑定默认集群级，按 ClusterRoleBinding 处理。
-	cr, err := c.cs.RbacV1().ClusterRoleBindings().Get(ctx, bindingName, metav1.GetOptions{})
+func (c *clientSetClient) RevokeUserSubject(ctx context.Context, bindingName, newSubjectName string, clusterScoped bool, namespace string) error {
+	// 绑定名 = CRBName(bindingID)；按 hub 记录的 clusterScoped 选择
+	// ClusterRoleBinding / RoleBinding（namespace）。
+	if clusterScoped {
+		cr, err := c.cs.RbacV1().ClusterRoleBindings().Get(ctx, bindingName, metav1.GetOptions{})
+		if err != nil {
+			return fmt.Errorf("k8srbac: get binding %s: %w", bindingName, err)
+		}
+		if len(cr.Subjects) == 0 {
+			return fmt.Errorf("k8srbac: binding %s has no subject", bindingName)
+		}
+		cr.Subjects[0].Name = newSubjectName
+		if _, err := c.cs.RbacV1().ClusterRoleBindings().Update(ctx, cr, metav1.UpdateOptions{}); err != nil {
+			return fmt.Errorf("k8srbac: patch binding %s subject: %w", bindingName, err)
+		}
+		return nil
+	}
+	rb, err := c.cs.RbacV1().RoleBindings(namespace).Get(ctx, bindingName, metav1.GetOptions{})
 	if err != nil {
-		return fmt.Errorf("k8srbac: get binding %s: %w", bindingName, err)
+		return fmt.Errorf("k8srbac: get binding %s/%s: %w", namespace, bindingName, err)
 	}
-	if len(cr.Subjects) == 0 {
-		return fmt.Errorf("k8srbac: binding %s has no subject", bindingName)
+	if len(rb.Subjects) == 0 {
+		return fmt.Errorf("k8srbac: binding %s/%s has no subject", namespace, bindingName)
 	}
-	cr.Subjects[0].Name = newSubjectName
-	if _, err := c.cs.RbacV1().ClusterRoleBindings().Update(ctx, cr, metav1.UpdateOptions{}); err != nil {
-		return fmt.Errorf("k8srbac: patch binding %s subject: %w", bindingName, err)
+	rb.Subjects[0].Name = newSubjectName
+	if _, err := c.cs.RbacV1().RoleBindings(namespace).Update(ctx, rb, metav1.UpdateOptions{}); err != nil {
+		return fmt.Errorf("k8srbac: patch binding %s/%s subject: %w", namespace, bindingName, err)
 	}
 	return nil
 }

@@ -61,6 +61,15 @@ func (r *recordingMailer) Send(to, subject, _ string) error {
 	return nil
 }
 
+// snapshot returns a lock-held copy of the recorded sends: the assertion
+// goroutine and the fan-out sender goroutine touch the slice concurrently,
+// so every read outside Send goes through this copy.
+func (r *recordingMailer) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.sent...)
+}
+
 // Explicit condition wait: poll with a bounded tick until cond holds or the
 // deadline expires (no bare sleep).
 func waitFor(t *testing.T, cond func() bool) {
@@ -97,9 +106,13 @@ func TestDispatch_EmailHappyPath(t *testing.T) {
 	svc.SetMailer(mailer)
 
 	svc.Dispatch("run_finished", "u1", "[SDP] done", "body")
-	waitFor(t, func() bool { return len(mailer.sent) == 1 })
-	if !strings.HasPrefix(mailer.sent[0], "a@b.c|") {
-		t.Errorf("收件人/主题不符: %s", mailer.sent[0])
+	var sent []string
+	waitFor(t, func() bool {
+		sent = mailer.snapshot()
+		return len(sent) == 1
+	})
+	if !strings.HasPrefix(sent[0], "a@b.c|") {
+		t.Errorf("收件人/主题不符: %s", sent[0])
 	}
 }
 
@@ -120,8 +133,8 @@ func TestDispatch_Filters(t *testing.T) {
 
 	// Negative assertion: no mail must be sent for a bounded observation
 	// window. Never() fails as soon as a send appears, with no bare sleep.
-	require.Never(t, func() bool { return len(mailer.sent) != 0 }, 50*time.Millisecond, 5*time.Millisecond,
-		"过滤后不应发信，实际发送: %v", mailer.sent)
+	require.Never(t, func() bool { return len(mailer.snapshot()) != 0 }, 50*time.Millisecond, 5*time.Millisecond,
+		"过滤后不应发信")
 }
 
 func TestDispatch_UnconfiguredChannel(t *testing.T) {
@@ -153,7 +166,7 @@ func TestDispatch_WebhookHappyPath(t *testing.T) {
 	store := &fakeSubStore{}
 	_ = store.Upsert(&models.Subscription{Subject: "u1", WebhookURL: srv.URL, Events: "run_finished", Enabled: true})
 	svc.SetSubscriptionStore(store)
-	svc.SetWebhook(WebhookChannel{Retries: 0})
+	svc.SetWebhook(WebhookChannel{Retries: 0, AllowPrivateAddrs: true})
 
 	svc.Dispatch("run_finished", "u1", "[SDP] done", "body text")
 	waitFor(t, func() bool { mu.Lock(); defer mu.Unlock(); return got != nil })
@@ -205,7 +218,7 @@ func TestDispatch_WebhookServerErrorSwallowed(t *testing.T) {
 	store := &fakeSubStore{}
 	_ = store.Upsert(&models.Subscription{Subject: "u1", WebhookURL: srv.URL, Events: "run_finished", Enabled: true})
 	svc.SetSubscriptionStore(store)
-	svc.SetWebhook(WebhookChannel{Retries: 1, Timeout: 500 * time.Millisecond})
+	svc.SetWebhook(WebhookChannel{Retries: 1, Timeout: 500 * time.Millisecond, AllowPrivateAddrs: true})
 
 	// Dispatch 本身返回 void；不 panic、不阻塞即契约达成。
 	svc.Dispatch("run_finished", "u1", "t", "b")

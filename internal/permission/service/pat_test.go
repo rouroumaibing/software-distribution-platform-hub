@@ -26,7 +26,7 @@ func (f *patFakeRepo) FindByHash(hash string) (*models.PersonalAccessToken, erro
 	return nil, ErrPATNotFound
 }
 func (f *patFakeRepo) ListBySubject(string) ([]models.PersonalAccessToken, error) { return nil, nil }
-func (f *patFakeRepo) Revoke(_ string, _ uuid.UUID, _ time.Time) error            { return nil }
+func (f *patFakeRepo) Revoke(_ string, _ uuid.UUID, _ time.Time) (int64, error)   { return 1, nil }
 func (f *patFakeRepo) TouchLastUsed(uuid.UUID, time.Time)                         {}
 
 func newPATTestService(nowFn func() time.Time) (*PATService, *patFakeRepo) {

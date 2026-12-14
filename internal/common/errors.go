@@ -95,11 +95,20 @@ func (e *APIError) WithMessage(msg string) *APIError {
 
 // WithError folds an underlying error's message into Message (for debugging)
 // and returns e for chaining.
+// WithError returns an APIError carrying err.Error() as the message. It
+// returns a copy: these singletons sit on request hot paths (every
+// toAPIError fallthrough hits one), so mutating them in place would let one
+// request's error message leak into another's response and race the write.
+// The copy's Reasons slice is detached as well, so later WithReasons calls
+// on the copy never append into the singleton's backing array.
 func (e *APIError) WithError(err error) *APIError {
-	if err != nil {
-		e.Message = err.Error()
+	if err == nil {
+		return e
 	}
-	return e
+	clone := *e
+	clone.Message = err.Error()
+	clone.Reasons = append([]string(nil), clone.Reasons...)
+	return &clone
 }
 
 // WithReasons appends to the structured reasons list and returns e for chaining.

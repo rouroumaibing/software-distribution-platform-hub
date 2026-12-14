@@ -1,8 +1,12 @@
 package service
 
 import (
+	"encoding/json"
+	"net/http"
+
 	"github.com/google/uuid"
 
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/repository"
 )
@@ -48,10 +52,29 @@ func (s *RoleAPIMappingService) ActionsForRole(kind string, roleID uuid.UUID) ([
 	return out, nil
 }
 
+// errRoleMappingActionsInvalid mirrors the role-create/Update whitelist error
+// (#3 收口): the mapping registry accepts exactly the same action vocabulary
+// as the role tables — no broader, no narrower.
+func errRoleMappingActionsInvalid() *common.APIError {
+	return common.DomainError(common.KindPermission, http.StatusForbidden, 12,
+		"actions must all be known vocabulary actions or known svc:res:* scoped wildcards; the bare * wildcard is rejected")
+}
+
 // SetActions reconciles a role's mapped actions to exactly the given set:
 // delete the existing rows for the role, then insert the new ones. Idempotent
-// — calling it twice with the same set is a no-op beyond the rewrite.
+// — calling it twice with the same set is a no-op beyond the rewrite. Every
+// action passes the same whitelist as the role tables (validActions): unknown
+// actions and the bare "*" wildcard are rejected before any row is written,
+// so a mapping row can never grant more than the vocabulary defines
+// (ACCOUNT-PERMISSION-MODEL §5.1③).
 func (s *RoleAPIMappingService) SetActions(kind string, roleID uuid.UUID, actions []string) error {
+	raw, merr := json.Marshal(actions)
+	if merr != nil {
+		return errRoleMappingActionsInvalid()
+	}
+	if !validActions(raw) {
+		return errRoleMappingActionsInvalid()
+	}
 	if err := s.repo.DeleteByRole(kind, roleID); err != nil {
 		return err
 	}

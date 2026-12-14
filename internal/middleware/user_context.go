@@ -94,7 +94,15 @@ func userContextWithOrgs(src OrgMembershipSource) gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		claims := raw.(keycloakClaims)
+		claims, ok := raw.(keycloakClaims)
+		if !ok {
+			// Defensive path for a foreign type under the claims key — the
+			// only writer is Authenticator.Middleware, so this is unreachable
+			// in practice; degrade to the anonymous shape instead of panicking.
+			c.Set(contextKeyOrgs, []string(nil))
+			c.Next()
+			return
+		}
 
 		c.Set(contextKeySubject, claims.Subject)
 		c.Set(contextKeyPreferredUsername, claims.PreferredUsername)

@@ -24,13 +24,34 @@ func (s *PipelineRunService) SweepRunTimeouts(ctx context.Context, now time.Time
 	n := 0
 	for i := range runs {
 		run := runs[i]
+		// The terminal write is a phase-guarded CAS: a run that reached a real
+		// terminal phase (status reflux) between the FindTimedOut snapshot and
+		// this write updates zero rows and is skipped — the reaper can never
+		// overwrite a Succeeded outcome with a synthetic timeout failure, and
+		// the failure notification only fires for runs it actually failed.
 		run.Phase = runnerapi.PipelineRunFailed
-		t := now
-		run.CompletionTime = &t
-		// reason 编码进 Message（无独立 reason 列）；前端据此展示"超时失败"。
 		run.Message = "PipelineRunTimeout"
-		if err := s.repo.Update(&run); err != nil {
-			applog.Warnf("run-timeout: mark failed failed id=%s err=%v", run.ID, err)
+		run.CompletionTime = &now
+		written := false
+		if cas, ok := s.repo.(phaseCASStore); ok {
+			rows, uerr := cas.TransitionPhase(run.ID, activeRunPhasesPlusQueued(),
+				runnerapi.PipelineRunFailed, "PipelineRunTimeout", &now)
+			if uerr != nil {
+				applog.Warnf("run-timeout: mark failed failed id=%s err=%v", run.ID, uerr)
+				continue
+			}
+			if rows == 0 {
+				continue
+			}
+			written = true
+		} else {
+			if err := s.repo.Update(&run); err != nil {
+				applog.Warnf("run-timeout: mark failed failed id=%s err=%v", run.ID, err)
+				continue
+			}
+			written = true
+		}
+		if !written {
 			continue
 		}
 		n++

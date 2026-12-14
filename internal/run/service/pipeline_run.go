@@ -159,6 +159,51 @@ type PipelineApprovalStore interface {
 	ListCenter(view, subject string, limit int) ([]models.PipelineApproval, error)
 }
 
+// terminalRunPhases is the absorbing set for status reflux: once a run sits in
+// one of these phases no further frame may rewrite its row. "Error" and the
+// legacy "Canceled" spelling are included so rows written by older builds are
+// protected too.
+var terminalRunPhases = []string{
+	string(runnerapi.PipelineRunSucceeded),
+	string(runnerapi.PipelineRunFailed),
+	string(runnerapi.PipelineRunCancelled),
+	"Error",
+	"Canceled",
+}
+
+// statusFrameStore is the optional capability that writes status reflux
+// through a phase-guarded UPDATE (terminal phases absorbing). Stores without
+// it fall back to the snapshot-then-save write.
+type statusFrameStore interface {
+	ApplyStatusFrame(id uuid.UUID, phase runnerapi.PipelineRunPhase, message string, startTime, completionTime *time.Time, terminalPhases []string) (int64, error)
+}
+
+// phaseCASStore is the optional capability for compare-and-swap phase
+// transitions (reaper, promoter, cancel, redispatch). Stores without it fall
+// back to the snapshot-then-save write.
+type phaseCASStore interface {
+	TransitionPhase(id uuid.UUID, fromPhases []string, phase runnerapi.PipelineRunPhase, message string, completionTime *time.Time) (int64, error)
+}
+
+// quotaTxStore is the optional capability for the transactional trigger path:
+// the O-41 quota decision, the run row and its seeded task/approval rows
+// commit atomically under the pipeline row lock. Stores without it fall back
+// to the sequential resolve-then-insert path.
+type quotaTxStore interface {
+	CreateRunWithQuota(run *models.PipelineRun, pipelineID uuid.UUID, policy string, limit int64, activePhases []string, taskRuns []models.TaskRun, approvals []models.PipelineApproval) error
+}
+
+// approvalClaimStore is the optional capability that stamps approval
+// decisions through a status='Pending' CAS. Stores without it fall back to
+// the snapshot-then-save write.
+type approvalClaimStore interface {
+	ClaimDecision(id uuid.UUID, status, approver, comment string, decidedAt time.Time) (int64, error)
+	// ReleaseAutoClaim returns a timeout-sweep claim back to Pending when the
+	// reject command could not be enqueued after the claim won. The guard
+	// columns make the release a no-op once a human decision owns the row.
+	ReleaseAutoClaim(id uuid.UUID, autoApprover string) error
+}
+
 // ComponentMetaStore resolves a pipeline's owning component + org, used to
 // denormalize org_id / component_id onto hub-side PipelineApproval rows.
 type ComponentMetaStore interface {
@@ -531,6 +576,16 @@ func (s *PipelineRunService) triggerFanout(pipelineID uuid.UUID, req *models.Tri
 	for _, tid := range req.TargetIDs {
 		run, err := s.createRun(pipelineID, tid, spec, ns, paramsJSON, p.Version, req)
 		if err != nil {
+			// Partial-fanout compensation: every run created before the
+			// failure is cancelled through the normal cancel path — queued /
+			// pending runs retire locally with their dispatch job, runs whose
+			// job already reached a runner receive the cancel command. No
+			// half-batch fan-out is left behind.
+			for _, done := range runs {
+				if cerr := s.CancelRun(context.Background(), done.ID, "system:fanout-abort"); cerr != nil {
+					applog.Warnf("run: fanout abort cancel failed for run %s: %v", done.ID, cerr)
+				}
+			}
 			return nil, err
 		}
 		runs = append(runs, run)
@@ -553,7 +608,7 @@ func firstNonEmpty(vals ...string) string {
 // run — it stays Pending and the job is redelivered later by DrainTarget /
 // SweepPending. Only a failure to persist the run/job itself is fatal.
 func (s *PipelineRunService) createRun(pipelineID, targetID uuid.UUID, spec *runnerapi.PipelineRunSpec, ns string, paramsJSON []byte, version int, req *models.TriggerRequest) (*models.PipelineRun, error) {
-	phase, err := resolveStartPhase(s, pipelineID)
+	policy, err := s.concurrencyPolicyOf(pipelineID)
 	if err != nil {
 		return nil, err
 	}
@@ -565,7 +620,6 @@ func (s *PipelineRunService) createRun(pipelineID, targetID uuid.UUID, spec *run
 		CommitSHA:       req.CommitSHA,
 		Params:          datatypes.JSON(paramsJSON),
 		PipelineVersion: version,
-		Phase:           phase,
 		TimeoutSeconds:  spec.TimeoutSeconds,
 		// 展示列：服务端注入的 preferred_username 优先，脚本/curl 直传值兜底；
 		// 身份列只认认证层/触发服务写入的 TriggeredBySub（json:"-"，客户端不可声明）。
@@ -574,13 +628,64 @@ func (s *PipelineRunService) createRun(pipelineID, targetID uuid.UUID, spec *run
 		TriggerSource:  triggerSourceOf(req),
 	}
 	componentID, orgID, haveMeta := s.denormalizeOwnership(pipelineID, targetID, ns, run)
-	if err := s.repo.Create(run); err != nil {
-		return nil, err
+
+	// Seed rows are built up-front and created atomically with the run row: a
+	// seed failure rolls the whole trigger back instead of stranding a live
+	// run whose task rows never landed. Task IDs are generated client-side so
+	// approval rows can reference them before anything is inserted.
+	taskRuns := make([]models.TaskRun, 0, len(spec.Tasks))
+	for _, t := range spec.Tasks {
+		taskRuns = append(taskRuns, models.TaskRun{
+			ID:        uuid.New(),
+			TaskName:  t.Name,
+			StageName: t.Stage,
+			Type:      t.Type,
+			Phase:     runnerapi.TaskRunPending,
+		})
 	}
-	if err := s.seedTaskRuns(run, spec); err != nil {
-		return nil, err
+	approvalRows := s.buildApprovalRows(run, spec, componentID, orgID, haveMeta, taskRuns)
+
+	if txStore, ok := s.repo.(quotaTxStore); ok {
+		if err := txStore.CreateRunWithQuota(run, pipelineID, policy, int64(s.concurrencyLimit()), activeRunPhases, taskRuns, approvalRows); err != nil {
+			if errors.Is(err, models.ErrConcurrencyForbid) {
+				return nil, common.DomainErrorWithReasons(common.KindRun, http.StatusConflict, 2,
+					"Pipeline Run Concurrency Forbidden",
+					"pipeline has an active run; concurrency policy 'forbid' rejects new triggers until they finish")
+			}
+			return nil, err
+		}
+	} else {
+		// Fallback for stores without the transactional trigger capability
+		// (unit-test fakes): sequential resolve-then-insert.
+		phase, perr := resolveStartPhase(s, pipelineID)
+		if perr != nil {
+			return nil, perr
+		}
+		run.Phase = phase
+		if err := s.repo.Create(run); err != nil {
+			return nil, err
+		}
+		for i := range taskRuns {
+			taskRuns[i].PipelineRunID = run.ID
+			if err := s.taskRepo.Upsert(&taskRuns[i]); err != nil {
+				return nil, err
+			}
+		}
+		for i := range approvalRows {
+			if err := s.approvalRepo.Create(&approvalRows[i]); err != nil {
+				applog.Warnf("run: failed to seed pipeline_approval for %q: %v", approvalRows[i].TaskRunID, err)
+			}
+		}
 	}
-	s.seedApprovals(run, spec, componentID, orgID, haveMeta)
+	// §5.2：待审批 = 行动项事件，镜像给订阅者（best-effort）。通知在落库
+	// 成功之后发出，回滚的触发不会产生幽灵待办。
+	if s.notifySink != nil && run.TriggeredBy != "" && len(approvalRows) > 0 {
+		taskRunIDs := make([]*uuid.UUID, 0, len(approvalRows))
+		for i := range approvalRows {
+			taskRunIDs = append(taskRunIDs, approvalRows[i].TaskRunID)
+		}
+		s.notifyApprovalRequired(run, taskRunIDs)
+	}
 
 	// Wrap the resolved spec in the dispatch envelope carrying the CR
 	// name/namespace the Runner must use, so the status it streams back
@@ -598,12 +703,96 @@ func (s *PipelineRunService) createRun(pipelineID, targetID uuid.UUID, spec *run
 	// redelivered by DrainTarget (on reconnect) and SweepPending (on
 	// backoff), and the run stays Pending rather than failing the trigger.
 	if err := s.enqueueDispatch(run.ID, targetID, apply); err != nil {
-		run.Phase = runnerapi.PipelineRunFailed
-		run.Message = "failed to enqueue dispatch: " + err.Error()
-		_ = s.repo.Update(run)
+		msg := "failed to enqueue dispatch: " + err.Error()
+		if cas, ok := s.repo.(phaseCASStore); ok {
+			if _, uerr := cas.TransitionPhase(run.ID,
+				[]string{string(runnerapi.PipelineRunPending), string(runnerapi.PipelineRunPendingQueue)},
+				runnerapi.PipelineRunFailed, msg, nil); uerr != nil {
+				applog.Warnf("run: mark failed after enqueue error for run %s: %v", run.ID, uerr)
+			}
+		} else {
+			run.Phase = runnerapi.PipelineRunFailed
+			run.Message = msg
+			_ = s.repo.Update(run)
+		}
 		return nil, err
 	}
 	return run, nil
+}
+
+// buildApprovalRows constructs one Pending PipelineApproval row per
+// Approval-type task (§7.4). Rows are returned uninserted; the transactional
+// trigger path creates them atomically with the run row, the fallback path
+// inserts them sequentially. When the component/org cannot be resolved the
+// hub record is skipped (broker-only gating), matching seedApprovals.
+func (s *PipelineRunService) buildApprovalRows(run *models.PipelineRun, spec *runnerapi.PipelineRunSpec, componentID, orgID uuid.UUID, haveMeta bool, taskRuns []models.TaskRun) []models.PipelineApproval {
+	if s.approvalRepo == nil || s.componentMeta == nil || !haveMeta {
+		return nil
+	}
+	byName := make(map[string]uuid.UUID, len(taskRuns))
+	for _, tr := range taskRuns {
+		byName[tr.TaskName] = tr.ID
+	}
+	var rows []models.PipelineApproval
+	for _, t := range spec.Tasks {
+		if t.Type != runnerapi.TaskTypeApproval {
+			continue
+		}
+		trID, ok := byName[t.Name]
+		if !ok {
+			applog.Warnf("run: cannot find seeded task_run for approval %q", t.Name)
+			continue
+		}
+		pa := models.PipelineApproval{
+			OrgID:       orgID,
+			TaskRunID:   &trID,
+			ComponentID: componentID,
+			Status:      "Pending",
+			RequestedBy: run.TriggeredBy,
+			// 身份快照从所属 run 复制，不在审批侧重新解析（plans/INITIATED-BY-ME-2026-12-09.md §4.1）。
+			RequestedBySub: run.TriggeredBySub,
+		}
+		// 策略指派（ui-12 §5.1）：环境覆盖档优先、组件默认兜底。Best-effort。
+		s.applyApprovalPolicy(componentID, run.EnvironmentID, &pa)
+		rows = append(rows, pa)
+	}
+	return rows
+}
+
+// notifyApprovalRequired mirrors the seeded approvals to the notify sink
+// (§5.2, best-effort): one action-item mail per approval task. Task names are
+// resolved from the run's task rows (the approval row itself carries only the
+// TaskRunID).
+func (s *PipelineRunService) notifyApprovalRequired(run *models.PipelineRun, taskRunIDs []*uuid.UUID) {
+	tasks, err := s.taskRepo.ListByPipelineRunID(run.ID)
+	if err != nil {
+		applog.Warnf("run: approval notify skipped for run %s: %v", run.ID, err)
+		return
+	}
+	names := make(map[uuid.UUID]string, len(tasks))
+	for _, tr := range tasks {
+		names[tr.ID] = tr.TaskName
+	}
+	for _, trID := range taskRunIDs {
+		if trID == nil {
+			continue
+		}
+		name, ok := names[*trID]
+		if !ok {
+			continue
+		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					applog.Warnf("run: notify sink panicked on approval seed: %v", r)
+				}
+			}()
+			s.notifySink("approval_required", run.TriggeredBy,
+				fmt.Sprintf("[SDP] 待审批：%s / %s", run.CRName, name),
+				fmt.Sprintf("任务 %q 等待审批。\n触发人: %s\n时间: %s",
+					name, run.TriggeredBy, time.Now().Format(time.RFC3339)))
+		}()
+	}
 }
 
 // resolveStartPhase applies the pipeline's concurrency policy before any
@@ -743,37 +932,61 @@ func (s *PipelineRunService) ApplyStatus(ctx context.Context, targetID uuid.UUID
 		return nil
 	}
 
-	run.Phase = payload.Phase
-	run.Message = payload.Message
+	var startTime, completionTime *time.Time
 	if payload.StartTime != nil {
 		t := payload.StartTime.Time
-		run.StartTime = &t
+		startTime = &t
 	}
 	if payload.CompletionTime != nil {
 		t := payload.CompletionTime.Time
-		run.CompletionTime = &t
+		completionTime = &t
 	}
-	if err := s.repo.Update(run); err != nil {
-		return err
+
+	// The frame is written through a phase-guarded UPDATE: a terminal phase is
+	// absorbing, so a late non-terminal frame (out-of-order reflux, duplicate
+	// delivery) and a duplicate terminal frame both update zero rows instead
+	// of rewriting the recorded outcome. The hooks below fire only when the
+	// write actually landed — a re-delivered terminal frame no longer re-fires
+	// the finished event / notification.
+	writtenPhase := run.Phase
+	if frameStore, ok := s.repo.(statusFrameStore); ok {
+		n, uerr := frameStore.ApplyStatusFrame(run.ID, payload.Phase, payload.Message, startTime, completionTime, terminalRunPhases)
+		if uerr != nil {
+			return uerr
+		}
+		if n == 0 {
+			applog.Infof("run: status frame for terminal run %s ignored (frame=%s, recorded=%s)", run.ID, payload.Phase, run.Phase)
+			return nil
+		}
+		writtenPhase = payload.Phase
+	} else {
+		run.Phase = payload.Phase
+		run.Message = payload.Message
+		run.StartTime = startTime
+		run.CompletionTime = completionTime
+		if err := s.repo.Update(run); err != nil {
+			return err
+		}
+		writtenPhase = run.Phase
 	}
 
 	// run.finished（ui-12 §4.3）：终态落库后通知事件触发器。函数调用无总线；
 	// best-effort —— 钩子失败只记日志，不影响状态回写应答。
-	if s.finishedHook != nil && isTerminalPhase(run.Phase) {
+	if s.finishedHook != nil && isTerminalPhase(writtenPhase) {
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
 					applog.Warnf("run: finished hook panicked for run %s: %v", run.ID, r)
 				}
 			}()
-			s.finishedHook(run.PipelineID, string(run.Phase))
+			s.finishedHook(run.PipelineID, string(writtenPhase))
 		}()
 	}
 	// §5.2 邮件订阅镜像（best-effort，绝不影响状态写入）：终态事件按订阅
 	// 白名单分发。evt 二分：Failed/Cancelled → run_failed，其余终态 → run_finished。
-	if s.notifySink != nil && isTerminalPhase(run.Phase) && run.TriggeredBy != "" {
+	if s.notifySink != nil && isTerminalPhase(writtenPhase) && run.TriggeredBy != "" {
 		evt := "run_finished"
-		if run.Phase == "Failed" || run.Phase == "Cancelled" {
+		if writtenPhase == "Failed" || writtenPhase == "Cancelled" {
 			evt = "run_failed"
 		}
 		func() {
@@ -783,9 +996,9 @@ func (s *PipelineRunService) ApplyStatus(ctx context.Context, targetID uuid.UUID
 				}
 			}()
 			s.notifySink(evt, run.TriggeredBy,
-				fmt.Sprintf("[SDP] 运行%s：%s（%s）", runPhaseWord(string(run.Phase)), run.CRName, evt),
+				fmt.Sprintf("[SDP] 运行%s：%s（%s）", runPhaseWord(string(writtenPhase)), run.CRName, evt),
 				fmt.Sprintf("运行 %s 终态 %s。\n触发人: %s\n时间: %s",
-					run.CRName, run.Phase, run.TriggeredBy, time.Now().Format(time.RFC3339)))
+					run.CRName, writtenPhase, run.TriggeredBy, time.Now().Format(time.RFC3339)))
 		}()
 	}
 
@@ -915,21 +1128,39 @@ func (s *PipelineRunService) Approve(ctx context.Context, pipelineID, runID uuid
 }
 
 // recordApprovalDecision stamps the terminal state onto the Pending approval
-// row (DATA-MODEL §7.4). Best-effort on the legacy path; on the tx path its
-// failure rolls the whole decision back (the job is the delivery contract,
-// the row is the audit trail — neither survives half-applied).
+// row (DATA-MODEL §7.4). The stamp is a status='Pending' CAS where the store
+// supports it, so the decision path and the timeout sweep are mutually
+// exclusive — whichever writer claims first owns the row and the loser's
+// write lands on zero rows. On the tx path a lost claim returns a coded
+// conflict so the whole decision (job + audit) rolls back; on the legacy
+// path the job is already created, so the loss is only logged. When no
+// approval record exists (broker-only fallback) the job still relays and the
+// audit stays untouched.
 func (s *PipelineRunService) recordApprovalDecision(approvals PipelineApprovalStore, runID, taskRunID uuid.UUID, taskName string, approved bool, approver string) error {
 	pa, perr := approvals.GetByRunAndTask(runID, taskRunID)
-	if perr != nil || pa == nil || pa.Status != "Pending" {
-		// 无审批记录（broker-only fallback）或已非 Pending：job 照发，记录不动。
+	if perr != nil || pa == nil {
+		// 无审批记录（broker-only fallback）：job 照发，记录不动。
 		return nil
 	}
-	now := time.Now()
-	if approved {
-		pa.Status = "Approved"
-	} else {
-		pa.Status = "Rejected"
+	if pa.Status != "Pending" {
+		return errApprovalAlreadyDecided
 	}
+	now := time.Now()
+	status := "Approved"
+	if !approved {
+		status = "Rejected"
+	}
+	if claimer, ok := approvals.(approvalClaimStore); ok {
+		n, cerr := claimer.ClaimDecision(pa.ID, status, approver, "", now)
+		if cerr != nil {
+			return cerr
+		}
+		if n == 0 {
+			return errApprovalAlreadyDecided
+		}
+		return nil
+	}
+	pa.Status = status
 	pa.Approver = approver
 	pa.DecidedAt = &now
 	return approvals.Update(pa)
@@ -1101,13 +1332,21 @@ func (s *PipelineRunService) selectTarget(reqTargetID *uuid.UUID) (uuid.UUID, er
 		}
 		return tg.ID, nil
 	}
-	online, _, err := s.targetSvc.List(common.Pagination{Page: 1, PageSize: 100})
-	if err != nil {
-		return uuid.Nil, err
-	}
-	for _, tg := range online {
-		if targetDispatchable(&tg) {
-			return tg.ID, nil
+	// Walk the online-target list page by page: a fixed first page silently
+	// hid every target beyond page 1 from automatic selection.
+	const page = 100
+	for pageNo := 1; ; pageNo++ {
+		online, total, err := s.targetSvc.List(common.Pagination{Page: pageNo, PageSize: page})
+		if err != nil {
+			return uuid.Nil, err
+		}
+		for _, tg := range online {
+			if targetDispatchable(&tg) {
+				return tg.ID, nil
+			}
+		}
+		if int64(pageNo*page) >= total {
+			break
 		}
 	}
 	return uuid.Nil, ErrNoOnlineTarget
@@ -1740,6 +1979,17 @@ func (s *PipelineRunService) Redispatch(ctx context.Context, runID uuid.UUID) (*
 		return nil, err
 	}
 
+	// A queued run already owns a held job that the promotion sweep releases
+	// exactly once — creating a second pending job here would double-deliver
+	// the run the moment the held job is released (and bypass the O-41 quota
+	// while queued). Terminal runs have nothing to redeliver either.
+	switch run.Phase {
+	case runnerapi.PipelineRunPendingQueue:
+		return nil, fmt.Errorf("run %s is queued (O-41): its held job is delivered on promotion; redispatch is not applicable", runID)
+	case runnerapi.PipelineRunSucceeded, runnerapi.PipelineRunCancelled:
+		return nil, fmt.Errorf("run %s is in terminal phase %s; re-trigger the pipeline instead", runID, run.Phase)
+	}
+
 	last, err := s.dispatchRepo.LatestByRun(runID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1763,12 +2013,22 @@ func (s *PipelineRunService) Redispatch(ctx context.Context, runID uuid.UUID) (*
 		return nil, err
 	}
 
-	// Reset a stuck (failed) run so the console reflects the redelivery.
+	// Reset a stuck (failed) run so the console reflects the redelivery. The
+	// reset is a Failed-guarded CAS so it cannot clobber a concurrent
+	// transition to a different phase.
 	if run.Phase == runnerapi.PipelineRunFailed {
-		run.Phase = runnerapi.PipelineRunPending
-		run.Message = "redispatch requested"
-		if err := s.repo.Update(run); err != nil {
-			applog.Infof("run: reset phase on redispatch failed: %v", err)
+		if cas, ok := s.repo.(phaseCASStore); ok {
+			if _, uerr := cas.TransitionPhase(run.ID,
+				[]string{string(runnerapi.PipelineRunFailed)},
+				runnerapi.PipelineRunPending, "redispatch requested", nil); uerr != nil {
+				applog.Infof("run: reset phase on redispatch failed: %v", uerr)
+			}
+		} else {
+			run.Phase = runnerapi.PipelineRunPending
+			run.Message = "redispatch requested"
+			if err := s.repo.Update(run); err != nil {
+				applog.Infof("run: reset phase on redispatch failed: %v", err)
+			}
 		}
 	}
 

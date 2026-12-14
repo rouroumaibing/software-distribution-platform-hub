@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -76,6 +78,13 @@ type HubServer struct {
 	targetSvc    *service.TargetService
 	gatewayToken string
 	identityMode WSIdentityMode
+	// allowAnonymous gates the no-token self-reported identity paths (auto
+	// mode with an empty gateway token, and the legacy claim path). It is
+	// fail-closed: anonymous access exists only when
+	// SDP_GATEWAY_ALLOW_ANONYMOUS is explicitly enabled, so a missing or
+	// misconfigured token never silently degrades to unauthenticated WS /
+	// claim endpoints.
+	allowAnonymous bool
 
 	upgrader websocket.Upgrader
 
@@ -95,6 +104,14 @@ type HubServer struct {
 	targetNames map[uuid.UUID]string
 }
 
+// anonymousAccessEnabled reports whether the deployment explicitly opted in
+// to unauthenticated gateway access (dev / bare-binary bootstrapping). Any
+// other value or an unset env keeps anonymous access disabled.
+func anonymousAccessEnabled() bool {
+	v, err := strconv.ParseBool(os.Getenv("SDP_GATEWAY_ALLOW_ANONYMOUS"))
+	return err == nil && v
+}
+
 // New constructs a HubServer with auto identity detection (backward compatible).
 func New(targetSvc *service.TargetService, gatewayToken string) *HubServer {
 	return NewWithIdentityMode(targetSvc, gatewayToken, WSIdentityAuto)
@@ -107,9 +124,10 @@ func NewWithIdentityMode(targetSvc *service.TargetService, gatewayToken string, 
 		mode = WSIdentityAuto
 	}
 	return &HubServer{
-		targetSvc:    targetSvc,
-		gatewayToken: gatewayToken,
-		identityMode: mode,
+		targetSvc:      targetSvc,
+		gatewayToken:   gatewayToken,
+		identityMode:   mode,
+		allowAnonymous: anonymousAccessEnabled(),
 		upgrader: websocket.Upgrader{
 			// Runners dial from inside managed clusters; restricting origin
 			// is moot for a non-browser WS client, so we accept all. Tighten
@@ -198,7 +216,12 @@ func (h *HubServer) ServeWS(c *gin.Context) {
 			return
 		}
 		if h.gatewayToken == "" {
-			applog.Infof("gateway: WS identity=dev-no-token target=%q mode=auto", targetName)
+			if !h.allowAnonymous {
+				applog.Warnf("gateway: WS rejected: no gateway token configured and anonymous access disabled (set SDP_GATEWAY_ALLOW_ANONYMOUS=true to opt in)")
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "gateway token not configured"})
+				return
+			}
+			applog.Infof("gateway: WS identity=anonymous target=%q mode=auto", targetName)
 			h.serveSelfReported(c, targetName)
 			return
 		}

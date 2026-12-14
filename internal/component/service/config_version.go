@@ -179,7 +179,13 @@ func applyEntries(tx *gorm.DB, componentID uuid.UUID, environmentID *uuid.UUID, 
 		case err != nil:
 			return err
 		default:
-			existing.Value = e.Value
+			// Snapshot bodies mask secret values as SecretMaskValue; writing
+			// that literal back would overwrite the stored secret with the
+			// mask. Keep the stored value whenever the entry carries the
+			// sentinel.
+			if !(e.IsSecret && e.Value == SecretMaskValue) {
+				existing.Value = e.Value
+			}
 			existing.IsSecret = e.IsSecret
 			existing.SecretRef = e.SecretRef
 			existing.UpdatedBy = by

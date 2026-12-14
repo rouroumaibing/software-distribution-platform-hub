@@ -328,9 +328,6 @@ func (h *PipelineRunHandler) GetLogs(c *gin.Context) {
 type ApprovalDecisionRequest struct {
 	// Approved is true to sign off, false to reject.
 	Approved bool `json:"approved"`
-	// Approver optionally overrides the identity recorded on the Runner;
-	// defaults to the authenticated user.
-	Approver string `json:"approver,omitempty"`
 	// Reason is free text for the audit trail (stored by the Runner).
 	Reason string `json:"reason,omitempty"`
 	// Ticket links the decision to a change ticket (ui-12 §4.4); it lands on
@@ -374,11 +371,14 @@ func (h *PipelineRunHandler) Approve(c *gin.Context) {
 		return
 	}
 
-	approver := req.Approver
-	if approver == "" {
-		if sub, ok := middleware.CurrentSubject(c); ok {
-			approver = sub
-		}
+	// The recorded identity is the authenticated subject, never a body field:
+	// an approver-supplied name would let any approval:approve holder sign
+	// under someone else's identity and poison the audit trail. A missing
+	// subject fails the request rather than recording an anonymous decision.
+	approver, ok := middleware.CurrentSubject(c)
+	if !ok {
+		common.Fail(c, http.StatusUnauthorized, fmt.Errorf("approval decision requires an authenticated subject"))
+		return
 	}
 	middleware.SetAuditReason(c, req.Reason, req.Ticket)
 
@@ -393,9 +393,6 @@ func (h *PipelineRunHandler) Approve(c *gin.Context) {
 type RolloutControlRequest struct {
 	// Action is one of pause | promote | rollback.
 	Action string `json:"action"`
-	// Operator optionally overrides the identity recorded on the Runner;
-	// defaults to the authenticated user.
-	Operator string `json:"operator,omitempty"`
 	// Reason / Ticket are the structured high-risk-operation context (ui-12
 	// §4.4): promote/rollback are gated on a mandatory reason in the console
 	// and both fields land on the hub audit row.
@@ -432,11 +429,13 @@ func (h *PipelineRunHandler) ControlRollout(c *gin.Context) {
 		return
 	}
 
-	operator := req.Operator
-	if operator == "" {
-		if sub, ok := middleware.CurrentSubject(c); ok {
-			operator = sub
-		}
+	// The recorded identity is the authenticated subject, never a body field:
+	// an operator-supplied name would let any pipeline:trigger holder attribute
+	// the command to someone else and poison the audit trail.
+	operator, ok := middleware.CurrentSubject(c)
+	if !ok {
+		common.Fail(c, http.StatusUnauthorized, fmt.Errorf("rollout control requires an authenticated subject"))
+		return
 	}
 	middleware.SetAuditReason(c, req.Reason, req.Ticket)
 

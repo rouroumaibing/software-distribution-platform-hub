@@ -31,10 +31,11 @@ func (r *PATRepository) ListBySubject(subject string) ([]models.PersonalAccessTo
 	return out, err
 }
 
-func (r *PATRepository) Revoke(subject string, id uuid.UUID, at time.Time) error {
-	return r.db.Model(&models.PersonalAccessToken{}).
+func (r *PATRepository) Revoke(subject string, id uuid.UUID, at time.Time) (int64, error) {
+	q := r.db.Model(&models.PersonalAccessToken{}).
 		Where("id = ? AND subject = ? AND revoked_at IS NULL", id, subject).
-		Update("revoked_at", at).Error
+		Update("revoked_at", at)
+	return q.RowsAffected, q.Error
 }
 
 func (r *PATRepository) TouchLastUsed(id uuid.UUID, at time.Time) {

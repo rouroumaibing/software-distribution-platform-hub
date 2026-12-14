@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
 )
 
 // 轮询式 SSE（与 run_stream.go 同款形态，PERFORMANCE-100X P-1）：
@@ -105,10 +106,19 @@ func (h *ReleaseHandler) StreamSnapshots(c *gin.Context) {
 	}
 	write := newSSEWriter(c)
 
-	// 与 List 同语义的固定窗口：发布视图只消费 pipelineRunId 维度的快照行。
+	// 与 List 同语义的固定窗口：发布视图只消费 pipelineRunId 维度的快照行，
+	// org 可见域与 List 相同（OrgScope 未挂载 = fail closed 空可见域）。
+	var orgIDs []uuid.UUID
+	if !middleware.OrgScopeAll(c) {
+		ids, ok := middleware.OrgScopeIDs(c)
+		if !ok {
+			ids = []uuid.UUID{}
+		}
+		orgIDs = ids
+	}
 	paging := common.Pagination{Page: 1, PageSize: 50}
 	current := func() string {
-		items, _, err := h.svc.List(paging, prID, "")
+		items, _, err := h.svc.List(paging, prID, "", orgIDs)
 		if err != nil {
 			return "" // 查询失败：跳过本拍，流保持
 		}

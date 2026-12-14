@@ -109,15 +109,17 @@ func (s *S3) Put(ctx context.Context, key string, r io.Reader, maxSize int64) (O
 	if err := ValidateKey(key); err != nil {
 		return ObjectInfo{}, err
 	}
-	limit := maxSize
-	if limit > 0 {
-		limit = maxSize + 1 // read one extra byte to detect the overflow
+	// maxSize <= 0 means unbounded — no LimitReader at all (a zero LimitReader
+	// would swallow the whole body), matching the filesystem driver.
+	src := io.Reader(r)
+	if maxSize > 0 {
+		src = io.LimitReader(r, maxSize+1) // one extra byte detects the overflow
 	}
 	pr, pw := io.Pipe()
 	hash := sha256.New()
 	pumpErr := make(chan error, 1)
 	go func() {
-		n, err := io.Copy(io.MultiWriter(pw, hash), io.LimitReader(r, limit))
+		n, err := io.Copy(io.MultiWriter(pw, hash), src)
 		if err == nil && maxSize > 0 && n > maxSize {
 			err = ErrTooLarge
 		}

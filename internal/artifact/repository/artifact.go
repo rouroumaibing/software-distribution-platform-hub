@@ -98,10 +98,10 @@ func (r *ArtifactRepository) Search(f ArtifactSearchFilter, p common.Pagination)
 			Where("cleanup_state <> ? AND upload_status = ?",
 				models.CleanupStatePendingDeletion, models.UploadStatusReady)
 		if f.Name != "" {
-			q = q.Where("storage_key ILIKE ?", "%"+f.Name+"%")
+			q = q.Where("storage_key ILIKE ?", "%"+common.EscapeLike(f.Name)+"%")
 		}
 		if f.Version != "" {
-			q = q.Where("version ILIKE ?", "%"+f.Version+"%")
+			q = q.Where("version ILIKE ?", "%"+common.EscapeLike(f.Version)+"%")
 		}
 		if f.ComponentID != uuid.Nil {
 			q = q.Where("component_id = ?", f.ComponentID)

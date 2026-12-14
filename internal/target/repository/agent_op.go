@@ -67,14 +67,23 @@ func (r *AgentOpRepository) MarkDispatched(id uuid.UUID) (int64, error) {
 // AppendLog persists one streamed output chunk. Seq is assigned by scanning
 // the op's current max — ops are low-volume (one exec at a time per target),
 // a COUNT-based max is proportionate; a sequence table would be over-engineering.
+// The op row lock serializes concurrent chunk frames for the same op, so two
+// simultaneous appends cannot read the same max and land as duplicate seqs.
 func (r *AgentOpRepository) AppendLog(opID uuid.UUID, stream, chunk string) (*models.AgentOpLog, error) {
-	var maxSeq int
-	if err := r.db.Model(&models.AgentOpLog{}).Where("op_id = ?", opID).
-		Select("COALESCE(MAX(seq), 0)").Scan(&maxSeq).Error; err != nil {
-		return nil, err
-	}
-	row := &models.AgentOpLog{OpID: opID, Seq: maxSeq + 1, Stream: stream, Chunk: chunk}
-	if err := r.db.Create(row).Error; err != nil {
+	var row *models.AgentOpLog
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT id FROM agent_ops WHERE id = ? FOR UPDATE", opID).Error; err != nil {
+			return err
+		}
+		var maxSeq int
+		if err := tx.Model(&models.AgentOpLog{}).Where("op_id = ?", opID).
+			Select("COALESCE(MAX(seq), 0)").Scan(&maxSeq).Error; err != nil {
+			return err
+		}
+		row = &models.AgentOpLog{OpID: opID, Seq: maxSeq + 1, Stream: stream, Chunk: chunk}
+		return tx.Create(row).Error
+	})
+	if err != nil {
 		return nil, err
 	}
 	return row, nil

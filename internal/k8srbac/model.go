@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"sort"
 
 	"gorm.io/datatypes"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -69,8 +70,64 @@ func operationVerbs(op string) []string {
 	}
 }
 
+// kindToAPIGroup maps each concrete kind in resourceClassToKinds to its K8s
+// API group ("" is the core group). The single source of truth for both the
+// custom-role expansion (VerbsFor) and the predefined role templates: a rule
+// whose APIGroups do not match the resource's group is silently ignored by
+// the apiserver's authorizer.
+var kindToAPIGroup = map[string]string{
+	"pods": "", "services": "", "endpoints": "", "configmaps": "", "secrets": "",
+	"namespaces": "", "limitranges": "", "resourcequotas": "",
+	"deployments": "apps", "replicasets": "apps", "statefulsets": "apps",
+	"daemonsets": "apps", "jobs": "apps", "cronjobs": "apps",
+	"ingresses": "networking.k8s.io", "networkpolicies": "networking.k8s.io",
+}
+
+// policyRulesFor groups kinds by their API group (kindToAPIGroup) and emits
+// one sorted PolicyRule per group with the given verbs. Kinds without a known
+// group are dropped, never defaulted into core — an unknown kind in the wrong
+// group produces a rule the authorizer silently ignores.
+func policyRulesFor(kinds, verbs []string) []rbacv1.PolicyRule {
+	verbSet := map[string]struct{}{}
+	for _, v := range verbs {
+		verbSet[v] = struct{}{}
+	}
+	if len(kinds) == 0 || len(verbSet) == 0 {
+		return nil
+	}
+	byGroup := map[string][]string{}
+	for _, k := range kinds {
+		g, ok := kindToAPIGroup[k]
+		if !ok {
+			continue
+		}
+		byGroup[g] = append(byGroup[g], k)
+	}
+	if len(byGroup) == 0 {
+		return nil
+	}
+	groups := make([]string, 0, len(byGroup))
+	for g := range byGroup {
+		groups = append(groups, g)
+	}
+	sort.Strings(groups)
+	rules := make([]rbacv1.PolicyRule, 0, len(groups))
+	for _, g := range groups {
+		res := byGroup[g]
+		sort.Strings(res)
+		vs := make([]string, 0, len(verbSet))
+		for v := range verbSet {
+			vs = append(vs, v)
+		}
+		sort.Strings(vs)
+		rules = append(rules, rbacv1.PolicyRule{APIGroups: []string{g}, Resources: res, Verbs: vs})
+	}
+	return rules
+}
+
 // VerbsFor expands a set of resource classes + operations into concrete K8s
-// PolicyRules. Pure function, unit-tested without a cluster.
+// PolicyRules, one per API group (core "" / apps / networking.k8s.io — see
+// kindToAPIGroup). Pure function, unit-tested without a cluster.
 func VerbsFor(resourceClasses, operations []string) []rbacv1.PolicyRule {
 	kinds := map[string]struct{}{}
 	for _, rc := range resourceClasses {
@@ -95,11 +152,7 @@ func VerbsFor(resourceClasses, operations []string) []rbacv1.PolicyRule {
 	for v := range verbs {
 		vs = append(vs, v)
 	}
-	return []rbacv1.PolicyRule{{
-		APIGroups: []string{""},
-		Resources: ks,
-		Verbs:     vs,
-	}}
+	return policyRulesFor(ks, vs)
 }
 
 // RoleTemplate builds the PolicyRules for a role. Predefined roles return a fixed
@@ -114,19 +167,18 @@ func RoleTemplate(role string, resourceClasses, operations []string) []rbacv1.Po
 			{APIGroups: []string{"rbac.authorization.k8s.io"}, Resources: []string{"*"}, Verbs: []string{"*"}},
 		}
 	case RoleOps:
-		// 工作负载 + 网络，全动词（§7.1 ops）。
-		return []rbacv1.PolicyRule{{
-			APIGroups: []string{""},
-			Resources: []string{"pods", "deployments", "replicasets", "statefulsets", "daemonsets", "jobs", "cronjobs", "services", "endpoints", "ingresses", "networkpolicies"},
-			Verbs:     []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"},
-		}}
+		// 工作负载 + 网络，全动词（§7.1 ops）。规则按资源的 API group 分条：
+		// core / apps / networking.k8s.io，见 kindToAPIGroup。
+		return policyRulesFor(
+			[]string{"pods", "deployments", "replicasets", "statefulsets", "daemonsets", "jobs", "cronjobs", "services", "endpoints", "ingresses", "networkpolicies"},
+			[]string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"},
+		)
 	case RoleDev:
-		// 工作负载（namespaced）全动词（§7.1 dev）。
-		return []rbacv1.PolicyRule{{
-			APIGroups: []string{""},
-			Resources: []string{"pods", "deployments", "replicasets", "statefulsets", "daemonsets", "jobs", "cronjobs"},
-			Verbs:     []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"},
-		}}
+		// 工作负载（namespaced）全动词（§7.1 dev），core + apps 两条规则。
+		return policyRulesFor(
+			[]string{"pods", "deployments", "replicasets", "statefulsets", "daemonsets", "jobs", "cronjobs"},
+			[]string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"},
+		)
 	case RoleReadonly:
 		// 全资源只读（§7.1 readonly）。
 		return []rbacv1.PolicyRule{{

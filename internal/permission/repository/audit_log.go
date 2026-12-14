@@ -85,7 +85,7 @@ func (r *AuditLogRepository) Query(q AuditQuery) ([]models.AuditLog, error) {
 		stmt = stmt.Where("ticket = ?", q.Ticket)
 	}
 	if q.ReasonContains != "" {
-		stmt = stmt.Where("reason ILIKE ?", "%"+q.ReasonContains+"%")
+		stmt = stmt.Where("reason ILIKE ?", "%"+common.EscapeLike(q.ReasonContains)+"%")
 	}
 	if q.ComponentID != nil {
 		stmt = stmt.Where("component_id = ?", *q.ComponentID)

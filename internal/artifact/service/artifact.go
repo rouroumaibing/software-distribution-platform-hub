@@ -101,7 +101,25 @@ func (s *ArtifactService) KeyDownloadURL(key string) (string, error) {
 	return s.store.PresignDownload(key, s.urlExpiry)
 }
 
-func (s *ArtifactService) Get(id uuid.UUID) (*models.Artifact, error) { return s.repo.GetByID(id) }
+func (s *ArtifactService) Get(id uuid.UUID) (*models.Artifact, error) {
+	a, err := s.repo.GetByID(id)
+	if err != nil {
+		return nil, err
+	}
+	if a.CleanupState == models.CleanupStatePendingDeletion {
+		// Logically deleted (GC retry pending): hidden from every listing,
+		// so by-id reads must not resurrect it either.
+		return nil, errPendingDeletion()
+	}
+	return a, nil
+}
+
+// errPendingDeletion is the 404 shape for rows in pending_deletion: to the
+// caller the artifact no longer exists, only the GC can still see it.
+func errPendingDeletion() error {
+	return common.DomainErrorWithReasons(common.KindArtifact, http.StatusNotFound, 4,
+		"artifact pending deletion", "制品处于待删除状态，不可访问")
+}
 
 func (s *ArtifactService) ListByComponent(componentID uuid.UUID, p common.Pagination) ([]models.Artifact, int64, error) {
 	return s.repo.FindByComponentID(componentID, p)
@@ -194,6 +212,9 @@ func (s *ArtifactService) DownloadURL(id uuid.UUID) (string, error) {
 	a, err := s.repo.GetByID(id)
 	if err != nil {
 		return "", err
+	}
+	if a.CleanupState == models.CleanupStatePendingDeletion {
+		return "", errPendingDeletion()
 	}
 	return s.store.PresignDownload(a.StorageKey, s.urlExpiry)
 }
@@ -331,6 +352,9 @@ func (s *ArtifactService) Download(ctx context.Context, id uuid.UUID) (*Download
 	if a.UploadStatus != models.UploadStatusReady {
 		return nil, common.DomainErrorWithReasons(common.KindArtifact, http.StatusConflict, 3,
 			"upload not finished", "制品仍在上传中，尚未就绪")
+	}
+	if a.CleanupState == models.CleanupStatePendingDeletion {
+		return nil, errPendingDeletion()
 	}
 	filename := a.Name
 	if filename == "" {

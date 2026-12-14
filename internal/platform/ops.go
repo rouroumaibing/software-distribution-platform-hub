@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
+	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 )
 
 // OpsHandler 是 §6.3 平台运维视图的只读聚合端点：
@@ -81,6 +82,11 @@ func (h *OpsHandler) GetHealth(c *gin.Context) {
 	} else if perr := sql.Ping(); perr != nil {
 		dbOk, dbErr = false, perr
 	}
+	if dbErr != nil {
+		// 内部诊断细节只进日志；响应体不回显 DB 错误串（/ops/health 会把
+		// DSN/host 等内部信息带出进程边界）。
+		applog.Warnf("ops: health check database ping failed: %v", dbErr)
+	}
 	status := "healthy"
 	if !dbOk {
 		status = "degraded"
@@ -90,7 +96,7 @@ func (h *OpsHandler) GetHealth(c *gin.Context) {
 		"version":   h.version,
 		"startedAt": h.started,
 		"now":       time.Now(),
-		"checks":    gin.H{"database": gin.H{"ok": dbOk, "error": errString(dbErr)}},
+		"checks":    gin.H{"database": gin.H{"ok": dbOk}},
 	})
 }
 
@@ -148,11 +154,4 @@ func (h *OpsHandler) GetQuota(c *gin.Context) {
 		"window":    "30d",
 		"dimension": "target+org",
 	})
-}
-
-func errString(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
 }

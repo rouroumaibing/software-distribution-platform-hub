@@ -97,6 +97,18 @@ func (s *TaskTemplateService) Update(id uuid.UUID, t *models.PipelineTaskTemplat
 	keep(&t.Produces, cur.Produces, "[]")
 	keep(&t.Consumes, cur.Consumes, "[]")
 	keep(&t.RetryPolicy, cur.RetryPolicy, `{"maxRetries":0}`)
+	// ReleaseConfig/RolloutConfig/ApprovalConfig 是可空列（无 DB 默认值）：
+	// 未提交时保留现值，避免 Save 全字段更新把已配置的值写成 NULL。JSON 结构
+	// 体无法区分「显式传 null」与「未提交」，这里保守保留现值。
+	if len(t.ReleaseConfig) == 0 {
+		t.ReleaseConfig = cur.ReleaseConfig
+	}
+	if len(t.RolloutConfig) == 0 {
+		t.RolloutConfig = cur.RolloutConfig
+	}
+	if len(t.ApprovalConfig) == 0 {
+		t.ApprovalConfig = cur.ApprovalConfig
+	}
 
 	if err := s.repo.Update(t); err != nil {
 		return err

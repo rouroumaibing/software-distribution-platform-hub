@@ -70,7 +70,7 @@ func (h *PATHandler) Revoke(c *gin.Context) {
 		return
 	}
 	if err := h.svc.Revoke(patSubject(c), id); err != nil {
-		common.Fail(c, http.StatusInternalServerError, err)
+		common.AbortWithError(c, err)
 		return
 	}
 	common.OK(c, gin.H{"revoked": true})

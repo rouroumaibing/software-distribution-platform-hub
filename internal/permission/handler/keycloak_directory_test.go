@@ -531,3 +531,46 @@ func TestDeleteGroup_CascadesByGroupPathAndID(t *testing.T) {
 		t.Fatalf("session cascade must run for both keys: %v", sessions.calls)
 	}
 }
+
+// CreateOrgUser 的 org 参数是信任边界：保留组（/admin、org:* 载体）与不存在
+// 的 org 组一律挡在 KC 写入之前，否则 ?org=admin 会把新用户直接放进
+// bootstrap 管理组。
+func TestCreateOrgUser_RejectsReservedAndUnknownOrg(t *testing.T) {
+	r, stub := directoryRouter(t)
+	stub.groups["g-org"] = keycloak.Group{ID: "g-org", Name: "acme", Path: "/acme"}
+	stub.groups["g-admin"] = keycloak.Group{ID: "g-admin", Name: "admin", Path: "/admin"}
+
+	cases := []struct {
+		org  string
+		want int
+	}{
+		{"admin", http.StatusForbidden},      // bootstrap 管理组
+		{"org:acme", http.StatusForbidden},   // 载体组命名空间
+		{"a%2Fb", http.StatusBadRequest},     // 路径分隔符 → 嵌套组
+		{"no-such-org", http.StatusNotFound}, // 目录中无对应顶层组
+	}
+	for _, tc := range cases {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/users?org="+tc.org,
+			strings.NewReader(`{"username":"alice"}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Errorf("org=%q: expected %d, got %d: %s", tc.org, tc.want, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestCreateOrgUser_AcceptsProvisionedOrg(t *testing.T) {
+	r, stub := directoryRouter(t)
+	stub.groups["g-org"] = keycloak.Group{ID: "g-org", Name: "acme", Path: "/acme"}
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/users?org=acme",
+		strings.NewReader(`{"username":"alice","initialPassword":"longenough123"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", w.Code, w.Body.String())
+	}
+}

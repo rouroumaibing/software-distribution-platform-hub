@@ -69,7 +69,13 @@ func (s *OrgService) Create(o *models.Org) error {
 // existing org is reconciled rather than recreated, and the membership row is
 // upserted.
 func (s *OrgService) EnsureDefaultOrgWithAdmin(adminUsername string) error {
-	orgs, _, err := s.List(common.Pagination{Page: 1, PageSize: 1})
+	// The default-org anchor is the org whose slug matches DefaultOrg() —
+	// resolved by slug, never by positional orgs[0]: List carries no ordering
+	// guarantee, so an arbitrary org could otherwise act as the default.
+	slug := models.DefaultOrg().Slug
+	orgs, _, err := s.orgRepo.List(common.Pagination{Page: 1, PageSize: 1}, func(db *gorm.DB) *gorm.DB {
+		return db.Where("slug = ?", slug)
+	})
 	if err != nil {
 		return err
 	}

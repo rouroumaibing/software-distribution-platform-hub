@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"strings"
 	"time"
@@ -119,9 +120,11 @@ func (h *Handler) PutSubscription(c *gin.Context) {
 		common.Fail(c, http.StatusBadRequest, err)
 		return
 	}
-	if in.Email != "" && !strings.Contains(in.Email, "@") {
-		common.Fail(c, http.StatusBadRequest, errors.New("email 格式非法"))
-		return
+	if in.Email != "" {
+		if _, err := mail.ParseAddress(strings.TrimSpace(in.Email)); err != nil {
+			common.Fail(c, http.StatusBadRequest, errors.New("email 格式非法"))
+			return
+		}
 	}
 	// O-36：webhook 渠道入口校验——只收 http/https，防 SSRF 到非 web scheme。
 	if in.WebhookURL != "" {

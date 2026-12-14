@@ -101,12 +101,11 @@ func (s *PipelineRunService) approvalTimeoutFor(run *models.PipelineRun, taskRun
 // whose age exceeds it, returning how many were closed.
 //
 // 关单顺序与理由：
-//  1. **先请求 runner 侧拒绝**（复用既有的 ApproveTask 下发），再落 hub 的审批
-//     记录。runner 仍是 DAG 停顿的持有者，只有它收到拒绝并推进/失败，两侧状态
-//     才一致；反过来先改 hub 记录会在下发失败时留下"hub 已超时、runner 还停着"
-//     的分裂状态。
-//  2. 下发失败（target 离线）时**保持 Pending** 并记日志，下一轮重试。不静默改成
-//     已关闭 —— 那是在对审计撒谎。
+//  1. **先以 Pending CAS 占坑**（ClaimDecision），再下发拒绝命令。占坑让 sweep
+//     与人工决定互斥——谁先写入谁拥有该行，输家的写入落在零行上；runner 因此
+//     永远不会同时收到"人工 approve + 系统 auto-reject"两份冲突指令。
+//  2. 占坑成功但下发失败（target 离线）时**释放占坑**回 Pending，下一轮重试；
+//     释放谓词带 status+approver 守卫，人工决定已接管时释放是 no-op。
 //  3. 不在这里直接改 `pipeline_runs.phase`：运行相位由 runner 的 MessageStatusUpdate
 //     回流后经 ApplyStatus 落库，hub 抢先写会与之互相覆盖。
 func (s *PipelineRunService) SweepApprovalTimeouts(ctx context.Context, now time.Time) (int, error) {
@@ -136,6 +135,31 @@ func (s *PipelineRunService) SweepApprovalTimeouts(ctx context.Context, now time
 			continue
 		}
 
+		claim, canClaim := s.approvalRepo.(approvalClaimStore)
+		if canClaim {
+			rows, cerr := claim.ClaimDecision(pa.ID, "Cancelled", AutoTimeoutApprover,
+				"auto-closed: approval timed out without a decision", now)
+			if cerr != nil {
+				applog.Warnf("approval-timeout: claim failed for approval %s: %v", pa.ID, cerr)
+				continue
+			}
+			if rows == 0 {
+				continue // 人工决定先到：该行归人工决定所有
+			}
+		} else {
+			// Legacy store without the claim capability: record then enqueue
+			// (the legacy race window stays, but no writer here corrupts data).
+			decidedAt := now
+			pa.Status = "Cancelled"
+			pa.Approver = AutoTimeoutApprover
+			pa.DecidedAt = &decidedAt
+			pa.DecisionComment = "auto-closed: approval timed out without a decision"
+			if uerr := s.approvalRepo.Update(&pa); uerr != nil {
+				applog.Warnf("approval-timeout: failed to record timeout for approval %s: %v", pa.ID, uerr)
+				continue
+			}
+		}
+
 		payload := &runnerapi.ApproveTaskPayload{
 			PipelineRunName: run.CRName,
 			TaskName:        taskName,
@@ -147,16 +171,11 @@ func (s *PipelineRunService) SweepApprovalTimeouts(ctx context.Context, now time
 		// pump delivers it on reconnect.
 		if derr := s.enqueueControlJob(ctx, run, models.DispatchKindApprove, payload); derr != nil {
 			applog.Warnf("approval-timeout: enqueue failed for run %s task %q: %v", run.ID, taskName, derr)
-			continue
-		}
-
-		decidedAt := now
-		pa.Status = "Cancelled"
-		pa.Approver = AutoTimeoutApprover
-		pa.DecidedAt = &decidedAt
-		pa.DecisionComment = "auto-closed: approval timed out without a decision"
-		if uerr := s.approvalRepo.Update(&pa); uerr != nil {
-			applog.Warnf("approval-timeout: failed to record timeout for approval %s (runner already rejected): %v", pa.ID, uerr)
+			if canClaim {
+				if rerr := claim.ReleaseAutoClaim(pa.ID, AutoTimeoutApprover); rerr != nil {
+					applog.Warnf("approval-timeout: claim release failed for approval %s: %v", pa.ID, rerr)
+				}
+			}
 			continue
 		}
 		closed++

@@ -38,6 +38,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 )
@@ -47,7 +48,9 @@ const prefix = "enc:v1:"
 var (
 	key     []byte
 	keyOnce sync.Once
-	warned  bool
+	// warned gates the one-time plaintext-mode log; atomic so concurrent
+	// Encrypt/Decrypt calls on the hot path cannot race the flag.
+	warned atomic.Bool
 )
 
 // Key returns the configured encryption key (raw bytes; 32 => AES-256). An
@@ -67,9 +70,8 @@ func Key() []byte {
 func Encrypt(plaintext string) (string, error) {
 	k := Key()
 	if len(k) == 0 {
-		if !warned {
+		if warned.CompareAndSwap(false, true) {
 			applog.Warnf("credentials: CREDENTIAL_ENCRYPTION_KEY not set — storing credential value in plaintext (dev mode)")
-			warned = true
 		}
 		return plaintext, nil
 	}

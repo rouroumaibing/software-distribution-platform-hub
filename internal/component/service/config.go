@@ -1,7 +1,11 @@
 package service
 
 import (
+	"errors"
+	"fmt"
+
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
@@ -88,11 +92,16 @@ func (s *ComponentConfigService) Upsert(cfg *models.ComponentConfig, changedBy *
 		action = "create"
 	}
 	// Sentinel：secret 行的掩码回传 = 保留存储值（不落库掩码字面量）。
+	// 行不存在时掩码无处回填，拒绝写入而非把 "<secret>" 当真实值落库。
 	if cfg.IsSecret && cfg.Value == SecretMaskValue {
 		old, err := s.repo.GetByKey(cfg.ComponentID, cfg.Key, cfg.EnvironmentID)
-		if err == nil && old != nil {
-			cfg.Value = old.Value
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return fmt.Errorf("secret %q 尚不存在，无法以掩码值创建", cfg.Key)
+			}
+			return err
 		}
+		cfg.Value = old.Value
 	}
 	if err := s.repo.Update(cfg); err != nil {
 		return err

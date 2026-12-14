@@ -36,8 +36,24 @@ func (r *PipelineRepository) FindAll(componentID uuid.UUID, kind, name string, p
 			db = db.Where("kind = ?", kind)
 		}
 		if name != "" {
-			db = db.Where("name ILIKE ?", "%"+name+"%")
+			db = db.Where("name ILIKE ?", "%"+common.EscapeLike(name)+"%")
 		}
 		return db.Order("created_at desc")
 	})
+}
+
+// BumpVersion atomically increments a pipeline's version and returns the new
+// value via RETURNING, so concurrent publishes allocate distinct versions
+// instead of racing a read-modify-write into a duplicate (pipeline_id,
+// version) row.
+func (r *PipelineRepository) BumpVersion(id uuid.UUID) (int, error) {
+	var version int
+	err := r.DB.Raw("UPDATE pipelines SET version = version + 1 WHERE id = ? RETURNING version", id).Scan(&version).Error
+	if err != nil {
+		return 0, err
+	}
+	if version == 0 {
+		return 0, gorm.ErrRecordNotFound
+	}
+	return version, nil
 }

@@ -96,8 +96,15 @@ func (h *ArtifactHandler) Download(c *gin.Context) {
 			common.Fail(c, http.StatusServiceUnavailable, err)
 		case errors.Is(err, storage.ErrNotFound):
 			common.Fail(c, http.StatusNotFound, err)
+		case errors.Is(err, storage.ErrTooLarge):
+			common.Fail(c, http.StatusRequestEntityTooLarge, err)
 		default:
-			common.Fail(c, http.StatusInternalServerError, err)
+			var ae *common.APIError
+			if errors.As(err, &ae) {
+				common.Fail(c, ae.Code, err)
+			} else {
+				common.Fail(c, http.StatusInternalServerError, err)
+			}
 		}
 		return
 	}

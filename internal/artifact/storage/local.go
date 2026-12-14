@@ -52,7 +52,16 @@ type Local struct {
 	id         string   // content of .store-id
 	secret     []byte   // HMAC signing secret
 	publicBase string   // allow-hardcode: example base of the minted URLs (e.g. http://localhost:8080)
+	// putLimit caps the body of the legacy HMAC PUT route; <= 0 (the
+	// zero value) means unbounded. Wired via SetPutLimit so the route
+	// cannot bypass the UploadStream size cap.
+	putLimit int64
 }
+
+// SetPutLimit caps the legacy signed PUT route's request body (bytes).
+// The main upload path applies its cap in the handler and again in Store.Put;
+// this route predates both, so its cap lives here.
+func (l *Local) SetPutLimit(maxBytes int64) { l.putLimit = maxBytes }
 
 // NewLocal creates the root and .tmp directories if missing, establishes the
 // .store-id marker (first start writes it, later starts verify it), and
@@ -523,6 +532,9 @@ func (l *Local) GinHandler() gin.HandlerFunc {
 			c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(path)))
 			http.ServeContent(c.Writer, c.Request, filepath.Base(path), st.ModTime(), f)
 		case http.MethodPut:
+			if l.putLimit > 0 {
+				c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, l.putLimit)
+			}
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				c.String(http.StatusInternalServerError, "mkdir failed")
 				return

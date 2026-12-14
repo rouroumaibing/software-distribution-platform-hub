@@ -8,7 +8,9 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
+	pipelinemodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
 )
 
 type PipelineRunRepository struct {
@@ -107,11 +109,15 @@ func (r *PipelineRunRepository) CountByPipeline(pipelineID uuid.UUID) (int64, er
 // CountActiveByPipeline counts runs in one of the given phases for a pipeline.
 // empty phases → 0 (caller must pass a non-empty set, e.g. active phases).
 func (r *PipelineRunRepository) CountActiveByPipeline(pipelineID uuid.UUID, phases []string) (int64, error) {
+	return countActiveByPipeline(r.DB, pipelineID, phases)
+}
+
+func countActiveByPipeline(db *gorm.DB, pipelineID uuid.UUID, phases []string) (int64, error) {
 	if len(phases) == 0 {
 		return 0, nil
 	}
 	var n int64
-	if err := r.DB.Model(&models.PipelineRun{}).
+	if err := db.Model(&models.PipelineRun{}).
 		Where("pipeline_id = ? AND phase IN ?", pipelineID, phases).
 		Count(&n).Error; err != nil {
 		return 0, err
@@ -214,4 +220,94 @@ func (r *PipelineRunRepository) FindQueued(limit int) ([]models.PipelineRun, err
 		return nil, err
 	}
 	return runs, nil
+}
+
+// ---- Compare-and-swap phase writes -----------------------------------------
+//
+// pipeline_runs rows have several concurrent writers (status reflux, timeout
+// reaper, queued-run promoter, cancel, redispatch). Every phase transition
+// below is guarded by a WHERE clause on the current phase, so a writer holding
+// a stale snapshot can never overwrite a newer state — the guard lives in the
+// UPDATE itself, not in a read-then-check that two goroutines can race past.
+
+// TransitionPhase flips a run to `phase` only while it still sits in one of
+// `fromPhases`. Empty `message` and nil `completionTime` leave those columns
+// untouched. Returns the number of rows updated (0 = another writer moved the
+// row first).
+func (r *PipelineRunRepository) TransitionPhase(id uuid.UUID, fromPhases []string, phase runnerapi.PipelineRunPhase, message string, completionTime *time.Time) (int64, error) {
+	updates := map[string]any{"phase": phase}
+	if message != "" {
+		updates["message"] = message
+	}
+	if completionTime != nil {
+		updates["completion_time"] = *completionTime
+	}
+	q := r.DB.Model(&models.PipelineRun{}).
+		Where("id = ? AND phase IN ?", id, fromPhases).
+		Updates(updates)
+	return q.RowsAffected, q.Error
+}
+
+// ApplyStatusFrame writes one status reflux frame. The WHERE clause makes a
+// terminal phase absorbing: no late non-terminal frame and no duplicate
+// terminal frame can rewrite the recorded outcome. Optional columns are only
+// written when the frame carries them, so a frame without timestamps never
+// erases stored ones. Returns the number of rows updated (0 = the run is
+// already terminal and the frame was ignored).
+func (r *PipelineRunRepository) ApplyStatusFrame(id uuid.UUID, phase runnerapi.PipelineRunPhase, message string, startTime, completionTime *time.Time, terminalPhases []string) (int64, error) {
+	updates := map[string]any{"phase": phase, "message": message}
+	if startTime != nil {
+		updates["start_time"] = *startTime
+	}
+	if completionTime != nil {
+		updates["completion_time"] = *completionTime
+	}
+	q := r.DB.Model(&models.PipelineRun{}).
+		Where("id = ? AND phase NOT IN ?", id, terminalPhases).
+		Updates(updates)
+	return q.RowsAffected, q.Error
+}
+
+// CreateRunWithQuota atomically resolves the O-41 start phase and persists the
+// run together with its seeded task/approval rows. The pipeline row lock
+// serializes concurrent triggers of the same pipeline, so the count and the
+// insert observe one another — two simultaneous triggers cannot both pass the
+// quota check (forbid rejects with ErrConcurrencyForbid; queue yields a
+// PendingQueue phase). A seed failure rolls the whole trigger back: no run row
+// can outlive its missing task rows.
+func (r *PipelineRunRepository) CreateRunWithQuota(run *models.PipelineRun, pipelineID uuid.UUID, policy string, limit int64, activePhases []string, taskRuns []models.TaskRun, approvals []models.PipelineApproval) error {
+	return r.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT id FROM pipelines WHERE id = ? FOR UPDATE", pipelineID).Error; err != nil {
+			return err
+		}
+		n, err := countActiveByPipeline(tx, pipelineID, activePhases)
+		if err != nil {
+			return err
+		}
+		switch {
+		case policy == pipelinemodels.ConcurrencyForbid && n >= 1:
+			return models.ErrConcurrencyForbid
+		case policy == pipelinemodels.ConcurrencyQueue && n >= limit:
+			run.Phase = runnerapi.PipelineRunPendingQueue
+		default:
+			run.Phase = runnerapi.PipelineRunPending
+		}
+		if err := tx.Create(run).Error; err != nil {
+			return err
+		}
+		for i := range taskRuns {
+			taskRuns[i].PipelineRunID = run.ID
+			if err := tx.Create(&taskRuns[i]).Error; err != nil {
+				return err
+			}
+		}
+		for i := range approvals {
+			approvals[i].RunID = run.ID
+			approvals[i].PipelineID = run.PipelineID
+			if err := tx.Create(&approvals[i]).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

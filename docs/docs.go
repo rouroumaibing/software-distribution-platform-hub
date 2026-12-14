@@ -2023,10 +2023,6 @@ const docTemplate = `{
                     "description": "Approved is true to sign off, false to reject.",
                     "type": "boolean"
                 },
-                "approver": {
-                    "description": "Approver optionally overrides the identity recorded on the Runner;\ndefaults to the authenticated user.",
-                    "type": "string"
-                },
                 "reason": {
                     "description": "Reason is free text for the audit trail (stored by the Runner).",
                     "type": "string"
@@ -2042,10 +2038,6 @@ const docTemplate = `{
             "properties": {
                 "action": {
                     "description": "Action is one of pause | promote | rollback.",
-                    "type": "string"
-                },
-                "operator": {
-                    "description": "Operator optionally overrides the identity recorded on the Runner;\ndefaults to the authenticated user.",
                     "type": "string"
                 },
                 "reason": {

@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -114,8 +116,44 @@ func setupBFFAuth(r *gin.Engine, gdb *gorm.DB, auth *middleware.Authenticator, k
 
 	// Pre-auth group: NO auth middleware (these endpoints are called before a
 	// session exists). Mounted under /api/v1/auth to stay in the v1 namespace.
-	authHandler.RegisterRoutes(r.Group("/api/v1/auth"))
+	authGroup := r.Group("/api/v1/auth")
+	// 认证接口限流（O-34）：/api/v1/auth 注册在引擎根而非 main.go 的 api 组，
+	// 全局 HUB_RATE_LIMIT_RPS 限流器覆盖不到 /auth/login。这里按同一组 env
+	// 语义（默认 0 = 关闭）补挂同款 per-IP 令牌桶，防暴破覆盖面与 api 组一致。
+	// 计数仍是单副本 in-memory（见 ratelimit.go 注记）。
+	if rps := authRateLimitRPS(); rps > 0 {
+		rl := middleware.NewRateLimit(rps, authRateLimitBurst(rps))
+		go rl.StartSweeper(10 * time.Minute)
+		authGroup.Use(rl.Handler())
+	}
+	authHandler.RegisterRoutes(authGroup)
 	return authHandler
+}
+
+// authRateLimitRPS reads the same HUB_RATE_LIMIT_RPS budget config.Load
+// applies to the api group (default 0 = limiter off).
+func authRateLimitRPS() float64 {
+	raw := os.Getenv("HUB_RATE_LIMIT_RPS")
+	if raw == "" {
+		return 0
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || v < 0 {
+		return 0
+	}
+	return v
+}
+
+// authRateLimitBurst mirrors config.Load's default (2*rps+1) when
+// HUB_RATE_LIMIT_BURST is unset.
+func authRateLimitBurst(rps float64) int {
+	raw := os.Getenv("HUB_RATE_LIMIT_BURST")
+	if raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			return v
+		}
+	}
+	return int(rps*2) + 1
 }
 
 // sessionRefreshAuditor adapts the hub audit reporter to the session package

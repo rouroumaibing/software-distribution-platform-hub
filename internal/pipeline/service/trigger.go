@@ -114,6 +114,14 @@ func (s *TriggerService) Create(pipelineID uuid.UUID, trig *models.PipelineTrigg
 	}
 	trig.PipelineID = pipelineID
 	trig.CreatedBy = createdBy
+	if trig.Type == models.TriggerTypeEvent {
+		spec := models.DecodeEventSpec(trig.Spec)
+		if spec.OnPipelineID != uuid.Nil {
+			if err := s.rejectEventCycle(uuid.Nil, pipelineID, spec.OnPipelineID); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if trig.Type == models.TriggerTypeWebhook {
 		token, err := newWebhookToken()
 		if err != nil {
@@ -151,6 +159,15 @@ func (s *TriggerService) Update(id uuid.UUID, patch *models.PipelineTrigger) (*m
 		existing.Spec = patch.Spec
 	}
 	existing.Enabled = patch.Enabled
+	if existing.Type == models.TriggerTypeEvent {
+		spec := models.DecodeEventSpec(existing.Spec)
+		if spec.OnPipelineID != uuid.Nil {
+			// 评估的是更新后的边，排除本触发器自身存储中的旧边。
+			if err := s.rejectEventCycle(existing.ID, existing.PipelineID, spec.OnPipelineID); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if err := s.repo.Update(existing); err != nil {
 		return nil, err
 	}
@@ -236,16 +253,36 @@ func (s *TriggerService) StartScheduler(ctx context.Context, interval time.Durat
 	}()
 }
 
-// tick claims enabled cron triggers under FOR UPDATE SKIP LOCKED, fires the
-// due ones and stamps LastTriggeredAt in the same tx. A failed fire does NOT
-// stamp, so the next tick retries (missed-fire = retry, not skip).
+// tick claims enabled cron triggers and fires the due ones. Claim, fire and
+// the LastTriggeredAt stamp share one transaction: the FOR UPDATE SKIP LOCKED
+// row locks held by ClaimDueCron are only released at commit, so a replica's
+// claimed rows cannot be claimed again by an overlapping tick, and fire +
+// stamp take effect atomically. A failed fire does NOT stamp, so the next
+// tick retries (missed-fire = retry, not skip).
 func (s *TriggerService) tick() {
-	trigs, err := s.repo.ClaimDueCron(s.db)
+	now := s.now()
+	if s.db == nil {
+		// No DB handle wired (fake stores in tests): fall back to the
+		// per-call path, the lock semantics are the fake's then.
+		s.claimFireStamp(nil, now)
+		return
+	}
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		s.claimFireStamp(tx, now)
+		return nil
+	}); err != nil {
+		applog.Warnf("trigger: cron tick failed: %v", err)
+	}
+}
+
+// claimFireStamp runs the claim → fire → stamp pass over tx (nil for the
+// no-DB fallback).
+func (s *TriggerService) claimFireStamp(tx *gorm.DB, now time.Time) {
+	trigs, err := s.repo.ClaimDueCron(tx)
 	if err != nil {
 		applog.Warnf("trigger: cron claim failed: %v", err)
 		return
 	}
-	now := s.now()
 	for i := range trigs {
 		trig := &trigs[i]
 		expr, err := cronExprOf(trig.Spec)
@@ -268,7 +305,7 @@ func (s *TriggerService) tick() {
 			applog.Warnf("trigger %s (%s): fire failed (will retry next tick): %v", trig.ID, trig.Name, err)
 			continue
 		}
-		if err := s.repo.UpdateLastTriggered(s.db, trig.ID, now); err != nil {
+		if err := s.repo.UpdateLastTriggered(tx, trig.ID, now); err != nil {
 			applog.Warnf("trigger %s (%s): stamp last_triggered_at failed: %v", trig.ID, trig.Name, err)
 		}
 	}
@@ -304,6 +341,60 @@ func (s *TriggerService) InvokeWebhook(trig *models.PipelineTrigger) error {
 		return err
 	}
 	return s.repo.UpdateLastTriggered(s.db, trig.ID, s.now())
+}
+
+// ---- event trigger cycle guard ----------------------------------------------
+
+// eventEdges collects the finish→fire edges of enabled event triggers:
+// finishing pipeline W triggers pipeline P (edge W→P). Triggers whose id ==
+// excludeID are skipped so Update evaluates the graph with its own new edge
+// rather than its stale stored one.
+func (s *TriggerService) eventEdges(excludeID uuid.UUID) (map[uuid.UUID][]uuid.UUID, error) {
+	trigs, err := s.repo.FindEnabledByType(models.TriggerTypeEvent)
+	if err != nil {
+		return nil, err
+	}
+	edges := make(map[uuid.UUID][]uuid.UUID, len(trigs))
+	for i := range trigs {
+		if trigs[i].ID == excludeID {
+			continue
+		}
+		spec := models.DecodeEventSpec(trigs[i].Spec)
+		if spec.OnPipelineID == uuid.Nil {
+			continue
+		}
+		edges[spec.OnPipelineID] = append(edges[spec.OnPipelineID], trigs[i].PipelineID)
+	}
+	return edges, nil
+}
+
+// rejectEventCycle reports whether a trigger on pipeline `on` watching
+// pipeline `watched` closes a cycle in the enabled event-trigger graph: the
+// finish of `on` would eventually re-fire `on`, producing an unbounded
+// mutual-triggering run storm.
+func (s *TriggerService) rejectEventCycle(excludeID, on, watched uuid.UUID) error {
+	if on == watched {
+		return fmt.Errorf("event 触发器不能监听自身 pipeline（完成即自触发，无限循环）")
+	}
+	edges, err := s.eventEdges(excludeID)
+	if err != nil {
+		return err
+	}
+	visited := make(map[uuid.UUID]bool)
+	stack := append([]uuid.UUID(nil), edges[watched]...)
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if cur == on {
+			return fmt.Errorf("event 触发器会形成触发环（pipeline %s 的完成最终会再次触发自身），拒绝保存", on)
+		}
+		if visited[cur] {
+			continue
+		}
+		visited[cur] = true
+		stack = append(stack, edges[cur]...)
+	}
+	return nil
 }
 
 // ---- run.finished event -----------------------------------------------------

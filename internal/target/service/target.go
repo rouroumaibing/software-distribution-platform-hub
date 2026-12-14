@@ -31,7 +31,25 @@ func (s *TargetService) List(p common.Pagination) ([]models.Target, int64, error
 	return s.repo.List(p)
 }
 func (s *TargetService) Update(id uuid.UUID, tg *models.Target) error {
+	existing, err := s.repo.GetByID(id)
+	if err != nil {
+		return err
+	}
 	tg.ID = id
+	// Gateway/agent-owned columns are outside the console's edit contract: a
+	// PUT payload never carries them, so the row-wide save below would write
+	// their zero values over the stored ones — wiping the runner credential
+	// (runner WS re-enroll), the enroll token and every heartbeat fact.
+	// Restoring them from the stored row keeps the whole save server-authoritative.
+	tg.Status = existing.Status
+	tg.AgentVersion = existing.AgentVersion
+	tg.AgentOS = existing.AgentOS
+	tg.AgentArch = existing.AgentArch
+	tg.AgentGoVersion = existing.AgentGoVersion
+	tg.LastHeartbeatAt = existing.LastHeartbeatAt
+	tg.EnrollToken = existing.EnrollToken
+	tg.EnrollTokenExpireAt = existing.EnrollTokenExpireAt
+	tg.RunnerCredential = existing.RunnerCredential
 	if err := validateAccessMode(tg); err != nil {
 		return err
 	}

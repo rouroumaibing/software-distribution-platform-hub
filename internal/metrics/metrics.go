@@ -38,6 +38,8 @@ var (
 // Any empty field keeps its default. main passes the ldflags-injected values
 // (version/commit) when available, falling back to "dev"/"unknown".
 func SetBuildInfo(version, commit, goVersion string) {
+	mu.Lock()
+	defer mu.Unlock()
 	if version != "" {
 		buildVersion = version
 	}
@@ -144,21 +146,30 @@ func GinHandler() gin.HandlerFunc {
 }
 
 // Render produces the Prometheus text exposition. It is safe for concurrent
-// use; counters are read atomically and the label map is guarded by mu.
+// use: counters are read atomically and the label maps are only touched
+// under mu — the snapshot keeps every map access (including the per-label
+// lookup at render time) inside the locked section, so a scrape landing
+// between getCounter inserts and a render can never hit a concurrent
+// map read/write.
 func Render() string {
 	mu.Lock()
-	labels := make([]string, 0, len(counters))
-	for l := range counters {
-		labels = append(labels, l)
+	type counterSample struct {
+		label string
+		c     *counter
 	}
-	sort.Strings(labels)
+	labels := make([]counterSample, 0, len(counters))
+	for l, c := range counters {
+		labels = append(labels, counterSample{label: l, c: c})
+	}
+	sort.Slice(labels, func(i, j int) bool { return labels[i].label < labels[j].label })
+	version, commit, goVersion := buildVersion, buildCommit, buildGoVersion
 	mu.Unlock()
 
 	var b strings.Builder
 	b.WriteString("# HELP sdp_hub_http_requests_total Total HTTP requests by method and status class.\n")
 	b.WriteString("# TYPE sdp_hub_http_requests_total counter\n")
-	for _, l := range labels {
-		b.WriteString("sdp_hub_http_requests_total{" + l + "} " + strconv.FormatUint(counters[l].value.Load(), 10) + "\n")
+	for _, s := range labels {
+		b.WriteString("sdp_hub_http_requests_total{" + s.label + "} " + strconv.FormatUint(s.c.value.Load(), 10) + "\n")
 	}
 
 	b.WriteString("# HELP sdp_hub_http_request_duration_seconds_total Total request latency in seconds.\n")
@@ -194,9 +205,9 @@ func Render() string {
 
 	b.WriteString("# HELP sdp_hub_build_info Build information (version, commit, goversion).\n")
 	b.WriteString("# TYPE sdp_hub_build_info gauge\n")
-	b.WriteString(`sdp_hub_build_info{version="` + buildVersion +
-		`",commit="` + buildCommit +
-		`",goversion="` + buildGoVersion + `"} 1` + "\n")
+	b.WriteString(`sdp_hub_build_info{version="` + version +
+		`",commit="` + commit +
+		`",goversion="` + goVersion + `"} 1` + "\n")
 
 	return b.String()
 }

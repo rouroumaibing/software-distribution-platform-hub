@@ -74,7 +74,12 @@ func (h *HubServer) resolveClaimTarget(c *gin.Context) (*targetmodels.Target, bo
 	token := extractBearer(c.GetHeader("Authorization"))
 	targetName := c.GetHeader("X-Target-Name")
 
-	if h.gatewayToken == "" || token == h.gatewayToken {
+	if token == h.gatewayToken && (h.gatewayToken != "" || h.allowAnonymous) {
+		// Shared-token path, or the anonymous legacy path when the deployment
+		// explicitly enabled it (SDP_GATEWAY_ALLOW_ANONYMOUS). With no token
+		// configured and anonymous access disabled this branch is skipped and
+		// the request falls through to the per-target credential lookup,
+		// which fails closed.
 		if targetName == "" {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "X-Target-Name required"})
 			return nil, false

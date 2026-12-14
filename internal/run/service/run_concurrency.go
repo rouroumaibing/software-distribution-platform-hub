@@ -91,12 +91,22 @@ func (s *PipelineRunService) dispatchStateForRun(runID uuid.UUID) models.Dispatc
 	return models.DispatchJobHeld
 }
 
+// activeRunPhasesPlusQueued is the non-terminal phase set for the timeout
+// reaper's guarded write: FindTimedOut treats PendingQueue rows as reclaimable
+// too (the O-39 timeout counts from COALESCE(start_time, created_at)), so the
+// write must accept the same rows the snapshot returned.
+func activeRunPhasesPlusQueued() []string {
+	return append([]string{string(runnerapi.PipelineRunPendingQueue)}, activeRunPhases...)
+}
+
 // SweepQueued promotes PendingQueue runs (O-41) as capacity frees: per
 // pipeline, fill up to the concurrency limit N from the oldest queued runs.
 // Promotion flips the run back to Pending and releases its held dispatch job
 // so the normal delivery machinery (DrainTarget / SweepPending) takes over
-// unchanged. Per-run failures are logged and swallowed — housekeeping must
-// never take the trigger path down.
+// unchanged. The promotion itself is a phase-guarded CAS on PendingQueue: a
+// cancel that won the race first keeps its Cancelled outcome, and the sweeper
+// never resurrects it. Per-run failures are logged and swallowed —
+// housekeeping must never take the trigger path down.
 func (s *PipelineRunService) SweepQueued(_ context.Context) error {
 	queued, err := s.repo.FindQueued(1000)
 	if err != nil {
@@ -115,12 +125,41 @@ func (s *PipelineRunService) SweepQueued(_ context.Context) error {
 		capacity := int64(s.concurrencyLimit()) - n
 		for i := 0; i < len(runs) && capacity > 0; i++ {
 			run := runs[i]
-			run.Phase = runnerapi.PipelineRunPending
-			if err := s.repo.Update(&run); err != nil {
-				applog.Warnf("queued-run sweep: promote run=%s: %v", run.ID, err)
+			promoted := false
+			if cas, ok := s.repo.(phaseCASStore); ok {
+				rows, uerr := cas.TransitionPhase(run.ID,
+					[]string{string(runnerapi.PipelineRunPendingQueue)},
+					runnerapi.PipelineRunPending, "", nil)
+				if uerr != nil {
+					applog.Warnf("queued-run sweep: promote run=%s: %v", run.ID, uerr)
+					continue
+				}
+				if rows == 0 {
+					continue // cancelled while queued — the cancel owns the row
+				}
+				promoted = true
+			} else {
+				run.Phase = runnerapi.PipelineRunPending
+				if err := s.repo.Update(&run); err != nil {
+					applog.Warnf("queued-run sweep: promote run=%s: %v", run.ID, err)
+					continue
+				}
+				promoted = true
+			}
+			if !promoted {
 				continue
 			}
 			if _, err := s.dispatchRepo.ReleaseHeld(run.ID); err != nil {
+				// Roll the promotion back so the next sweep retries the whole
+				// transition instead of leaving a Pending run behind a held
+				// job nothing will ever deliver.
+				if cas, ok := s.repo.(phaseCASStore); ok {
+					if _, rerr := cas.TransitionPhase(run.ID,
+						[]string{string(runnerapi.PipelineRunPending)},
+						runnerapi.PipelineRunPendingQueue, "", nil); rerr != nil {
+						applog.Warnf("queued-run sweep: promotion rollback failed run=%s: %v", run.ID, rerr)
+					}
+				}
 				applog.Warnf("queued-run sweep: release held job run=%s: %v", run.ID, err)
 				continue
 			}

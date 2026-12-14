@@ -41,7 +41,7 @@ func (r *RolloutRunRepository) GetByID(id uuid.UUID) (*models.RolloutRun, error)
 // PipelineRun (resolved through task_runs) and by rollout phase. phase == ""
 // means no phase filter. Pagination matches the rest of the API via
 // common.Pagination. (STATUS §2 #14: 发布视图 state 筛选后端支持)
-func (r *RolloutRunRepository) List(p common.Pagination, pipelineRunID *uuid.UUID, phase string) ([]models.RolloutRun, int64, error) {
+func (r *RolloutRunRepository) List(p common.Pagination, pipelineRunID *uuid.UUID, phase string, orgIDs []uuid.UUID) ([]models.RolloutRun, int64, error) {
 	var items []models.RolloutRun
 	var total int64
 	q := r.DB.Model(&models.RolloutRun{})
@@ -50,6 +50,18 @@ func (r *RolloutRunRepository) List(p common.Pagination, pipelineRunID *uuid.UUI
 	}
 	if phase != "" {
 		q = q.Where("phase = ?", phase)
+	}
+	// Org visibility scope: a rollout run reaches its owning run through
+	// task_runs → pipeline_runs. Callers with an empty org set see nothing;
+	// admins (nil orgIDs) are unfiltered.
+	if orgIDs != nil {
+		if len(orgIDs) == 0 {
+			return []models.RolloutRun{}, 0, nil
+		}
+		q = q.Where(`task_run_id IN (
+			SELECT tr.id FROM task_runs tr
+			JOIN pipeline_runs pr ON pr.id = tr.pipeline_run_id
+			WHERE pr.org_id IN ?)`, orgIDs)
 	}
 	if err := q.Count(&total).Error; err != nil {
 		return nil, 0, err

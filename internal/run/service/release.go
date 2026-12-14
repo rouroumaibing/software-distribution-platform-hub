@@ -31,12 +31,12 @@ func (s *ReleaseService) Get(id uuid.UUID) (*models.RolloutRun, error) { return 
 //   - pipelineRunID: 仅该运行的发布（原能力保留）
 //   - state:         语义键 all/running/paused/succeeded → RolloutPhase
 //     （releases 是全局资源，无组件作用域；"paused" 即 RolloutPhase=Paused）
-func (s *ReleaseService) List(p common.Pagination, pipelineRunID *uuid.UUID, state string) ([]models.RolloutRun, int64, error) {
+func (s *ReleaseService) List(p common.Pagination, pipelineRunID *uuid.UUID, state string, orgIDs []uuid.UUID) ([]models.RolloutRun, int64, error) {
 	phase, err := mapReleaseState(state)
 	if err != nil {
 		return nil, 0, err
 	}
-	return s.repo.List(p, pipelineRunID, phase)
+	return s.repo.List(p, pipelineRunID, phase, orgIDs)
 }
 
 // mapReleaseState 把发布视图的语义筛选键映射为 RolloutRun.Phase 值。空/"all"

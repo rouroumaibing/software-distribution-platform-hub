@@ -38,39 +38,47 @@ func (r *TaskRunRepository) GetByRunAndTaskName(runID uuid.UUID, taskName string
 // SaveStatus upserts a TaskRun row from a Runner status summary, matched by
 // (pipeline_run_id, task_name). On first sight it creates the row (filling
 // CRName from the summary); subsequent calls update phase/timing in place.
+// The per-run row lock serializes concurrent frames for the same run, so two
+// simultaneous summaries cannot both take the create branch and land as
+// duplicate (pipeline_run_id, task_name) rows.
 func (r *TaskRunRepository) SaveStatus(runID uuid.UUID, ts runnerapi.TaskRunStatusSummary) error {
-	var existing models.TaskRun
-	err := r.DB.Where("pipeline_run_id = ? AND task_name = ?", runID, ts.Name).First(&existing).Error
-	if err != nil {
-		tr := models.TaskRun{
-			PipelineRunID: runID,
-			TaskName:      ts.Name,
-			CRName:        ts.TaskRunRef,
-			Phase:         ts.Phase,
-			RetryCount:    int(ts.RetryCount),
-			Message:       ts.Message,
+	return r.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT id FROM pipeline_runs WHERE id = ? FOR UPDATE", runID).Error; err != nil {
+			return err
 		}
+		var existing models.TaskRun
+		err := tx.Where("pipeline_run_id = ? AND task_name = ?", runID, ts.Name).First(&existing).Error
+		if err != nil {
+			tr := models.TaskRun{
+				PipelineRunID: runID,
+				TaskName:      ts.Name,
+				CRName:        ts.TaskRunRef,
+				Phase:         ts.Phase,
+				RetryCount:    int(ts.RetryCount),
+				Message:       ts.Message,
+			}
+			if ts.StartTime != nil {
+				t := ts.StartTime.Time
+				tr.StartTime = &t
+			}
+			if ts.CompletionTime != nil {
+				t := ts.CompletionTime.Time
+				tr.CompletionTime = &t
+			}
+			return tx.Create(&tr).Error
+		}
+		existing.CRName = ts.TaskRunRef
+		existing.Phase = ts.Phase
+		existing.RetryCount = int(ts.RetryCount)
+		existing.Message = ts.Message
 		if ts.StartTime != nil {
 			t := ts.StartTime.Time
-			tr.StartTime = &t
+			existing.StartTime = &t
 		}
 		if ts.CompletionTime != nil {
 			t := ts.CompletionTime.Time
-			tr.CompletionTime = &t
+			existing.CompletionTime = &t
 		}
-		return r.DB.Create(&tr).Error
-	}
-	existing.CRName = ts.TaskRunRef
-	existing.Phase = ts.Phase
-	existing.RetryCount = int(ts.RetryCount)
-	existing.Message = ts.Message
-	if ts.StartTime != nil {
-		t := ts.StartTime.Time
-		existing.StartTime = &t
-	}
-	if ts.CompletionTime != nil {
-		t := ts.CompletionTime.Time
-		existing.CompletionTime = &t
-	}
-	return r.DB.Save(&existing).Error
+		return tx.Save(&existing).Error
+	})
 }

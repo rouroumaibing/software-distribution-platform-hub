@@ -114,6 +114,21 @@ func (s *PipelineVersionService) Publish(pipelineID uuid.UUID, createdBy string)
 		return lerr
 	}
 
+	if bumper, ok := s.pipelines.(versionBumper); ok {
+		// Atomic increment + RETURNING: concurrent publishes allocate distinct
+		// versions instead of racing a read-modify-write into a duplicate
+		// (pipeline_id, version) row or a skipped number.
+		version, berr := bumper.BumpVersion(pipelineID)
+		if berr != nil {
+			return berr
+		}
+		return s.versions.Create(&models.PipelineVersion{
+			PipelineID: pipelineID,
+			Version:    version,
+			Snapshot:   datatypes.JSON(body),
+			CreatedBy:  createdBy,
+		})
+	}
 	p, err := s.pipelines.GetByID(pipelineID)
 	if err != nil {
 		return err
@@ -128,6 +143,12 @@ func (s *PipelineVersionService) Publish(pipelineID uuid.UUID, createdBy string)
 		Snapshot:   datatypes.JSON(body),
 		CreatedBy:  createdBy,
 	})
+}
+
+// versionBumper is the optional capability for an atomic version increment;
+// stores without it fall back to the read-modify-write above.
+type versionBumper interface {
+	BumpVersion(pipelineID uuid.UUID) (int, error)
 }
 
 // currentSnapshot reads the live definition and assembles its snapshot body.

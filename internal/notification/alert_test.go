@@ -94,14 +94,18 @@ func TestAlertIngest_TransitionsAndFanout(t *testing.T) {
 	}}, now)
 	require.Equal(t, 2, res.Received)
 	require.Equal(t, 2, res.Transitions)
-	waitFor(t, func() bool { return len(mailer.sent) == 2 })
+	var sent []string
+	waitFor(t, func() bool {
+		sent = mailer.snapshot()
+		return len(sent) == 2
+	})
 
 	// repeatInterval 重发：同 fingerprint 重复 firing → 不翻状态、不再外发。
 	res = ing.Ingest(alertmanagerPayload{Status: "firing", Alerts: []alertmanagerAlert{
 		mkAlert("fp1", "RunnerOffline"),
 	}}, now)
 	require.Equal(t, 0, res.Transitions)
-	require.Never(t, func() bool { return len(mailer.sent) != 2 },
+	require.Never(t, func() bool { return len(mailer.snapshot()) != 2 },
 		50*time.Millisecond, 5*time.Millisecond, "重复 firing 不应再外发")
 
 	// resolved → 铃铛条目翻状态消失；再次 firing = 重新触发，恢复外发。
@@ -112,7 +116,7 @@ func TestAlertIngest_TransitionsAndFanout(t *testing.T) {
 		mkAlert("fp1", "RunnerOffline"),
 	}}, now)
 	require.Equal(t, 1, res.Transitions)
-	waitFor(t, func() bool { return len(mailer.sent) == 3 })
+	waitFor(t, func() bool { return len(mailer.snapshot()) == 3 })
 }
 
 func TestAlertIngest_Normalization(t *testing.T) {

@@ -288,19 +288,20 @@ func TestUpdate_PartialPayloadKeepsServerOwnedFields(t *testing.T) {
 	}
 }
 
-func TestUpdate_UnknownPreviousDoesNotPanic(t *testing.T) {
-	// Deleting and re-creating between two saves must not crash the service;
-	// there is simply nothing to compare against.
+func TestUpdate_UnknownIDFailsWithoutWrite(t *testing.T) {
+	// An unknown id must surface as an error and never reach the store: the
+	// full-struct Save would degrade into an INSERT built from the partial
+	// payload, bypassing Create's status derivation.
 	store := newFakeEnvStore()
 	svc := NewEnvironmentService(store, &fakeTargetLookup{}, nil)
 
 	next := agentEnv()
 	next.Status = models.EnvStatusVerified
-	if err := svc.Update(uuid.New(), next); err != nil {
-		t.Fatalf("Update: %v", err)
+	if err := svc.Update(uuid.New(), next); err == nil {
+		t.Fatal("Update on unknown id must fail, not fall through to a write")
 	}
-	if next.Status != models.EnvStatusVerified {
-		t.Errorf("status = %q, want it left alone when the old row is gone", next.Status)
+	if len(store.updated) != 0 {
+		t.Errorf("unknown id must not produce a store write (got %d)", len(store.updated))
 	}
 }
 

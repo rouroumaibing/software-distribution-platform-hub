@@ -154,3 +154,49 @@ func TestPermissionRequest_GrantFailureSurfaces(t *testing.T) {
 		t.Fatal("a failed grant must not report success")
 	}
 }
+
+// A grant failure leaves the request Approved with granted=false; re-approving
+// retries the grant instead of being rejected by the Pending-only gate — that
+// rejection is what permanently stranded Approved-but-ungranted requests.
+func TestPermissionRequest_ApproveRetriesAfterGrantFailure(t *testing.T) {
+	grant := &fakeGrantWriter{}
+	svc := NewPermissionRequestService(newFakeRequestStore(), grant)
+	req := newPending(t, svc)
+
+	grant.err = errors.New("binding store down")
+	if err := svc.Approve(context.Background(), req.ID, "admin", nil, nil); err == nil {
+		t.Fatal("a failed grant must not report success")
+	}
+	if req.Status != models.PermRequestApproved || req.Granted {
+		t.Errorf("state after failed grant = (%q, granted=%v), want (Approved, false)", req.Status, req.Granted)
+	}
+	if grant.called != 1 {
+		t.Fatalf("grant writer called %d times, want 1", grant.called)
+	}
+
+	grant.err = nil
+	if err := svc.Approve(context.Background(), req.ID, "admin", nil, nil); err != nil {
+		t.Fatalf("retry approve after grant failure: %v", err)
+	}
+	if !req.Granted {
+		t.Error("granted must be true after a successful retry")
+	}
+	if grant.called != 2 {
+		t.Errorf("grant writer called %d times, want 2", grant.called)
+	}
+}
+
+// A future effectiveAt is rejected: the binding has no effective-time field,
+// so accepting a future date would store a value that is never honoured.
+func TestPermissionRequest_FutureEffectiveAtRejected(t *testing.T) {
+	svc := NewPermissionRequestService(newFakeRequestStore(), &fakeGrantWriter{})
+	req := newPending(t, svc)
+
+	future := svc.now().Add(24 * time.Hour)
+	if err := svc.Approve(context.Background(), req.ID, "admin", &future, nil); err == nil {
+		t.Fatal("a future effectiveAt must be rejected (it would never take effect)")
+	}
+	if req.Status != models.PermRequestPending {
+		t.Errorf("status = %q, want Pending (nothing applied)", req.Status)
+	}
+}

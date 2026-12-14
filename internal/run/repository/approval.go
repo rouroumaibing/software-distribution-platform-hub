@@ -1,6 +1,8 @@
 package repository
 
 import (
+	"time"
+
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
@@ -79,6 +81,14 @@ func (r *PipelineApprovalRepository) ListCenter(view, subject string, limit int)
 			clause, args := assigneePendingClause(subject)
 			q = q.Where(clause, args...)
 		}
+	// pending-assigned is the narrowed pending view for callers without the
+	// approval:approve action: only rows explicitly assigned to the subject.
+	// The unassigned pool is the approvers' claim queue, not public data.
+	case "pending-assigned":
+		q = q.Where("status = ?", "Pending")
+		if subject != "" {
+			q = q.Where(`assignee LIKE ?`, `%"`+subject+`"%`)
+		}
 	case "initiated":
 		q = q.Where("requested_by_sub = ?", subject)
 	case "decided":
@@ -139,4 +149,41 @@ func (r *PipelineApprovalRepository) PolicyFor(componentID, environmentID uuid.U
 		return nil, err
 	}
 	return &p, nil
+}
+
+// ---- Compare-and-swap decision writes --------------------------------------
+//
+// pipeline_approvals rows have two racing writers: the human decision path
+// (Approve) and the timeout sweep. Every terminal stamp below is guarded by
+// WHERE status = 'Pending', so exactly one writer owns the row and a stale
+// snapshot can never overwrite a newer decision.
+
+// ClaimDecision stamps a terminal decision onto the approval row only while
+// the row is still Pending. comment is stored verbatim in decision_comment.
+// Returns the number of rows updated (0 = another writer decided first).
+func (r *PipelineApprovalRepository) ClaimDecision(id uuid.UUID, status, approver, comment string, decidedAt time.Time) (int64, error) {
+	q := r.DB.Model(&models.PipelineApproval{}).
+		Where("id = ? AND status = ?", id, "Pending").
+		Updates(map[string]any{
+			"status":           status,
+			"approver":         approver,
+			"decision_comment": comment,
+			"decided_at":       decidedAt,
+		})
+	return q.RowsAffected, q.Error
+}
+
+// ReleaseAutoClaim returns a timeout-sweep claim (status Cancelled, approver
+// autoApprover) back to Pending — used when the reject command could not be
+// enqueued after the claim won, so the next sweep retries. The guard columns
+// make the release a no-op once a human decision owns the row.
+func (r *PipelineApprovalRepository) ReleaseAutoClaim(id uuid.UUID, autoApprover string) error {
+	return r.DB.Model(&models.PipelineApproval{}).
+		Where("id = ? AND status = ? AND approver = ?", id, "Cancelled", autoApprover).
+		Updates(map[string]any{
+			"status":           "Pending",
+			"approver":         "",
+			"decision_comment": "",
+			"decided_at":       nil,
+		}).Error
 }

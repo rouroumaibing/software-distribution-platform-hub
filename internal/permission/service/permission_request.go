@@ -65,21 +65,34 @@ func (s *PermissionRequestService) List(status string) ([]models.PermissionReque
 
 // Approve transitions Pending → Approved and materializes the binding via the
 // injected GrantWriter (which writes the role binding with expires_at). The
-// approval and the grant are two data writes; if the grant fails the request is
-// left Approved-but-ungranted so it can be retried by re-approving.
+// approval and the grant are two data writes; a failed grant leaves the
+// request Approved with granted=false, and re-approving such a request
+// retries the grant — the state machine accepts Pending and
+// Approved-but-ungranted as approvable inputs, so a transient grant failure
+// never strands a request. A future effectiveAt is rejected: grants take
+// effect immediately on approval and no binding field applies a delayed
+// start, so a future date would be stored but never honoured.
 func (s *PermissionRequestService) Approve(ctx context.Context, id uuid.UUID, approver string, effectiveAt, expiresAt *time.Time) error {
 	req, err := s.repo.GetByID(id)
 	if err != nil {
 		return err
 	}
-	if req.Status != models.PermRequestPending {
-		return common.ErrBadRequest.WithMessage("only Pending requests can be approved")
+	if effectiveAt != nil && effectiveAt.After(s.now()) {
+		return common.ErrBadRequest.WithMessage("effectiveAt in the future is not supported: grants take effect immediately on approval")
+	}
+	switch {
+	case req.Status == models.PermRequestPending:
+	case req.Status == models.PermRequestApproved && !req.Granted:
+		// retry path: a previous approve failed to materialize the binding
+	default:
+		return common.ErrBadRequest.WithMessage("only Pending or Approved-but-ungranted requests can be approved")
 	}
 	req.Status = models.PermRequestApproved
 	req.Approver = approver
 	req.DecidedAt = timePtr(s.now())
 	req.EffectiveAt = effectiveAt
 	req.ExpiresAt = expiresAt
+	req.Granted = false
 	if err := s.repo.Update(req); err != nil {
 		return err
 	}
@@ -88,7 +101,8 @@ func (s *PermissionRequestService) Approve(ctx context.Context, id uuid.UUID, ap
 			return gerr
 		}
 	}
-	return nil
+	req.Granted = true
+	return s.repo.Update(req)
 }
 
 // Reject transitions Pending → Rejected. reason is recorded on the request's

@@ -520,15 +520,69 @@ func (h *KeycloakDirectoryHandler) resolveOrgGroupID(ctx context.Context, org, n
 	return "", keycloak.ErrNotFound
 }
 
+// validateOrgSlug rejects org slugs that must never become a group path
+// segment: path/wildcard metacharacters (they would craft nested or
+// all-matching paths) and the reserved platform groups — the bootstrap admin
+// group and the legacy org-carrier namespace (org:*). Everything else is
+// resolved against the directory below.
+func validateOrgSlug(org string) *common.APIError {
+	switch {
+	case org == "":
+		return common.DomainError(common.KindPermission, http.StatusBadRequest, 39, "org is required")
+	case strings.ContainsAny(org, "/*"):
+		return common.DomainError(common.KindPermission, http.StatusBadRequest, 39, "org must not contain / or *")
+	case org == "admin" || org == "org" || strings.HasPrefix(org, "org:"):
+		return common.DomainError(common.KindPermission, http.StatusForbidden, 40,
+			"the default admin group and org carrier groups are managed by the platform and are not org slugs")
+	}
+	return nil
+}
+
+// orgGroupExists reports whether a top-level group with the exact path
+// "/<org>" exists in the directory: an org slug without a backing group is
+// not a provisioned org, and placing users under a non-existent path would
+// materialize an ad-hoc group outside any org registry.
+func (h *KeycloakDirectoryHandler) orgGroupExists(ctx context.Context, org string) (bool, error) {
+	groups, err := h.kc.ListGroups(ctx, org)
+	if err != nil {
+		return false, err
+	}
+	want := "/" + org
+	for _, g := range groups {
+		if g.Path == want {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // CreateOrgUser provisions a user directly into an org (and optionally a group)
 // with one shot: user.Groups = ["/{org}", "/{org}/{group}"] (ACCESS-CONTROL §4).
 // Keycloak's hierarchical groups establish both the org and group membership in
-// a single write — no second AddGroupMember call needed.
+// a single write — no second AddGroupMember call needed. The org slug is a
+// trust boundary: it is validated against the reserved platform groups and
+// resolved to an existing top-level directory group before any user is
+// written, so a crafted slug cannot land a new user in /admin or another
+// privileged group.
 func (h *KeycloakDirectoryHandler) CreateOrgUser(c *gin.Context) {
 	org := strings.TrimSpace(c.Query("org"))
 	group := strings.TrimSpace(c.Query("group"))
-	if org == "" {
-		common.Fail(c, http.StatusBadRequest, common.ErrBadRequest.WithMessage("org query param is required"))
+	if verr := validateOrgSlug(org); verr != nil {
+		common.Fail(c, verr.Code, verr)
+		return
+	}
+	if strings.ContainsAny(group, "/*") {
+		common.Fail(c, http.StatusBadRequest, common.ErrBadRequest.WithMessage("group must not contain / or *"))
+		return
+	}
+	exists, err := h.orgGroupExists(c.Request.Context(), org)
+	if err != nil {
+		failDirectory(c, err)
+		return
+	}
+	if !exists {
+		common.Fail(c, http.StatusNotFound, common.DomainError(common.KindPermission, http.StatusNotFound, 41,
+			"org does not match any directory group; provision the org first"))
 		return
 	}
 	var in createUserReq

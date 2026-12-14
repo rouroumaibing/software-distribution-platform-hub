@@ -89,20 +89,23 @@ func (s *EnvironmentService) Update(id uuid.UUID, e *models.Environment) error {
 	// out key / status / lastTestResult on every save. Read-modify-write keeps the
 	// server-owned fields from the stored row.
 	previous, err := s.repo.GetByID(id)
-	if err == nil {
-		keyChanged := keyFieldChanged(previous, e)
-		e.ComponentID = previous.ComponentID
-		e.Key = previous.Key
-		e.Status = previous.Status
-		e.LastTestAt = previous.LastTestAt
-		e.LastTestResult = previous.LastTestResult
-		if keyChanged {
-			// Changing a key field (target / namespace / credential ref) drops the
-			// env back to configured_unverified and clears the last test result (§7.12.6).
-			e.Status = models.EnvStatusConfiguredUnverified
-			e.LastTestAt = nil
-			e.LastTestResult = ""
-		}
+	if err != nil {
+		// 读取失败（id 不存在 / DB 错误）直接返回：继续落库会让 gorm Save 把
+		// 半截 payload 退化成 INSERT，绕过 Create 的 deriveStatus/校验造脏行。
+		return err
+	}
+	keyChanged := keyFieldChanged(previous, e)
+	e.ComponentID = previous.ComponentID
+	e.Key = previous.Key
+	e.Status = previous.Status
+	e.LastTestAt = previous.LastTestAt
+	e.LastTestResult = previous.LastTestResult
+	if keyChanged {
+		// Changing a key field (target / namespace / credential ref) drops the
+		// env back to configured_unverified and clears the last test result (§7.12.6).
+		e.Status = models.EnvStatusConfiguredUnverified
+		e.LastTestAt = nil
+		e.LastTestResult = ""
 	}
 	return s.repo.Update(e)
 }

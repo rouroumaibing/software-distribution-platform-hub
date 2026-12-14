@@ -141,6 +141,8 @@ func (s *Service) Revoke(ctx context.Context, id uuid.UUID) (*ClusterBinding, st
 	roleName := b.ID.String() + "-role"
 
 	if b.SubjectKind == SubjectUser {
+		oldHash := b.CertHash
+		oldSubject := fmt.Sprintf("%s-%s", b.SubjectID, oldHash)
 		newHash, err := GenerateHash()
 		if err != nil {
 			return nil, "", err
@@ -148,15 +150,23 @@ func (s *Service) Revoke(ctx context.Context, id uuid.UUID) (*ClusterBinding, st
 		newCommon := fmt.Sprintf("%s-%s", b.SubjectID, newHash)
 		issued, err := client.IssueUserKubeconfig(ctx, newCommon, newHash)
 		if err != nil {
+			// 集群与 hub 状态均未改动（旧 subject 与旧 hash 仍一致），调用方可
+			// 原样重试本操作。
 			return nil, "", fmt.Errorf("k8srbac: re-issue kubeconfig: %w", err)
 		}
 		newSubject := fmt.Sprintf("%s-%s", b.SubjectID, newHash)
-		if err := client.RevokeUserSubject(ctx, bindingName, newSubject); err != nil {
+		if err := client.RevokeUserSubject(ctx, bindingName, newSubject, b.ClusterScoped, b.Namespace); err != nil {
 			return nil, "", fmt.Errorf("k8srbac: rotate subject: %w", err)
 		}
 		b.CertHash = newHash
 		if err := s.repo.Update(b); err != nil {
-			return nil, "", err
+			// 补偿：把集群 subject 换回旧 hash，使集群侧与 hub 记录保持一致，
+			// 然后返回可重试错误 —— 否则集群 subject=新 hash、hub 仍存旧 hash，
+			// 凭据与记录失配。
+			if rerr := client.RevokeUserSubject(ctx, bindingName, oldSubject, b.ClusterScoped, b.Namespace); rerr != nil {
+				return nil, "", fmt.Errorf("k8srbac: persist binding: %v; restore subject: %v", err, rerr)
+			}
+			return nil, "", fmt.Errorf("k8srbac: persist binding: %w", err)
 		}
 		// §9：旧证书因 subject 不匹配而失效，新证书为当前有效凭据；绑定结构保留（不删 CRB），
 		// grant 仍为 active。若需彻底移除访问，调用 Delete。
@@ -174,7 +184,10 @@ func (s *Service) Revoke(ctx context.Context, id uuid.UUID) (*ClusterBinding, st
 	return b, "", nil
 }
 
-// Delete hard-removes a cluster permission: cluster artifacts + hub row.
+// Delete hard-removes a cluster permission: cluster artifacts first, then the
+// hub row. A cluster-side failure keeps the hub row and returns a retryable
+// error — deleting the row on an unreachable cluster would strand the
+// ClusterRoleBinding/RoleBinding as a permanent, untracked orphan grant.
 func (s *Service) Delete(ctx context.Context, id uuid.UUID) error {
 	b, err := s.repo.Get(id)
 	if err != nil {
@@ -186,8 +199,12 @@ func (s *Service) Delete(ctx context.Context, id uuid.UUID) error {
 	}
 	bindingName := CRBName(b.ID.String())
 	roleName := b.ID.String() + "-role"
-	_ = client.DeleteBinding(ctx, bindingName, b.ClusterScoped, b.Namespace)
-	_ = client.DeleteRole(ctx, roleName, b.ClusterScoped, b.Namespace)
+	if err := client.DeleteBinding(ctx, bindingName, b.ClusterScoped, b.Namespace); err != nil {
+		return fmt.Errorf("k8srbac: delete binding: %w (hub row retained; retry once the cluster is reachable)", err)
+	}
+	if err := client.DeleteRole(ctx, roleName, b.ClusterScoped, b.Namespace); err != nil {
+		return fmt.Errorf("k8srbac: delete role: %w (hub row retained; retry once the cluster is reachable)", err)
+	}
 	return s.repo.Delete(b.ID)
 }
 

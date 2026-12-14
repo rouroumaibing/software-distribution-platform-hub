@@ -40,7 +40,7 @@ type ListCenterView struct {
 // ApprovalCenter returns the rows of one approval-center view for a subject.
 func (s *PipelineRunService) ApprovalCenter(v ListCenterView) ([]models.PipelineApproval, error) {
 	switch v.View {
-	case "pending", "initiated", "decided":
+	case "pending", "pending-assigned", "initiated", "decided":
 	default:
 		return nil, fmt.Errorf("view 须为 pending / initiated / decided")
 	}

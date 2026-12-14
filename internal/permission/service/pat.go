@@ -24,7 +24,7 @@ type PATStore interface {
 	Create(*models.PersonalAccessToken) error
 	FindByHash(string) (*models.PersonalAccessToken, error)
 	ListBySubject(string) ([]models.PersonalAccessToken, error)
-	Revoke(string, uuid.UUID, time.Time) error
+	Revoke(string, uuid.UUID, time.Time) (int64, error)
 	TouchLastUsed(uuid.UUID, time.Time)
 }
 
@@ -102,10 +102,16 @@ func (s *PATService) List(subject string) ([]models.PersonalAccessToken, error) 
 	return s.repo.ListBySubject(subject)
 }
 
-// Revoke marks the token revoked; subject-scoped so you can only revoke your own.
+// Revoke marks the token revoked; subject-scoped so you can only revoke your
+// own. Zero affected rows (unknown id, someone else's token, already revoked)
+// maps to ErrPATNotFound instead of reporting a successful revocation.
 func (s *PATService) Revoke(subject string, id uuid.UUID) error {
-	if err := s.repo.Revoke(subject, id, s.now()); err != nil {
+	rows, err := s.repo.Revoke(subject, id, s.now())
+	if err != nil {
 		return err
+	}
+	if rows == 0 {
+		return ErrPATNotFound
 	}
 	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"net/mail"
 	"net/smtp"
 	"strconv"
 	"strings"
@@ -50,10 +51,17 @@ func (m SMTPMailer) Send(to, subject, body string) error {
 	}
 
 	addr := m.Host + ":" + strconv.Itoa(port)
-	from := addrOf(m.From)
-	tos := []string{addrOf(to)}
+	from, err := addrOf(m.From)
+	if err != nil {
+		return fmt.Errorf("smtp from address: %w", err)
+	}
+	toAddr, err := addrOf(to)
+	if err != nil {
+		return fmt.Errorf("smtp to address: %w", err)
+	}
+	tos := []string{toAddr}
 
-	msg := buildMessage(m.From, to, subject, body)
+	msg := buildMessage(from, toAddr, subject, body)
 
 	con, err := tls.DialWithDialer(&net.Dialer{Timeout: timeout},
 		"tcp", addr, &tls.Config{ServerName: m.Host, InsecureSkipVerify: false})
@@ -111,19 +119,27 @@ func sendWith(con net.Conn, m SMTPMailer, from string, tos []string, msg []byte)
 	return cl.Quit()
 }
 
-// addrOf strips a display name ("Foo <a@b.c>" → "a@b.c").
-func addrOf(s string) string {
-	if i := strings.LastIndex(s, "<"); i >= 0 {
-		if j := strings.Index(s[i:], ">"); j > 0 {
-			return s[i+1 : i+j]
-		}
+// addrOf validates an RFC 5322 address ("Foo <a@b.c>" or "a@b.c") and returns
+// the bare address. ParseAddress rejects CRLF smuggling, multiple addresses
+// and every other header-injection shape.
+func addrOf(s string) (string, error) {
+	a, err := mail.ParseAddress(strings.TrimSpace(s))
+	if err != nil {
+		return "", fmt.Errorf("invalid address %q: %w", s, err)
 	}
-	return s
+	return a.Address, nil
+}
+
+// headerValue strips CR/LF so a header value can never start a new header
+// line. Applies to free-form values (Subject) that are not RFC addresses.
+func headerValue(s string) string {
+	s = strings.ReplaceAll(s, "\r", " ")
+	return strings.ReplaceAll(s, "\n", " ")
 }
 
 func buildMessage(from, to, subject, body string) []byte {
 	h := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\n"+
 		"Content-Type: text/plain; charset=UTF-8\r\nDate: %s\r\n\r\n",
-		from, to, subject, time.Now().Format(time.RFC1123Z))
+		from, to, headerValue(subject), time.Now().Format(time.RFC1123Z))
 	return append([]byte(h), body...)
 }

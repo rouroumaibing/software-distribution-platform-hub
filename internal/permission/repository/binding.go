@@ -17,6 +17,22 @@ func NewBindingRepository(db *gorm.DB) *BindingRepository { return &BindingRepos
 
 func (r *BindingRepository) Create(b *models.ComponentRoleBinding) error { return r.DB.Create(b).Error }
 
+// ExistsActive reports whether an equivalent component grant that is still in
+// force already exists (same component, subject and role). Mirrors
+// PlatformRoleBindingRepository.ExistsActive: the approval flow's grant retry
+// relies on it so a re-issued grant never stacks duplicate rows.
+func (r *BindingRepository) ExistsActive(componentID uuid.UUID, subjectType, subjectID string, roleID uuid.UUID) (bool, error) {
+	q := r.DB.Model(&models.ComponentRoleBinding{}).
+		Where("component_id = ? AND subject_type = ? AND subject_id = ? AND component_role_id = ?",
+			componentID, subjectType, subjectID, roleID)
+	q = withActiveGrant(q, time.Now())
+	var n int64
+	if err := q.Count(&n).Error; err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 func (r *BindingRepository) ListByComponentID(componentID uuid.UUID) ([]models.ComponentRoleBinding, error) {
 	var bindings []models.ComponentRoleBinding
 	err := r.DB.Where("component_id = ?", componentID).Find(&bindings).Error

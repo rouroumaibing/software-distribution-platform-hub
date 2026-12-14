@@ -11,7 +11,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 
 	"gorm.io/gorm"
 
@@ -30,13 +29,15 @@ type LoginModeService interface {
 	Set(ctx context.Context, mode string) error
 }
 
-// SettingLoginMode is a DB-backed LoginModeService with an in-memory cache so the
-// hot /auth/config path never hits Postgres.
+// SettingLoginMode is a DB-backed LoginModeService. It reads Postgres on every
+// call with no in-memory cache: the only callers are the pre-auth /auth/config
+// endpoint and the realm-settings admin surface (both low-frequency), the
+// lookup is an indexed single-row read, and a per-replica cache would leave
+// the other replicas serving a stale mode forever after an admin switch (no
+// shared invalidation bus exists in this deployment shape).
 type SettingLoginMode struct {
 	store platform.SettingStore
 	seed  string
-	mu    sync.RWMutex
-	cache string
 }
 
 // NewSettingLoginMode builds the service. seed is used only when no row exists
@@ -48,16 +49,8 @@ func NewSettingLoginMode(store platform.SettingStore, seed string) *SettingLogin
 	return &SettingLoginMode{store: store, seed: seed}
 }
 
-// Get returns the cached mode, else the DB row, else the seed.
+// Get returns the DB row value, else the seed.
 func (s *SettingLoginMode) Get(ctx context.Context) (string, error) {
-	s.mu.RLock()
-	if s.cache != "" {
-		v := s.cache
-		s.mu.RUnlock()
-		return v, nil
-	}
-	s.mu.RUnlock()
-
 	v, err := s.store.Get(loginModeKey)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return s.seed, nil
@@ -68,22 +61,13 @@ func (s *SettingLoginMode) Get(ctx context.Context) (string, error) {
 	if v == "" {
 		v = s.seed
 	}
-	s.mu.Lock()
-	s.cache = v
-	s.mu.Unlock()
 	return v, nil
 }
 
-// Set validates and persists the mode, refreshing the cache.
+// Set validates and persists the mode.
 func (s *SettingLoginMode) Set(ctx context.Context, mode string) error {
 	if mode != "default" && mode != "keycloak" {
 		return fmt.Errorf("auth: invalid login mode %q (want default|keycloak)", mode)
 	}
-	if err := s.store.Put(loginModeKey, mode); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	s.cache = mode
-	s.mu.Unlock()
-	return nil
+	return s.store.Put(loginModeKey, mode)
 }
