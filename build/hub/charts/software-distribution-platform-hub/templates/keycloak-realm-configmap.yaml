@@ -200,7 +200,11 @@ data:
           "consentRequired": false,
           "redirectUris": [],
           "webOrigins": [],
-          "secret": {{ required "auth.adminClientSecret is required (sdp-backend client secret, single source of truth)" .Values.auth.adminClientSecret | quote }},
+          {{/* sdp-backend client secret：realm 首导字面量（--import-realm 只读 JSON，
+               ConfigMap 无 secretKeyRef 通道）。hub env 走 auth.adminClientSecretRef
+               的 Secret 注入时，部署方须同时给 adminClientSecret 同值作首导字面量；
+               已存在 realm skip 导入，后续以 KC 库为准（部署后幂等对齐）。 */}}
+          "secret": {{ required "auth.adminClientSecret is required (sdp-backend client secret literal for realm first-import)" .Values.auth.adminClientSecret | quote }},
           "protocol": "openid-connect",
           "attributes": {
             "post.logout.redirect.uris": "+"

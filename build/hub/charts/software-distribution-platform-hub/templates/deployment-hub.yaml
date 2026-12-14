@@ -40,8 +40,17 @@ spec:
               value: ":{{ .Values.service.containerPort }}"
             - name: GATEWAY_PATH
               value: {{ .Values.gateway.path }}
+            # Secret 引用变体（生产）：tokenRef.name 非空时经 Secret 注入，明文 value
+            # 不进 PodSpec（与 runner chart target.authTokenRef 成对指向同一 Secret key）。
             - name: GATEWAY_TOKEN
+              {{- if .Values.gateway.tokenRef.name }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.gateway.tokenRef.name }}
+                  key: {{ .Values.gateway.tokenRef.key | default "gateway-token" }}
+              {{- else }}
               value: {{ .Values.gateway.token }}
+              {{- end }}
             # 鉴权（OIDC，恒开 + fail-closed）：与 console chart 的 auth.* 同源（values.yaml 的 auth 段）。
             # 两键必填（required）：缺任一 helm install 即失败；issuer 须与 console 的一字不差。
             - name: KEYCLOAK_ISSUER
@@ -56,10 +65,19 @@ spec:
             - name: LOGIN_MODE
               value: {{ .Values.auth.loginModeSeed | default "default" | quote }}
             # hub 以 sdp-backend service account 调 Keycloak Admin API（org 载体组预置
-            # + BFF 登录 + 目录代理）。取值须与 realm 预置里 sdp-backend 的 secret 字面量
-            # 一致（keycloak-realm-configmap.yaml）。生产改 valueFrom secretKeyRef。
+            # + BFF 登录 + 目录代理）。Secret 引用变体（生产）：adminClientSecretRef.name
+            # 非空时经 Secret 注入；明文分支保留 fail-closed required。⚠️ realm CM
+            # （keycloak-realm-configmap.yaml）仍消费明文 adminClientSecret 字面量
+            # （--import-realm 只读 JSON），ref 模式下部署方须同时给同值作首导字面量。
             - name: KEYCLOAK_ADMIN_CLIENT_SECRET
+              {{- if .Values.auth.adminClientSecretRef.name }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.auth.adminClientSecretRef.name }}
+                  key: {{ .Values.auth.adminClientSecretRef.key | default "backend-client-secret" }}
+              {{- else }}
               value: {{ required "auth.adminClientSecret is required (hub auth is fail-closed)" .Values.auth.adminClientSecret | quote }}
+              {{- end }}
             {{- if .Values.auth.trustedCASecret }}
             # dev-only 脚手架：issuer 走自签证书（本地 cert-create.sh 的 sdp-local-ca）时，
             # 挂 CA 并用 SSL_CERT_FILE 替换 Go 系统信任池（crypto/x509 在 Linux 上读该变量）。
@@ -68,9 +86,18 @@ spec:
               value: /etc/sdp-ca/ca.crt
             {{- end }}
             # 凭据加密（DATA-MODEL §9.7）：32 字节 AES-256 密钥；空 => 明文落库（dev）。
-            # ⚠️ 用某密钥写过凭据后换密钥即无法解密——设定后不可换。生产用 secretKeyRef。
+            # ⚠️ 用某密钥写过凭据后换密钥即无法解密——设定后不可换。Secret 引用变体
+            # （生产）：credentialEncryptionKeyRef.name 非空时经 Secret 注入，key 恰须
+            # 32 字节（openssl rand -hex 32），设定后永不重建（部署资产清单）。
             - name: CREDENTIAL_ENCRYPTION_KEY
+              {{- if .Values.credentialEncryptionKeyRef.name }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.credentialEncryptionKeyRef.name }}
+                  key: {{ .Values.credentialEncryptionKeyRef.key | default "credential-encryption-key" }}
+              {{- else }}
               value: {{ .Values.credentialEncryptionKey | default "" | quote }}
+              {{- end }}
             {{- if .Values.gatewayRoute.enabled }}
             # hub 后端以 TLS 提供（与 console 一致）：Envoy Gateway 经 BackendTLSPolicy
             # 用 hub-tls 的 ca.crt 校验 hub 证书；HUB_ADDR 仍 :8080，但走 TLS。

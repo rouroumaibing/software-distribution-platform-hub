@@ -51,7 +51,7 @@
 | `SDP_AUTH_MODE` | 未设置 | 显式鉴权模式，仅 `oidc`（未设置等价）。启动日志打印生效模式 |
 | `KEYCLOAK_ISSUER` | **必填** | 认证恒开（fail-closed）：缺失即启动失败。须与 Keycloak 实际通告的 issuer **一字不差**（KC 26 通告短名 svc、剥默认端口） |
 | `KEYCLOAK_REDIRECT_URI` | 空 | console OIDC 回调地址，交给 BFF session 层 |
-| `KEYCLOAK_CLIENT_ID` / `KEYCLOAK_ADMIN_CLIENT_ID` / `KEYCLOAK_ADMIN_CLIENT_SECRET` | `sdp-console` / `sdp-backend` / **必填** | JWT `azp` 校验 / org 组预置 + BFF 登录 + 目录代理的 Admin API 凭据（secret 缺失即启动失败） |
+| `KEYCLOAK_CLIENT_ID` / `KEYCLOAK_ADMIN_CLIENT_ID` / `KEYCLOAK_ADMIN_CLIENT_SECRET` | `sdp-console` / `sdp-backend` / **必填** | JWT `azp` 校验 / org 组预置 + BFF 登录 + 目录代理的 Admin API 凭据（secret 缺失即启动失败）；生产通道 = chart `auth.adminClientSecretRef`（Secret 注入） |
 | `ARTIFACT_STORE_SIGN_SECRET` | **空（local 模式必填）** | local 驱动签名 URL 的 HMAC 密钥，独立于 `GATEWAY_TOKEN`；空则 local 模式拒绝启动 |
 | `HUB_AUDIT_LOG_RETENTION_DAYS` / `HUB_RUN_LOG_RETENTION_DAYS` / `HUB_ARTIFACT_VERSION_RETENTION` / `HUB_RETENTION_GC_BATCH` / `HUB_RETENTION_GC_INTERVAL` | `0` | 数据生命周期保留阈值与 GC 周期（秒），`0` = 关闭 |
 | `HUB_RATE_LIMIT_RPS` / `HUB_RATE_LIMIT_BURST` / `HUB_CORS_ORIGINS` | `0` / `2*rps+1` / 空 | 认证接口限流与 CORS 白名单（逗号分隔），空/零 = 不启用 |

@@ -5,8 +5,10 @@
 # 顺带打包——重建环境 = 重跑部署链 + 恢复这两类即可）：
 #   1. artifacts   hub 制品 PVC（driver=filesystem，默认挂 /data/artifacts）
 #   2. pg          hub 元数据库（postgres.sdp-workflow.svc/CMDB，pg_dump -Fc）
-#   3. secrets     证书类 secret（console-tls / console-ingress-tls / hub-tls /
-#                  hub-keycloak-tls / sdp-ca，manifest YAML 原样导出）
+#   3. secrets     证书类 + 平台 secret（console-tls / console-ingress-tls / hub-tls /
+#                  hub-keycloak-tls / sdp-ca / sdp-platform-secrets，manifest YAML 原样
+#                  导出；platform-secrets 的 credential-encryption-key 写过凭据后不可换，
+#                  丢失 = 库内加密凭据不可解密——必须随备份恢复）
 #
 # 远端目标（--remote）：
 #   none  只留本地 staging 目录（默认；配合 cron 先解决有无）
@@ -69,7 +71,7 @@ PG_DB="${PG_DB:-CMDB}"
 PG_POD_LABEL="${PG_POD_LABEL:-}"
 HUB_POD_LABEL="${HUB_POD_LABEL:-app=hub}"
 ARTIFACT_MOUNT="${ARTIFACT_MOUNT:-/data/artifacts}"
-CERT_SECRETS="${CERT_SECRETS:-console-tls console-ingress-tls hub-tls hub-keycloak-tls sdp-ca}"
+CERT_SECRETS="${CERT_SECRETS:-console-tls console-ingress-tls hub-tls hub-keycloak-tls sdp-ca sdp-platform-secrets}"
 S3_ENDPOINT="${S3_ENDPOINT:-}"
 SSH_PORT="${SSH_PORT:-22}"
 

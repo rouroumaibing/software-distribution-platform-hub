@@ -41,6 +41,13 @@ resources:
 # 凭据加密（DATA-MODEL §9.7 / Task#7）：32 字节 AES-256 密钥，置空 => 凭据明文落库（dev）。
 # ⚠️ 一旦用某密钥写过凭据，换密钥即无法解密——设定后不可换。生产用 secretKeyRef 注入。
 credentialEncryptionKey: ""
+# Secret 引用变体（生产）：name 非空时经 valueFrom.secretKeyRef 注入，明文 value 不进
+# PodSpec；name 空（默认）= 上方明文 value 通道（dev 兼容）。key 恰须 32 字节
+# （openssl rand -hex 32）。⚠️ 设定后不可换（写过凭据即绑死）——列入部署资产清单
+# （docs shared/backup-restore.md），升级/重装永不重建该 key。
+credentialEncryptionKeyRef:
+  name: ""
+  key: credential-encryption-key
 
 # 对外网关基址（ADR-0002 join-bundle 的 URL 真源）：scheme://host:port，
 # 如 https://www.sdpworkflow.com:8443（本地 kind）/ 云上 443。置空 => join-bundle 端点 501。
@@ -53,6 +60,12 @@ publicUrl: ""
 gateway:
   path: /gateway/ws
   token: sdp-dev-token-2026
+  # Secret 引用变体（生产）：name 非空时经 valueFrom.secretKeyRef 注入 GATEWAY_TOKEN，
+  # 明文 value 不进 PodSpec；与 runner chart target.authTokenRef 指向同一 Secret 同一
+  # key（成对约束，见上），两端同值天然不漂移。
+  tokenRef:
+    name: ""
+    key: gateway-token
 
 # 鉴权（hub 侧 OIDC 校验，恒开 + fail-closed）：键名与 console chart 的 auth.* 对齐 ——
 # 同一套值同时喂两端，避免 issuer 漂移。keycloakIssuerUrl / adminClientSecret 必填：
@@ -71,6 +84,14 @@ auth:
   # 取值须与 realm 预置里 sdp-backend 的 secret 字面量一致（keycloak-realm-configmap.yaml）。
   # 生产改 valueFrom secretKeyRef。
   adminClientSecret: ""
+  # Secret 引用变体（生产）：name 非空时 hub 容器经 valueFrom.secretKeyRef 注入
+  # KEYCLOAK_ADMIN_CLIENT_SECRET；name 空（默认）= 上方明文 value 通道（dev 兼容）。
+  # ⚠️ realm CM 仍消费明文 adminClientSecret 字面量（--import-realm 只读 JSON，
+  # ConfigMap 无 ref 通道）——ref 模式下部署方须同时给 adminClientSecret 同值
+  # 作首导字面量（已存在 realm skip 导入，后续以 KC 库为准）。
+  adminClientSecretRef:
+    name: ""
+    key: backend-client-secret
   # dev-only 脚手架：issuer 走自签证书（本地 cert-create.sh 的 sdp-local-ca）时，挂该 secret 的
   # ca.crt 到 /etc/sdp-ca 并设 SSL_CERT_FILE。生产用公共 CA，留空。
   trustedCASecret: ""
