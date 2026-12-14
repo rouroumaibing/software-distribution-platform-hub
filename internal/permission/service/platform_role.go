@@ -151,9 +151,15 @@ func (s *PlatformRoleService) Delete(id uuid.UUID) error {
 	return s.store.Delete(id)
 }
 
-// validActions reports whether the JSON column decodes to at least one
-// non-blank action string. A role granting nothing is almost always a bug
-// (it silently authorizes nobody), so it is rejected at the edge.
+// validActions enforces the custom-role action whitelist (#3 收口)。规则：
+//   - 每个动作须为已知词汇表动作（exact），或其 scoped wildcard
+//     "svc:res:*"（svc:res 须已知）—— scoped wildcard 是 role.go 文档化的
+//     刻意功能，授权时经 MatchAction 匹配、从不物化成具体行。
+//   - 裸 "*" 拒绝（3 段格式直接挡掉）：它经 MatchAction 匹配一切动作，
+//     等于把任意登录主体造成全权角色。
+//   - service / resource 段通配（"*:x:y" / "x:*:y"）拒绝：跨服务放大与裸 "*"
+//     同质，且词汇表不含此类组合的合法用例。
+//   - 空动作仍拒绝（既有语义：grant-nothing 静默授权不了任何人，是 bug）。
 func validActions(raw []byte) bool {
 	if len(raw) == 0 {
 		return false
@@ -162,10 +168,33 @@ func validActions(raw []byte) bool {
 	if err := json.Unmarshal(raw, &acts); err != nil {
 		return false
 	}
+	if len(acts) == 0 {
+		return false
+	}
+	known := models.KnownActions()
+	scopes := models.KnownActionScopes()
 	for _, a := range acts {
-		if strings.TrimSpace(a) != "" {
-			return true
+		a = strings.TrimSpace(a)
+		if a == "" {
+			return false
+		}
+		if _, ok := known[a]; ok {
+			continue
+		}
+		seg := strings.Split(a, ":")
+		if len(seg) != 3 {
+			return false
+		}
+		if seg[0] == "*" || seg[1] == "*" {
+			return false
+		}
+		if seg[2] != "*" {
+			// 3 段、无通配、但不在词汇表：拒绝（打错字 / 遗留旧词汇都拦在边缘）。
+			return false
+		}
+		if _, ok := scopes[seg[0]+":"+seg[1]]; !ok {
+			return false
 		}
 	}
-	return false
+	return true
 }

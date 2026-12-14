@@ -86,8 +86,8 @@ auth:
   adminClientSecret: ""
   # Secret 引用变体（生产）：name 非空时 hub 容器经 valueFrom.secretKeyRef 注入
   # KEYCLOAK_ADMIN_CLIENT_SECRET；name 空（默认）= 上方明文 value 通道（dev 兼容）。
-  # ⚠️ realm CM 仍消费明文 adminClientSecret 字面量（--import-realm 只读 JSON，
-  # ConfigMap 无 ref 通道）——ref 模式下部署方须同时给 adminClientSecret 同值
+  # ⚠️ realm Secret 仍消费明文 adminClientSecret 字面量（--import-realm 只读 JSON，
+  # 无 ref 通道）——ref 模式下部署方须同时给 adminClientSecret 同值
   # 作首导字面量（已存在 realm skip 导入，后续以 KC 库为准）。
   adminClientSecretRef:
     name: ""
@@ -263,6 +263,28 @@ alerting:
     # （CCE 全栈为全捡无要求，默认空）。
     labels: {}
 
+# 告警 ingestion（/api/v1/alerts/webhook，#6 收口）：hub 侧免 JWT + 共享 token 门，
+# token 未配置时 hub 不挂载该路由（fail-closed）。chart 默认 enabled=true：
+# enabled 且 token/tokenRef 两通道全空 → helm install 模板期直接失败——免 JWT
+# 端点不允许无门存在。token 生成与两端投递（Alertmanager http_config）由部署方
+# 完成：openssl rand -base64 32，一端进 hub Secret（经 tokenRef）、一端进
+# Alertmanager webhook_config（docs shared/KEYCLOAK.md 相邻运维节有接线说明）。
+alertIngest:
+  enabled: true
+  # 明文 value 通道（dev/本地调试）；生产用 tokenRef（明文不进 PodSpec）。
+  token: ""
+  # Secret 引用变体（生产）：name 非空时经 valueFrom.secretKeyRef 注入
+  # HUB_ALERT_WEBHOOK_TOKEN。与 Alertmanager 侧 http_config 同值（部署方投递）。
+  tokenRef:
+    name: ""
+    key: alert-webhook-token
+
+# 登录限流（#5 收口）：定位=纵深/整形（per-replica 内存令牌桶，多副本各计各的，
+# N 副本=N 倍窗口——可接受；治根=Keycloak realm 自带爆破防护，已随 realm 预置
+# 开启 bruteForceProtected）。0 = 关闭（默认）。
+rateLimit:
+  rps: 0
+
 # Keycloak 子 chart：官方 codecentric/keycloakx 7.3.2 / appVersion 26.7.4（干净通用版，非华为 CCE fork），
 # 已 vendor 进 charts/keycloak（固定版本，随 hub 一并安装）。
 # 值结构透传 keycloakx chart（子 chart 作用域即 keycloak.*）；DB 接本平台 postgres（sdp-workflow）。
@@ -283,7 +305,11 @@ keycloak:
   # ⚠️ 首次生效语义：master 引导仅 master realm 尚无 admin 时生效；realm 预置只在
   # 首次导入时种 credential——clean 部署（clean_before_install=true）必生效，复用
   # 旧 KC 数据不追溯（改口令须先清或走 KC 管理台）。
-  adminPassword: "sdp@12345"
+  # 2026-12-14 #9 收口：默认值移除（不再内置 sdp@12345）——extraEnv 与 realm
+  # 预置两处消费点均 required 化，未 --set 时 helm install 模板期直接失败
+  # （部署用例恒 --set keycloak.adminPassword=<sdp-platform-secrets 随机值>，
+  # 本地 helm template 冒烟须显式带值）。
+  adminPassword: ""
   image:
     # 可替换后端（与 basic chart 的 imageAddr 同级设计）：目标仓库不可达时整组覆盖，
     # 例 --set keycloak.image.repository=swr.cn-north-4.myhuaweicloud.com/<project>/keycloak
@@ -304,19 +330,21 @@ keycloak:
     # extraEnv 为 string，由 keycloakx 子 chart 经 tpl 渲染：该作用域 .Values 即本段
     # （keycloak.*），故引用 adminPassword 不带 keycloak. 前缀（父作用域才写 .Values.keycloak.adminPassword）。
     - name: KEYCLOAK_ADMIN_PASSWORD
-      value: {{ .Values.adminPassword | quote }}
+      value: {{ required "keycloak.adminPassword is required (master realm bootstrap admin + realm seed admin; no default since 2026-12-14)" .Values.adminPassword | quote }}
     - name: KC_HOSTNAME_STRICT
       value: "false"
     {{- if .Values.hostname }}
     - name: KC_HOSTNAME
       value: {{ .Values.hostname | quote }}
     {{- end }}
-  # 挂载项目 realm（templates/keycloak-realm-configmap.yaml）并在启动时导入。
+  # 挂载项目 realm（templates/keycloak-realm-secret.yaml，#9 收口：ConfigMap→Secret
+  # ——realm JSON 内嵌 adminPassword/backend client secret 明文，进 Secret 而非 CM
+  # 收窄 etcd/RBAC 暴露面）并在启动时导入。
   # extraVolumes/extraVolumeMounts 为 keycloakx 的 string 类型（经 tpl 注入 StatefulSet volumes/volumeMounts）。
   extraVolumes: |
     - name: sdp-realm-import
-      configMap:
-        name: sdp-keycloak-realm
+      secret:
+        secretName: sdp-keycloak-realm
     - name: keycloak-tls
       secret:
         secretName: hub-keycloak-tls

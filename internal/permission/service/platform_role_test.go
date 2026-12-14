@@ -68,7 +68,8 @@ func (s *stubRoleStore) Delete(id uuid.UUID) error {
 
 func (s *stubRoleStore) CountBindings(uuid.UUID) (int64, error) { return s.bindings, nil }
 
-var validActionsJSON = []byte(`["page:overview:view","org:manage"]`)
+// 白名单内的合法动作样本（#3 收口后 validActions 只放行词汇表动作 / scoped wildcard）。
+var validActionsJSON = []byte(`["console:overview:view","org:org:manage"]`)
 
 func TestPlatformRoleCreate_Validation(t *testing.T) {
 	cases := []struct {
@@ -184,7 +185,7 @@ func TestPlatformRoleUpdate(t *testing.T) {
 		store := newRole()
 		svc := NewPlatformRoleService(store)
 
-		next := []byte(`["user:manage"]`)
+		next := []byte(`["iam:user:manage"]`)
 		if err := svc.Update(id, &models.PlatformRole{Name: "new", Description: "d", Actions: next}); err != nil {
 			t.Fatalf("应通过，实际 %v", err)
 		}
@@ -257,4 +258,60 @@ func TestPlatformRoleDelete(t *testing.T) {
 			t.Fatalf("未执行删除：%v", store.deleted)
 		}
 	})
+}
+
+// --- 自定义角色动作白名单（#3 收口）---
+
+func TestValidActionsWhitelist(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{"exact vocabulary action", `["component:component:read"]`, true},
+		{"mixed exact + scoped wildcard", `["iam:user:manage","component:component:*"]`, true},
+		{"bare star is rejected", `["*"]`, false},
+		{"bare star mixed in is rejected", `["component:component:read","*"]`, false},
+		{"service segment wildcard is rejected", `["*:component:read"]`, false},
+		{"resource segment wildcard is rejected", `["component:*:read"]`, false},
+		{"unknown action is rejected", `["component:component:fly"]`, false},
+		{"two-segment legacy string is rejected", `["org:manage"]`, false},
+		{"unknown service is rejected", `["widget:widget:read"]`, false},
+		{"empty array is rejected", `[]`, false},
+		{"blank string is rejected", `["  "]`, false},
+		{"not an array is rejected", `{"a":1}`, false},
+		{"absent is rejected", ``, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := validActions([]byte(tc.raw)); got != tc.want {
+				t.Fatalf("validActions(%q) = %v, want %v", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+// 白名单收紧后，service 层入口同步拦裸 "*"（端到端防全权角色）。
+func TestPlatformRoleCreate_RejectsBareStarAction(t *testing.T) {
+	store := newStubRoleStore()
+	svc := NewPlatformRoleService(store)
+	err := svc.Create(&models.PlatformRole{Name: "god", Actions: []byte(`["*"]`)})
+	if err == nil {
+		t.Fatal("裸 * 必须在边缘拒绝，不得造成全权角色")
+	}
+	if len(store.created) != 0 {
+		t.Fatal("被拒角色不得入库")
+	}
+}
+
+func TestComponentRoleCreate_RejectsBareStarAction(t *testing.T) {
+	store := newStubComponentRoleStore()
+	svc := NewComponentRoleService(store)
+	err := svc.Create(&models.ComponentRole{Name: "god", Actions: []byte(`["*"]`)})
+	if err == nil {
+		t.Fatal("裸 * 必须在边缘拒绝，不得造成全权角色")
+	}
+	if len(store.created) != 0 {
+		t.Fatal("被拒角色不得入库")
+	}
 }

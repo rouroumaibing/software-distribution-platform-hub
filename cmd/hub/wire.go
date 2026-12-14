@@ -428,12 +428,14 @@ type runServiceDeps struct {
 	approvalPolicies runsvc.ApprovalPolicyStore
 	componentMeta    runsvc.ComponentMetaStore
 	rolloutStore     runsvc.RolloutSnapshotStore
-	envMeta          runsvc.EnvironmentMetaStore
-	production       runsvc.ProductionPolicy
-	artifacts        runsvc.ArtifactRegistry
-	vars             runsvc.VarSource
-	componentGuard   runsvc.ComponentGuard
-	notifySink       func(evt, subject, title, body string)
+	// approveTx：approve 双写事务化（#4 收口）。nil（单测/降级形态）保持旧顺序写。
+	approveTx      runsvc.ApproveTxCoordinator
+	envMeta        runsvc.EnvironmentMetaStore
+	production     runsvc.ProductionPolicy
+	artifacts      runsvc.ArtifactRegistry
+	vars           runsvc.VarSource
+	componentGuard runsvc.ComponentGuard
+	notifySink     func(evt, subject, title, body string)
 	// sweepGate 由协调框架装配方注入（Role()==master），nil = 无条件执行。
 	sweepGate    func() bool
 	settingStore platform.SettingStore
@@ -488,6 +490,9 @@ func wirePipelineRuntime(ctx context.Context, cfg *config.Config, deps runServic
 
 	if deps.sweepGate != nil {
 		runSvc.SetSweepGate(deps.sweepGate)
+	}
+	if deps.approveTx != nil {
+		runSvc.SetApproveTxCoordinator(deps.approveTx)
 	}
 
 	go runSvc.SweepPending(ctx)

@@ -175,8 +175,9 @@ func (h *AlertWebhookHandler) RegisterRoutes(g *gin.RouterGroup) {
 	g.POST("/alerts/webhook", h.Ingest)
 }
 
-// authorize checks the optional shared token：Authorization: Bearer 或 ?token=。
-// token 未配置 = 放行（装配侧已启动告警）。
+// authorize checks the shared token：Authorization: Bearer 或 ?token=。
+// #6 收口后 token 为空时路由整体不挂载（main.go fail-closed），handler 侧
+// 空 token 放行分支只是防御性兜底，正常装配不可达。
 func (h *AlertWebhookHandler) authorize(c *gin.Context) bool {
 	if h.token == "" {
 		return true

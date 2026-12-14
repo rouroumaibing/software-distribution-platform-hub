@@ -165,7 +165,18 @@ func (h *PipelineRunHandler) ListAll(c *gin.Context) {
 	if assignee != "" {
 		subject, _ = middleware.CurrentSubject(c)
 	}
-	items, total, err := h.svc.ListAll(p, c.Query("phase"), componentID, createdAfter, c.Query("triggeredBy"), assignee, subject)
+	// 组织可见域（#2 收口）：ResolveOrgScope 已把主体的可见 org 集合注入 ctx。
+	// 平台管理员（OrgScopeAll）= nil 即不过滤；普通用户 = 其 org id 集合
+	// （空集 = 空列表）；中间件未挂载（装配遗漏）= fail closed 空可见域。
+	var orgIDs []uuid.UUID
+	if !middleware.OrgScopeAll(c) {
+		ids, ok := middleware.OrgScopeIDs(c)
+		if !ok {
+			ids = []uuid.UUID{}
+		}
+		orgIDs = ids
+	}
+	items, total, err := h.svc.ListAll(p, c.Query("phase"), componentID, orgIDs, createdAfter, c.Query("triggeredBy"), assignee, subject)
 	if err != nil {
 		common.Fail(c, http.StatusInternalServerError, err)
 		return

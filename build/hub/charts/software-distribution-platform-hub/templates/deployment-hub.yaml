@@ -66,8 +66,8 @@ spec:
               value: {{ .Values.auth.loginModeSeed | default "default" | quote }}
             # hub 以 sdp-backend service account 调 Keycloak Admin API（org 载体组预置
             # + BFF 登录 + 目录代理）。Secret 引用变体（生产）：adminClientSecretRef.name
-            # 非空时经 Secret 注入；明文分支保留 fail-closed required。⚠️ realm CM
-            # （keycloak-realm-configmap.yaml）仍消费明文 adminClientSecret 字面量
+            # 非空时经 Secret 注入；明文分支保留 fail-closed required。⚠️ realm Secret
+            # （keycloak-realm-secret.yaml）仍消费明文 adminClientSecret 字面量
             # （--import-realm 只读 JSON），ref 模式下部署方须同时给同值作首导字面量。
             - name: KEYCLOAK_ADMIN_CLIENT_SECRET
               {{- if .Values.auth.adminClientSecretRef.name }}
@@ -98,6 +98,28 @@ spec:
               {{- else }}
               value: {{ .Values.credentialEncryptionKey | default "" | quote }}
               {{- end }}
+            {{- if .Values.alertIngest.enabled }}
+            # 告警 ingestion 共享 token（#6 收口）：hub 侧 fail-closed（空 token 不挂载
+            # 路由）；chart 侧 enabled=true 时两通道全空直接模板失败——免 JWT 端点
+            # 不允许无门。token 生成与 Alertmanager http_config 接线由部署方完成
+            # （openssl rand -base64 32，两端同值）。
+            - name: HUB_ALERT_WEBHOOK_TOKEN
+              {{- if .Values.alertIngest.tokenRef.name }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.alertIngest.tokenRef.name }}
+                  key: {{ .Values.alertIngest.tokenRef.key | default "alert-webhook-token" }}
+              {{- else }}
+              value: {{ required "alertIngest.enabled=true requires alertIngest.token or alertIngest.tokenRef.name (JWT-free endpoint must not exist un-gated)" .Values.alertIngest.token | quote }}
+              {{- end }}
+            {{- end }}
+            {{- if .Values.rateLimit.rps }}
+            # 登录限流（#5 收口）：纵深/整形定位，per-replica 内存令牌桶（burst 由
+            # hub 按 2*rps+1 派生）；治根=KC realm 爆破防护（realm 预置已开）。
+            # 0/缺省 = 不渲染 = 关闭。
+            - name: HUB_RATE_LIMIT_RPS
+              value: {{ .Values.rateLimit.rps | quote }}
+            {{- end }}
             {{- if .Values.gatewayRoute.enabled }}
             # hub 后端以 TLS 提供（与 console 一致）：Envoy Gateway 经 BackendTLSPolicy
             # 用 hub-tls 的 ca.crt 校验 hub 证书；HUB_ADDR 仍 :8080，但走 TLS。

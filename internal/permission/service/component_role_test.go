@@ -239,7 +239,7 @@ func TestComponentRoleUpdate(t *testing.T) {
 		store := newCustom()
 		svc := NewComponentRoleService(store)
 
-		next := []byte(`["component:editor"]`)
+		next := []byte(`["component:component:update"]`)
 		if err := svc.Update(id, &models.ComponentRole{Name: "new", Description: "d", Actions: next}); err != nil {
 			t.Fatalf("应通过，实际 %v", err)
 		}

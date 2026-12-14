@@ -92,7 +92,7 @@ type PipelineRunStore interface {
 	// triggeredBy 支持运行中心触发人筛选（console P2，2026-10-08）。
 	// assignee="me"（subject=token sub）按审批中心同一身份谓词筛"待我审批"（N-2 收口，
 	// plans/ASSIGNEE-ME-PENDING-APPROVAL-2026-12-09.md §4.1）。
-	FindAll(p common.Pagination, phase string, componentID uuid.UUID, createdAfter *time.Time, triggeredBy, assignee, subject string) ([]models.PipelineRun, int64, error)
+	FindAll(p common.Pagination, phase string, componentID uuid.UUID, orgIDs []uuid.UUID, createdAfter *time.Time, triggeredBy, assignee, subject string) ([]models.PipelineRun, int64, error)
 	// FindTimedOut returns non-terminal runs whose timeout has elapsed as of
 	// now (O-39): timeout_seconds>0 AND COALESCE(start_time, created_at) +
 	// timeout_seconds has passed. Used by SweepRunTimeouts.
@@ -265,6 +265,9 @@ type PipelineRunService struct {
 	pendingDeliverIntvl time.Duration
 	deliveryLostTimeout time.Duration
 	rolloutStore        RolloutSnapshotStore
+	// approveTx 为 nil 时（单测/未装配形态）Approve 保持旧的两段顺序写；
+	// 生产装配注入 GormApproveTxCoordinator 后，双写同事务（#4 收口）。
+	approveTx ApproveTxCoordinator
 
 	// sweepGate 为 nil 时后台扫描无条件执行（单实例 / 双集群开关关闭）。
 	// 启用协调框架时由装配方注入 Role()==master 判断：扫描是唯一执行者
@@ -291,6 +294,20 @@ func (s *PipelineRunService) SetRolloutStore(st RolloutSnapshotStore) { s.rollou
 // SetEnvironmentMetaStore is kept for existing test fixtures. Production
 // wiring uses PipelineRunOptions.EnvironmentAttributionEnabled.
 func (s *PipelineRunService) SetEnvironmentMetaStore(st EnvironmentMetaStore) { s.environmentMeta = st }
+
+// ApproveTxCoordinator runs the approve dual-write (dispatch job enqueue +
+// approval record terminal state) inside ONE database transaction (#4 收口)。
+// 旧路径两写独立：审批记录写失败仅 Warn，决策已入队而记录停留 Pending ——
+// "Approved-but-ungranted" 的可重试窗口。事务化后任一写失败整体回滚，
+// 决策未被接受，客户端重试即从头走。真实装配 = *gorm.DB.Transaction 重建
+// 两个 tx 作用域 repo；单测用同步执行 fn 的 fake 覆盖顺序语义。
+type ApproveTxCoordinator interface {
+	WithinApprovalTx(fn func(jobs DispatchJobStore, approvals PipelineApprovalStore) error) error
+}
+
+// SetApproveTxCoordinator wires the coordinator. nil (default) keeps the
+// legacy sequential writes.
+func (s *PipelineRunService) SetApproveTxCoordinator(c ApproveTxCoordinator) { s.approveTx = c }
 
 // NewPipelineRunServiceWithOptions builds a service from one explicit policy
 // bundle. Each enabled switch must carry its dependency; disabled switches
@@ -852,31 +869,70 @@ func (s *PipelineRunService) Approve(ctx context.Context, pipelineID, runID uuid
 	// The decision rides the durable dispatch queue: enqueueing IS the
 	// acceptance point. A command landing on a connection-less replica waits
 	// in Postgres and the connection-owning replica's pump delivers it, so
-	// there is no ErrRunnerOffline path left to lose a decision to. The audit
-	// write below can proceed immediately: the job, not the WebSocket, is the
-	// delivery contract.
-	if err := s.enqueueControlJob(ctx, run, models.DispatchKindApprove, payload); err != nil {
-		return err
+	// there is no ErrRunnerOffline path left to lose a decision to.
+	raw, merr := json.Marshal(payload)
+	if merr != nil {
+		return fmt.Errorf("marshal approve payload: %w", merr)
 	}
-	if s.approvalRepo != nil {
-		if pa, perr := s.approvalRepo.GetByRunAndTask(runID, tr.ID); perr == nil && pa != nil && pa.Status == "Pending" {
-			now := time.Now()
-			if approved {
-				pa.Status = "Approved"
-			} else {
-				pa.Status = "Rejected"
+	job := &models.DispatchJob{
+		PipelineRunID: run.ID,
+		TargetID:      run.TargetID,
+		Payload:       datatypes.JSON(raw),
+		State:         models.DispatchJobPending,
+		Kind:          models.DispatchKindApprove,
+	}
+
+	// 双写事务化（#4 收口）：job 入队 + 审批记录置终态在同一事务内提交。
+	// 事务提交后才做本副本持连时的立即投递（best-effort，失败由 pump 兜底）——
+	// 投递在事务外，回滚不会留下"已投递但无 job"的孤儿命令。
+	if s.approveTx != nil {
+		if err := s.approveTx.WithinApprovalTx(func(jobs DispatchJobStore, approvals PipelineApprovalStore) error {
+			if err := jobs.Create(job); err != nil {
+				return fmt.Errorf("enqueue approve job: %w", err)
 			}
-			pa.Approver = approver
-			pa.DecidedAt = &now
-			if uerr := s.approvalRepo.Update(pa); uerr != nil {
-				// Audit write after a successful relay — log, don't fail the
-				// decision the runner already accepted.
-				applog.Warnf("approval: audit write after relay failed for run %s task %q: %v", runID, taskName, uerr)
+			return s.recordApprovalDecision(approvals, runID, tr.ID, taskName, approved, approver)
+		}); err != nil {
+			return err
+		}
+	} else {
+		// 未装配协调器（单测 / 降级形态）：保持旧的两段顺序写。
+		if err := s.dispatchRepo.Create(job); err != nil {
+			return fmt.Errorf("enqueue approve job: %w", err)
+		}
+		if s.approvalRepo != nil {
+			if err := s.recordApprovalDecision(s.approvalRepo, runID, tr.ID, taskName, approved, approver); err != nil {
+				applog.Warnf("approval: audit write after relay failed for run %s task %q: %v", runID, taskName, err)
 			}
+		}
+	}
+	if s.dispatcher.HasLocalConn(run.TargetID) {
+		if derr := s.tryDeliver(ctx, job.ID); derr != nil {
+			applog.Infof("run: immediate approve delivery for run %s deferred (pump/drain will retry): %v", runID, derr)
 		}
 	}
 	applog.Infof("run: approval decision dispatched for run %s task %q approved=%v by %s", runID, taskName, approved, approver)
 	return nil
+}
+
+// recordApprovalDecision stamps the terminal state onto the Pending approval
+// row (DATA-MODEL §7.4). Best-effort on the legacy path; on the tx path its
+// failure rolls the whole decision back (the job is the delivery contract,
+// the row is the audit trail — neither survives half-applied).
+func (s *PipelineRunService) recordApprovalDecision(approvals PipelineApprovalStore, runID, taskRunID uuid.UUID, taskName string, approved bool, approver string) error {
+	pa, perr := approvals.GetByRunAndTask(runID, taskRunID)
+	if perr != nil || pa == nil || pa.Status != "Pending" {
+		// 无审批记录（broker-only fallback）或已非 Pending：job 照发，记录不动。
+		return nil
+	}
+	now := time.Now()
+	if approved {
+		pa.Status = "Approved"
+	} else {
+		pa.Status = "Rejected"
+	}
+	pa.Approver = approver
+	pa.DecidedAt = &now
+	return approvals.Update(pa)
 }
 
 // ControlRollout relays an operator's progressive-delivery command (pause /
@@ -937,14 +993,22 @@ func (s *PipelineRunService) ListByPipeline(pipelineID uuid.UUID, p common.Pagin
 // 审批中心同一身份谓词（assigneePendingClause）筛"待我审批"的运行 —— subject 只从
 // 认证上下文来，handler 已保证 assignee ∈ {"", "me"}，这里再守一道（plans/
 // ASSIGNEE-ME-PENDING-APPROVAL-2026-12-09.md §4.1）。
-func (s *PipelineRunService) ListAll(p common.Pagination, phase string, componentID uuid.UUID, createdAfter *time.Time, triggeredBy, assignee, subject string) ([]models.PipelineRun, int64, error) {
+//
+// orgIDs 是组织可见域（#2 收口）：nil = 平台管理员全量；非 nil 时按
+// pipeline_runs.org_id IN 过滤（反规范化字段有索引），空集 = 无可见运行
+// ——归属解析失败的存量 run（org_id NULL）对普通用户不可见（D6）。
+func (s *PipelineRunService) ListAll(p common.Pagination, phase string, componentID uuid.UUID, orgIDs []uuid.UUID, createdAfter *time.Time, triggeredBy, assignee, subject string) ([]models.PipelineRun, int64, error) {
 	if assignee != "" && assignee != "me" {
 		return nil, 0, fmt.Errorf("assignee 只支持 me")
 	}
 	if assignee == "me" && subject == "" {
 		return nil, 0, fmt.Errorf("assignee=me 须携带登录主体")
 	}
-	return s.repo.FindAll(p, phase, componentID, createdAfter, triggeredBy, assignee, subject)
+	// 空可见域短路：不打 DB，直接空页。
+	if orgIDs != nil && len(orgIDs) == 0 {
+		return nil, 0, nil
+	}
+	return s.repo.FindAll(p, phase, componentID, orgIDs, createdAfter, triggeredBy, assignee, subject)
 }
 
 func (s *PipelineRunService) ListTasks(runID uuid.UUID) ([]models.TaskRun, error) {

@@ -19,6 +19,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 
 	_ "github.com/rouroumaibing/software-distribution-platform-hub/docs"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/health"
@@ -411,6 +412,7 @@ func main() {
 		approvalPolicies: approvalRepo,
 		componentMeta:    componentMeta,
 		rolloutStore:     rolloutRunRepo,
+		approveTx:        gormApproveTxCoordinator{db: gdb},
 		envMeta:          &environmentMetaResolver{envRepo: envRepo},
 		production:       envRepo,
 		artifacts:        artifactSvc,
@@ -717,6 +719,11 @@ func main() {
 		{Method: http.MethodPut, Path: "/api/v1/tasks/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourceTask, Param: "id"},
 		{Method: http.MethodDelete, Path: "/api/v1/tasks/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourceTask, Param: "id"},
 		{Method: http.MethodDelete, Path: "/api/v1/variable-group-bindings/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionComponentUpdate, Resource: middleware.ResourceVarBinding, Param: "id"},
+		// #7 收口：制品删除是 console 面向动作，不适用 RunnerFlowWhitelist 的
+		// 机器流豁免（上传/消费/扫描回写是 runner 通道，删除是人在删）。权限点
+		// 复用 component:component:delete（种子实况：component-admin 有、
+		// component-editor 无；平台 admin 走 /admin 绑定）。
+		{Method: http.MethodDelete, Path: "/api/v1/artifacts/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionComponentDelete, Resource: middleware.ResourceArtifact, Param: "id"},
 	}
 	api.Use(middleware.DomainWriteGuard(bindingSvc, bindingSvc, domainLocator, xr, resourceOwnershipSvc, orgRepo, domainRules))
 
@@ -872,13 +879,15 @@ func main() {
 	scoped.PUT("/notifications/subscription", notificationHandler.PutSubscription)
 
 	// §2.4 第二档：Alertmanager 告警 ingestion 端点。免 JWT（挂根引擎 pre-auth
-	// 组，先例 = /api/v1/auth）；可选共享 token 门（空 = 不校验，启动告警——
-	// 公网暴露时必须配置 HUB_ALERT_WEBHOOK_TOKEN）。
-	notification.NewAlertWebhookHandler(alertIngester, cfg.AlertWebhookToken).
-		RegisterRoutes(r.Group("/api/v1"))
+	// 组，先例 = /api/v1/auth）。#6 收口 fail-closed：共享 token 门
+	// （HUB_ALERT_WEBHOOK_TOKEN）未配置 = 路由不挂载——免 JWT 端点不带门不允许
+	// 存在；未配置告警推送的部署零损失，配置的部署必然两端一起设（chart 侧
+	// alertIngest.enabled=true 时 token/tokenRef 模板期 required）。
 	if cfg.AlertWebhookToken == "" {
-		applog.Warnf("notify: HUB_ALERT_WEBHOOK_TOKEN 未配置——/api/v1/alerts/webhook 免 JWT 且无共享 token 门，仅限内网/测试使用")
+		applog.Warnf("notify: HUB_ALERT_WEBHOOK_TOKEN 未配置——/api/v1/alerts/webhook 不挂载（fail-closed：免 JWT 端点必须带共享 token 门）")
 	} else {
+		notification.NewAlertWebhookHandler(alertIngester, cfg.AlertWebhookToken).
+			RegisterRoutes(r.Group("/api/v1"))
 		applog.Infof("notify: alert ingestion endpoint enabled with shared token gate")
 	}
 	// §6.4 个人访问令牌：任何登录用户管理自己的令牌（无净新增权限动作）。
@@ -889,21 +898,27 @@ func main() {
 	scoped.POST("/pipelines/:id/runs", wrap(middleware.ResourcePipeline, "id", permmodels.ActionPipelineTrigger, pipelineRunHandler.Trigger)...)
 	scoped.GET("/pipelines/:id/runs", wrap(middleware.ResourcePipeline, "id", permmodels.ActionComponentRead, pipelineRunHandler.ListByPipeline)...)
 	// 全局运行列表（运行中心）：跨 pipeline 巡视，支持 ?phase= 过滤。
-	scoped.GET("/runs", pipelineRunHandler.ListAll)
-	scoped.GET("/runs/:id", pipelineRunHandler.Get)
-	scoped.GET("/runs/:id/tasks", pipelineRunHandler.ListTasks)
-	scoped.GET("/runs/:id/progress", pipelineRunHandler.Progress)
+	// 组织可见域（#2 收口）：普通用户只看本人所属组织的运行（orgIDs 由
+	// ResolveOrgScope 注入 ctx，service ListAll 落 org_id IN 过滤）；平台
+	// 管理员（iam:user:manage，/admin L1 同款）全量可查。
+	scoped.GET("/runs", middleware.ResolveOrgScope(bindingSvc, permmodels.ActionUserManage, orgRepo), pipelineRunHandler.ListAll)
+	// 详情/日志/进度类读端点（#2 收口）：与 /pipelines/:id/runs 的 GET 门同一
+	// 语义 —— run 经 permLocator 解析到拥有它的组件，走 §4 两段链
+	// （resource_ownership 归属 + component:component:read）。
+	scoped.GET("/runs/:id", wrap(middleware.ResourceRun, "id", permmodels.ActionComponentRead, pipelineRunHandler.Get)...)
+	scoped.GET("/runs/:id/tasks", wrap(middleware.ResourceRun, "id", permmodels.ActionComponentRead, pipelineRunHandler.ListTasks)...)
+	scoped.GET("/runs/:id/progress", wrap(middleware.ResourceRun, "id", permmodels.ActionComponentRead, pipelineRunHandler.Progress)...)
 	// DATA-MODEL §6.5 确认新增：阶段级进度卡（derive-on-read 聚合）。
-	scoped.GET("/runs/:id/stage-progress", pipelineRunHandler.StageProgress)
-	scoped.GET("/runs/:id/log", pipelineRunHandler.GetLogs)
+	scoped.GET("/runs/:id/stage-progress", wrap(middleware.ResourceRun, "id", permmodels.ActionComponentRead, pipelineRunHandler.StageProgress)...)
+	scoped.GET("/runs/:id/log", wrap(middleware.ResourceRun, "id", permmodels.ActionComponentRead, pipelineRunHandler.GetLogs)...)
 	// 运行级日志 SSE（ui-12 §5.5 / N-27）：回放历史 + 轮询增量，run 终态关闭。
-	scoped.GET("/runs/:id/log/stream", pipelineRunHandler.StreamLogs)
+	scoped.GET("/runs/:id/log/stream", wrap(middleware.ResourceRun, "id", permmodels.ActionComponentRead, pipelineRunHandler.StreamLogs)...)
 	// 进度 SSE（PERFORMANCE-100X P-1）：回放当前快照 + 变化推送，终态关闭；
 	// 轮询端点 /runs/:id/progress 保留为降级兜底。
-	scoped.GET("/runs/:id/progress/stream", pipelineRunHandler.StreamProgress)
-	scoped.GET("/runs/:id/tasks/:name/log", pipelineRunHandler.GetLogs)
+	scoped.GET("/runs/:id/progress/stream", wrap(middleware.ResourceRun, "id", permmodels.ActionComponentRead, pipelineRunHandler.StreamProgress)...)
+	scoped.GET("/runs/:id/tasks/:name/log", wrap(middleware.ResourceRun, "id", permmodels.ActionComponentRead, pipelineRunHandler.GetLogs)...)
 	scoped.POST("/pipelines/:id/runs/:runId/tasks/:taskName/decision", wrap(middleware.ResourcePipeline, "id", permmodels.ActionApprovalApprove, pipelineRunHandler.Approve)...)
-	scoped.POST("/runs/:id/tasks/:name/rollout", pipelineRunHandler.ControlRollout)
+	scoped.POST("/runs/:id/tasks/:name/rollout", wrap(middleware.ResourceRun, "id", permmodels.ActionPipelineTrigger, pipelineRunHandler.ControlRollout)...)
 	// 重派发：把卡在 Pending 的 run 重新投递给当前在线的 runner。
 	scoped.POST("/runs/:id/redispatch", wrap(middleware.ResourceRun, "id", permmodels.ActionPipelineTrigger, pipelineRunHandler.Redispatch)...)
 	// 取消运行：停掉 Pending/Running/WaitingApproval 的 run（Runner 置 Cancelled
@@ -982,6 +997,105 @@ func main() {
 	if cfg.SwaggerEnabled {
 		r.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
 		applog.Infof("hub: swagger UI enabled at %s/swagger/index.html", cfg.Addr)
+	}
+
+	// 守卫组（scoped / platformGroup / auditGroup / agentOpApprovalGroup）的
+	// 全部非安全方法路由模板——各组自带权限中间件（wrap 两段链 /
+	// RequirePlatformPermission / RequireAuditAccess / ops:manage），不经
+	// DomainWriteGuard 规则表。census 反向断言保证每个条目真实存在于引擎，
+	// 新增守卫组写路由漏登此处即启动失败——本表不是注释型文档（#8 收口）。
+	guardedRoutes := []middleware.RouteKey{
+		// —— scoped：通知/令牌（用户自态）/ 运行与流水线（wrap 两段链）
+		{Method: http.MethodPost, Path: "/api/v1/notifications/read-mark"},
+		{Method: http.MethodPut, Path: "/api/v1/notifications/subscription"},
+		{Method: http.MethodPost, Path: "/api/v1/me/tokens"},
+		{Method: http.MethodDelete, Path: "/api/v1/me/tokens/:id"},
+		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/runs"},
+		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/runs/:runId/tasks/:taskName/decision"},
+		{Method: http.MethodPost, Path: "/api/v1/runs/:id/tasks/:name/rollout"},
+		{Method: http.MethodPost, Path: "/api/v1/runs/:id/redispatch"},
+		{Method: http.MethodPost, Path: "/api/v1/runs/:id/cancel"},
+		{Method: http.MethodPost, Path: "/api/v1/runs/:id/tasks/:name/rerun"},
+		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/triggers"},
+		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/triggers-preview"},
+		{Method: http.MethodPut, Path: "/api/v1/pipelines/:id/triggers/:triggerId"},
+		{Method: http.MethodDelete, Path: "/api/v1/pipelines/:id/triggers/:triggerId"},
+		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/triggers/:triggerId/rotate"},
+		{Method: http.MethodPut, Path: "/api/v1/components/:id/approval-policies"},
+		{Method: http.MethodPost, Path: "/api/v1/components/:id/dependencies"},
+		{Method: http.MethodDelete, Path: "/api/v1/components/:id/dependencies"},
+		{Method: http.MethodPut, Path: "/api/v1/components/:id/configs/:key"},
+		{Method: http.MethodDelete, Path: "/api/v1/components/:id/configs/:key"},
+		{Method: http.MethodPost, Path: "/api/v1/components/:id/config-versions/:version/rollback"},
+		{Method: http.MethodPost, Path: "/api/v1/components/:id/variable-group-bindings"},
+		// —— platformGroup：平台设置 / 权限管理面（RequirePlatformPermission user:manage）
+		{Method: http.MethodPut, Path: "/api/v1/platform/settings/change-window"},
+		{Method: http.MethodPut, Path: "/api/v1/platform/settings/agent-op-approval-timeout"},
+		{Method: http.MethodPut, Path: "/api/v1/platform/settings/object-storage"},
+		{Method: http.MethodPost, Path: "/api/v1/platform/settings/object-storage/test"},
+		{Method: http.MethodPost, Path: "/api/v1/components/:id/role-bindings"},
+		{Method: http.MethodDelete, Path: "/api/v1/role-bindings/:id"},
+		{Method: http.MethodPost, Path: "/api/v1/platform-roles"},
+		{Method: http.MethodPut, Path: "/api/v1/platform-roles/:id"},
+		{Method: http.MethodDelete, Path: "/api/v1/platform-roles/:id"},
+		{Method: http.MethodPost, Path: "/api/v1/platform-role-bindings"},
+		{Method: http.MethodDelete, Path: "/api/v1/platform-role-bindings/:id"},
+		{Method: http.MethodDelete, Path: "/api/v1/orgs/:id"},
+		{Method: http.MethodPost, Path: "/api/v1/org-memberships"},
+		{Method: http.MethodDelete, Path: "/api/v1/org-memberships/:id"},
+		{Method: http.MethodPost, Path: "/api/v1/component-roles"},
+		{Method: http.MethodPut, Path: "/api/v1/component-roles/:id"},
+		{Method: http.MethodDelete, Path: "/api/v1/component-roles/:id"},
+		{Method: http.MethodPut, Path: "/api/v1/resource-ownership"},
+		{Method: http.MethodDelete, Path: "/api/v1/resource-ownership"},
+		{Method: http.MethodPut, Path: "/api/v1/role-api-mappings"},
+		{Method: http.MethodDelete, Path: "/api/v1/role-api-mappings/:id"},
+		{Method: http.MethodPost, Path: "/api/v1/permission-requests"},
+		{Method: http.MethodPost, Path: "/api/v1/permission-requests/:id/approve"},
+		{Method: http.MethodPost, Path: "/api/v1/permission-requests/:id/reject"},
+		{Method: http.MethodPost, Path: "/api/v1/keycloak/users"},
+		{Method: http.MethodPut, Path: "/api/v1/keycloak/users/:id"},
+		{Method: http.MethodPut, Path: "/api/v1/keycloak/users/:id/password"},
+		{Method: http.MethodDelete, Path: "/api/v1/keycloak/users/:id"},
+		{Method: http.MethodPost, Path: "/api/v1/keycloak/groups"},
+		{Method: http.MethodDelete, Path: "/api/v1/keycloak/groups/:id"},
+		{Method: http.MethodPut, Path: "/api/v1/keycloak/groups/:id/members/:userId"},
+		{Method: http.MethodDelete, Path: "/api/v1/keycloak/groups/:id/members/:userId"},
+		{Method: http.MethodPost, Path: "/api/v1/users"},
+		{Method: http.MethodDelete, Path: "/api/v1/users/:id"},
+		{Method: http.MethodPost, Path: "/api/v1/organizations/:org/groups"},
+		{Method: http.MethodPost, Path: "/api/v1/organizations/:org/groups/:group/users/:userId"},
+		{Method: http.MethodDelete, Path: "/api/v1/organizations/:org/groups/:group/users/:userId"},
+		{Method: http.MethodDelete, Path: "/api/v1/organizations/:org/groups/:group"},
+		{Method: http.MethodPost, Path: "/api/v1/identityprovider"},
+		{Method: http.MethodPut, Path: "/api/v1/identityprovider/:alias"},
+		{Method: http.MethodDelete, Path: "/api/v1/identityprovider/:alias"},
+		{Method: http.MethodPut, Path: "/api/v1/login"},
+		{Method: http.MethodPost, Path: "/api/v1/cluster-permissions"},
+		{Method: http.MethodPost, Path: "/api/v1/cluster-permissions/:id/revoke"},
+		{Method: http.MethodDelete, Path: "/api/v1/cluster-permissions/:id"},
+		// coordination drain 条件挂载（coord 未启用时引擎上无此路由，登记也须
+		// 条件化——census 双向断言会抓无条件登记造成的 dangling），见下方 append。
+		// —— agentOpApprovalGroup：自升级审批（RequirePlatformPermission ops:manage）
+		{Method: http.MethodPost, Path: "/api/v1/agent-ops/:id/approve"},
+		{Method: http.MethodPost, Path: "/api/v1/agent-ops/:id/reject"},
+	}
+	if coord != nil {
+		// 与上方 `if coord != nil` 的 AdminHandler 挂载点保持同一条件。
+		guardedRoutes = append(guardedRoutes,
+			middleware.RouteKey{Method: http.MethodPost, Path: "/api/v1/admin/coordination/drain"})
+	}
+	// #8 收口：fail-open 契约的机械对账（启动期 fail-fast）。所有 /api/v1
+	// 写路由必须命中「规则表 ∪ RunnerFlowWhitelist ∪ 守卫组 ∪ 显式 pre-auth 面」。
+	// 显式 pre-auth 面各有独立门、刻意不经 JWT+RBAC：
+	//   /api/v1/auth/          —— BFF 登录端点（setupBFFAuth，未认证才会调）；
+	//   /api/v1/storage/       —— 制品存储签名 URL 通道（机器流，HMAC 自校验）；
+	//   /api/v1/alerts/webhook —— 告警 ingestion（配置了 HUB_ALERT_WEBHOOK_TOKEN 才挂载）；
+	//   webhooks/pipeline-triggers/:triggerId —— 外部触发 webhook（自带触发凭据）。
+	extra := []string{"/api/v1/auth/", "/api/v1/storage/", "/api/v1/alerts/webhook"}
+	if err := middleware.AssertMutationCoverage(r, domainRules, middleware.RunnerFlowWhitelist, guardedRoutes,
+		extra, []string{"/api/v1/webhooks/pipeline-triggers/:triggerId"}); err != nil {
+		applog.Fatalf("hub: %v", err)
 	}
 
 	// --- graceful startup / shutdown --------------------------------------
@@ -1109,6 +1223,21 @@ func (r *componentMetaResolver) ResolveComponentOrg(pipelineID uuid.UUID) (uuid.
 		return uuid.Nil, uuid.Nil, err
 	}
 	return p.ComponentID, orgID, nil
+}
+
+// gormApproveTxCoordinator implements runsvc.ApproveTxCoordinator (#4 收口)：
+// 把 approve 双写（dispatch job 入队 + 审批记录置终态）包进同一 *gorm.DB
+// 事务——两个 store 同一 gdb，事务内在 tx 上重建各自的作用域 repo。任一写
+// 失败整体回滚，决策未接受，客户端重试即从头走（消灭 Approved-but-ungranted
+// 窗口）。放在组合根：run service 保持只依赖自己的窄接口。
+type gormApproveTxCoordinator struct {
+	db *gorm.DB
+}
+
+func (c gormApproveTxCoordinator) WithinApprovalTx(fn func(runsvc.DispatchJobStore, runsvc.PipelineApprovalStore) error) error {
+	return c.db.Transaction(func(tx *gorm.DB) error {
+		return fn(runrepo.NewDispatchJobRepository(tx), runrepo.NewPipelineApprovalRepository(tx))
+	})
 }
 
 // environmentMetaResolver implements runsvc.EnvironmentMetaStore: it maps the

@@ -32,6 +32,9 @@ import (
 // the table passes through. The table is the SSOT of "which bare writes are
 // closed"; the whitelist below records what stays open this round and why.
 // Closing new routes = adding one table line in cmd/hub/main.go.
+// 机械对账（#8 收口）：cmd/hub/main.go 启动期跑 middleware.AssertMutationCoverage
+// ——每条 /api/v1 写路由必须命中「规则表 ∪ 白名单 ∪ guardedRoutes ∪ pre-auth 面」，
+// 漏登即拒绝启动（fail-fast），本契约不再是注释型文档。
 
 // DomainRule kinds.
 const (

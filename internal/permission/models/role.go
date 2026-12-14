@@ -56,6 +56,55 @@ const (
 	ActionEnvironmentCreate   = "environment:environment:create" // 平台级环境接入（尚未接线，预留）
 )
 
+// allActions 枚举 §7 词汇表全量动作 —— 自定义角色动作白名单的唯一来源
+// （#3 收口）：新增动作常量后在此登记一行，validActions 校验自动覆盖。
+var allActions = []string{
+	ActionComponentRead,
+	ActionComponentUpdate,
+	ActionComponentDelete,
+	ActionComponentCreate,
+	ActionComponentManage,
+	ActionPipelineRead,
+	ActionPipelineTrigger,
+	ActionPipelineCreate,
+	ActionPipelineUpdate,
+	ActionPipelineDelete,
+	ActionApprovalApprove,
+	ActionConfigRead,
+	ActionConfigUpdate,
+	ActionArtifactRead,
+	ActionArtifactDownload,
+	ActionPageOverviewView,
+	ActionPageServicetreeView,
+	ActionPageSettingsView,
+	ActionOrgManage,
+	ActionUserManage,
+	ActionOpsManage,
+	ActionEnvironmentCreate,
+}
+
+// KnownActions returns the set of exact vocabulary actions.
+func KnownActions() map[string]struct{} {
+	out := make(map[string]struct{}, len(allActions))
+	for _, a := range allActions {
+		out[a] = struct{}{}
+	}
+	return out
+}
+
+// KnownActionScopes returns the set of "service:resource" pairs the vocabulary
+// covers, so a scoped wildcard ("component:component:*") can be validated
+// against known service/resource segments without a second registry.
+func KnownActionScopes() map[string]struct{} {
+	out := make(map[string]struct{}, len(allActions))
+	for _, a := range allActions {
+		if i := strings.LastIndexByte(a, ':'); i > 0 {
+			out[a[:i]] = struct{}{}
+		}
+	}
+	return out
+}
+
 // MatchAction reports whether a granted action satisfies a requested
 // permission point. Both sides are service:resource:action triples; a granted
 // segment may be `*` (matches any value), and the bare granted string "*"

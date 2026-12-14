@@ -53,11 +53,16 @@ func (r *PipelineRunRepository) PipelineIDOf(ctx context.Context, runID uuid.UUI
 // 「最近运行」一列需要"该组件下所有流水线的运行，按时间倒序取头几条"，一次查询
 // 就能在客户端按 pipeline_id 分组取最新，避免对每条流水线各发一次请求（N+1）。
 // JOIN 而非 EXISTS：两张表都是软删，JOIN 与既有聚合查询保持同一写法。
-func (r *PipelineRunRepository) FindAll(p common.Pagination, phase string, componentID uuid.UUID, createdAfter *time.Time, triggeredBy, assignee, subject string) ([]models.PipelineRun, int64, error) {
+func (r *PipelineRunRepository) FindAll(p common.Pagination, phase string, componentID uuid.UUID, orgIDs []uuid.UUID, createdAfter *time.Time, triggeredBy, assignee, subject string) ([]models.PipelineRun, int64, error) {
 	return r.List(p, func(db *gorm.DB) *gorm.DB {
 		if componentID != uuid.Nil {
 			db = db.Joins("JOIN pipelines p ON p.id = pipeline_runs.pipeline_id").
 				Where("p.component_id = ? AND p.deleted_at IS NULL", componentID)
+		}
+		// 组织可见域（#2 收口）：反规范化 org_id 有索引，直接 IN 过滤无 JOIN。
+		// nil = 平台管理员全量；空集已由 service 层短路，不会到达这里。
+		if len(orgIDs) > 0 {
+			db = db.Where("pipeline_runs.org_id IN ?", orgIDs)
 		}
 		if phase != "" {
 			db = db.Where("pipeline_runs.phase = ?", phase)
