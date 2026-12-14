@@ -146,7 +146,7 @@ func RequireAuditAccess(platformChecker PlatformPermissionChecker, checker Permi
 			c.Abort()
 			return
 		}
-		allowed, err := platformChecker.HasPlatformPermission(nil, subject, CurrentGroups(c), models.ActionUserManage)
+		allowed, err := platformChecker.HasPlatformPermission(nil, subject, AuthzGroups(c), models.ActionUserManage)
 		if err != nil {
 			common.Fail(c, http.StatusInternalServerError, err)
 			c.Abort()
@@ -169,7 +169,7 @@ func RequireAuditAccess(platformChecker PlatformPermissionChecker, checker Permi
 			c.Abort()
 			return
 		}
-		okComp, cerr := checker.HasPermission(componentID, subject, CurrentGroups(c), models.ActionComponentManage)
+		okComp, cerr := checker.HasPermission(componentID, subject, AuthzGroups(c), models.ActionComponentManage)
 		if cerr != nil {
 			// 与 RequirePermission 同口径：查询失败是基础设施问题，
 			// 伪装成 403 会把故障藏进权限语义里。

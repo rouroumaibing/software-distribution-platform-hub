@@ -44,7 +44,7 @@ func (h *CapabilitiesHandler) Get(c *gin.Context) {
 		common.Fail(c, http.StatusUnauthorized, common.ErrUnauthorized)
 		return
 	}
-	actions, err := h.svc.ResolveComponentActions(componentID, subject, middleware.CurrentGroups(c))
+	actions, err := h.svc.ResolveComponentActions(componentID, subject, middleware.AuthzGroups(c))
 	if err != nil {
 		common.Fail(c, http.StatusInternalServerError, err)
 		return

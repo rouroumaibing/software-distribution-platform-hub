@@ -499,9 +499,9 @@ func TestDeleteOrgUser_CascadesBindingsAndSessions(t *testing.T) {
 	}
 }
 
-// 组删除级联：subjectId = 组**路径**（ACCOUNT-PERMISSION-MODEL §5.3，与 console
-// 主体选择器写入的绑定同键），subjectType=group。
-func TestDeleteGroup_CascadesByGroupPath(t *testing.T) {
+// 组删除级联：path 与 KC id 双清（B4 根治——id 键行与路径键行都不残留，
+// 存量路径行在 backfill 前仍按路径清）。两组键各触发一次级联。
+func TestDeleteGroup_CascadesByGroupPathAndID(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	stub := newStubDirectory()
 	stub.groups["g-path"] = keycloak.Group{ID: "g-path", Name: "team-x", Path: "/team-x"}
@@ -520,10 +520,14 @@ func TestDeleteGroup_CascadesByGroupPath(t *testing.T) {
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("expected 204, got %d: %s", w.Code, w.Body.String())
 	}
-	if len(platform.calls) != 1 || platform.calls[0] != [2]string{"group", "/team-x"} {
-		t.Fatalf("group cascade subject must be the group PATH: %v", platform.calls)
+	want := map[[2]string]bool{{"group", "/team-x"}: true, {"group", "g-path"}: true}
+	if len(platform.calls) != 2 || !want[platform.calls[0]] || !want[platform.calls[1]] {
+		t.Fatalf("group cascade must clear by BOTH path and KC id: %v", platform.calls)
 	}
-	if len(sessions.calls) != 1 || sessions.calls[0] != "/team-x" {
-		t.Fatalf("group session cascade must use the group PATH: %v", sessions.calls)
+	if component.calls[0] != platform.calls[0] || component.calls[1] != platform.calls[1] {
+		t.Fatalf("component cascade must mirror platform cascade: %v", component.calls)
+	}
+	if len(sessions.calls) != 2 {
+		t.Fatalf("session cascade must run for both keys: %v", sessions.calls)
 	}
 }

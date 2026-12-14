@@ -562,12 +562,14 @@ func main() {
 	// §6.4 PAT：令牌管理端点走 scoped 组（与全部管理面同口径）；PAT bearer
 	// （sdp_pat_ 前缀）→ 哈希查表，以属主身份放行。
 	patSvc := permissionsvc.NewPATService(permbrepo.NewPATRepository(gdb))
-	auth.SetPATVerifier(func(rawToken string) (string, error) {
+	auth.SetPATVerifier(func(rawToken string) (string, string, error) {
 		row, verr := patSvc.Verify(rawToken)
 		if verr != nil {
-			return "", verr
+			return "", "", verr
 		}
-		return row.Subject, nil
+		// scope 回传进 claims，由 RequirePATWriteScope 消费（§6.4）：read 令牌
+		// 在方法门被拦下所有非安全方法，不再以属主身份放行全部写操作。
+		return row.Subject, row.Scopes, nil
 	})
 
 	// --- router -------------------------------------------------------------
@@ -606,11 +608,48 @@ func main() {
 	// --- BFF session layer (AUTH-ARCHITECTURE.md) -------------------------
 	// Pre-auth endpoints (/api/v1/auth/*) + session-cookie verification path;
 	// wiring lives in auth_setup.go.
-	_ = setupBFFAuth(r, gdb, auth, kcAdmin, cfg.KeycloakIssuer, cfg.KeycloakClientID, cfg.KeycloakRedirectURI, loginMode)
+	_ = setupBFFAuth(r, gdb, auth, kcAdmin, cfg.KeycloakIssuer, cfg.KeycloakClientID, cfg.KeycloakRedirectURI, loginMode, auditReporter)
+
+	// B4 根治：存量 path 键组绑定 → KC 组 id（启动一次 + 周期重扫；周期
+	// 上限即 path 匹配窗口，同组删除由 hub 级联与事件轮询兜底）。
+	backfill := permissionsvc.NewGroupIDBackfill(gdb, kcAdmin)
+	go func() {
+		ctx := context.Background()
+		runBackfill := func() {
+			stats, err := backfill.Run(ctx)
+			if err != nil {
+				applog.Errorf("hub: group-id backfill run failed: %v", err)
+				return
+			}
+			if stats.Resolved > 0 || stats.Failed > 0 {
+				applog.Infof("hub: group-id backfill resolved=%d dangling=%d", stats.Resolved, stats.Failed)
+			}
+		}
+		runBackfill()
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			runBackfill()
+		}
+	}()
+
+	// B3：KC 组变更事件轮询——成员变更把该用户会话标 stale（下次请求即
+	// 重解析），组删除（含 KC 控制台直删）按 id 清绑定，杜绝同名重建复活。
+	poller := session.NewGroupEventPoller(session.NewRepository(gdb),
+		func(ctx context.Context) ([]keycloak.AdminEvent, error) {
+			return kcAdmin.ListAdminEvents(ctx, 0, 200)
+		},
+		[]session.GroupDeletedCleaner{bindingRepo, platformBindRepo},
+		30*time.Second,
+	)
+	go poller.Run(context.Background())
 
 	api := r.Group("/api/v1")
 
 	api.Use(auth.Middleware())
+	// §6.4 PAT scope 方法门：scope=read 的 PAT 令牌拦截全部非安全方法。
+	// 必须挂在 auth 之后（吃 claims 里的 PATScope）；JWT/会话身份无此字段直接放行。
+	api.Use(middleware.RequirePATWriteScope())
 	// UserContext runs after auth and lifts the token's identity dimensions
 	// (subject / display name / groups / orgs) into the request context. The
 	// org dimension resolves from the hub-side org_members relation table
@@ -625,6 +664,61 @@ func main() {
 	// 组件级审计下沉) — components are their own owner, pipelines/runs resolve
 	// through the same ComponentLocator the RBAC guards use.
 	api.Use(middleware.AuditMiddleware(auditReporter, permissionsvc.NewComponentLocator(pipelineRepo, pipelineRunRepo)))
+
+	// §10 / B1 域写守卫：裸 api 上面向 console 的写端点按资源域收口。
+	// 规则表是「哪些裸写已关」的唯一真源；未列出的写路由放行（fail-open），
+	// runner 机器流端点在 middleware.RunnerFlowWhitelist 里显式留观。
+	domainLocator := permissionsvc.NewComponentLocator(pipelineRepo, pipelineRunRepo)
+	xr := permissionsvc.NewExtendedLocator(domainLocator, stageRepo, taskTemplateRepo, artifactRepo, envRepo, variableGroupRepo)
+	domainRules := []middleware.DomainRule{
+		// —— 平台域（iam:user:manage）：组织 / 目录 / 环境接入 / 凭证 / 环境组 / 全局资源
+		{Method: http.MethodPost, Path: "/api/v1/orgs", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOrgManage},
+		{Method: http.MethodPut, Path: "/api/v1/orgs/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOrgManage},
+		{Method: http.MethodPost, Path: "/api/v1/services", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPut, Path: "/api/v1/services/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodDelete, Path: "/api/v1/services/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPost, Path: "/api/v1/environments", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionEnvironmentCreate},
+		{Method: http.MethodPut, Path: "/api/v1/environments/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodDelete, Path: "/api/v1/environments/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPost, Path: "/api/v1/environments/:id/test", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPost, Path: "/api/v1/environments/:id/exec", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPost, Path: "/api/v1/credentials", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPut, Path: "/api/v1/credentials/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodDelete, Path: "/api/v1/credentials/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPost, Path: "/api/v1/credentials/parse-kubeconfig", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPost, Path: "/api/v1/environment-groups", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPut, Path: "/api/v1/environment-groups/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodDelete, Path: "/api/v1/environment-groups/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		// —— 组件创建 / 变量组本体 / 全局发布单：无组件 id 或全局资源，收平台组
+		{Method: http.MethodPost, Path: "/api/v1/components", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionComponentCreate},
+		{Method: http.MethodPost, Path: "/api/v1/variable-groups", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPut, Path: "/api/v1/variable-groups/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodDelete, Path: "/api/v1/variable-groups/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPost, Path: "/api/v1/releases", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPut, Path: "/api/v1/releases/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodDelete, Path: "/api/v1/releases/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		// —— 接入域（ops:ops:manage）：目标管理（enroll-token / join-bundle 为 runner 机器流，留观）
+		{Method: http.MethodPost, Path: "/api/v1/targets", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
+		{Method: http.MethodPut, Path: "/api/v1/targets/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
+		{Method: http.MethodDelete, Path: "/api/v1/targets/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
+		{Method: http.MethodPost, Path: "/api/v1/targets/:id/install", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
+		{Method: http.MethodPost, Path: "/api/v1/targets/:id/upgrade", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
+		// —— 组件域（两段式 ownership + RBAC）：组件 / 流水线 / 阶段 / 任务
+		{Method: http.MethodPut, Path: "/api/v1/components/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionComponentUpdate, Resource: middleware.ResourceComponent, Param: "id"},
+		{Method: http.MethodDelete, Path: "/api/v1/components/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionComponentDelete, Resource: middleware.ResourceComponent, Param: "id"},
+		{Method: http.MethodPost, Path: "/api/v1/pipelines", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineCreate, Resource: middleware.ResourceComponent, BodyField: "componentId"},
+		{Method: http.MethodPut, Path: "/api/v1/pipelines/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourcePipeline, Param: "id"},
+		{Method: http.MethodDelete, Path: "/api/v1/pipelines/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineDelete, Resource: middleware.ResourcePipeline, Param: "id"},
+		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/stages", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourcePipeline, Param: "id"},
+		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/versions/:version/rollback", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourcePipeline, Param: "id"},
+		{Method: http.MethodPut, Path: "/api/v1/stages/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourceStage, Param: "id"},
+		{Method: http.MethodDelete, Path: "/api/v1/stages/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourceStage, Param: "id"},
+		{Method: http.MethodPost, Path: "/api/v1/stages/:id/tasks", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourceStage, Param: "id"},
+		{Method: http.MethodPut, Path: "/api/v1/tasks/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourceTask, Param: "id"},
+		{Method: http.MethodDelete, Path: "/api/v1/tasks/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourceTask, Param: "id"},
+		{Method: http.MethodDelete, Path: "/api/v1/variable-group-bindings/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionComponentUpdate, Resource: middleware.ResourceVarBinding, Param: "id"},
+	}
+	api.Use(middleware.DomainWriteGuard(bindingSvc, bindingSvc, domainLocator, xr, resourceOwnershipSvc, orgRepo, domainRules))
 
 	// 认证接口限流（O-34）：单副本 in-memory 令牌桶，按客户端 IP 限速，防暴破。
 	// 多副本下不跨副本共享计数（已在 ratelimit.go 注记），需全局限流时前置 redis。
@@ -659,13 +753,17 @@ func main() {
 	releaseHandler.RegisterRoutes(api)
 	roleHandler.RegisterRoutes(api)
 	componentRoleHandler.RegisterRoutes(api)
-	bindingHandler := permhandler.NewBindingHandler(bindingSvc, componentRepo)
-	bindingHandler.RegisterRoutes(api)
 	// C-10 平台级 RBAC 端点 + §3 / §5.1③ / §6 / §7.2 的四张表端点。
 	// §11 步骤 4 收口：平台级路由要求持有平台级 user:manage
 	// 动作（种子里 `/admin` 组 → admin 角色即含该动作）。
 	platformGroup := api.Group("/")
 	platformGroup.Use(middleware.RequirePlatformPermission(bindingSvc, permmodels.ActionUserManage))
+	// §7 组件级角色绑定是权限写入口：读与写都收平台组（iam:user:manage）。
+	// 绑定表是授权来源本身——任何登录用户可自绑 component-admin 的窗口必须关死，
+	// 与自定义角色的「读裸 api / 写平台组」不同（B-11 先例只放行读，因为角色
+	// 定义不是按组件的授权关系）。GrantedBy 由 handler 从认证主体落。
+	bindingHandler := permhandler.NewBindingHandler(bindingSvc, componentRepo)
+	bindingHandler.RegisterRoutes(platformGroup)
 	permhandler.NewPlatformRoleHandler(platformRoleSvc).RegisterRoutes(platformGroup)
 	permhandler.NewPlatformRoleBindingHandler(platformBindingSvc).RegisterRoutes(platformGroup)
 	// §5.1 变更窗口 / §6.3 平台设置（平台级 KV）：读挂在平台组同权限；

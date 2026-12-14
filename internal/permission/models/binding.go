@@ -23,11 +23,17 @@ import (
 // SubjectID holding the Keycloak `sub` (§5.3). The `roles` table itself is
 // retained (its own removal was not part of the approved D3 scope).
 type ComponentRoleBinding struct {
-	ID              uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
-	ComponentID     uuid.UUID  `gorm:"type:uuid;not null;index" json:"componentId"`
-	OrgID           *uuid.UUID `gorm:"type:uuid;index" json:"orgId,omitempty"`
-	SubjectType     string     `gorm:"size:16" json:"subjectType,omitempty"`             // user|group
-	SubjectID       string     `gorm:"size:128" json:"subjectId,omitempty"`              // Keycloak sub | group name (§5.3)
+	ID          uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	ComponentID uuid.UUID  `gorm:"type:uuid;not null;index" json:"componentId"`
+	OrgID       *uuid.UUID `gorm:"type:uuid;index" json:"orgId,omitempty"`
+	SubjectType string     `gorm:"size:16" json:"subjectType,omitempty"` // user|group
+	SubjectID   string     `gorm:"size:128" json:"subjectId,omitempty"`  // Keycloak sub | group name (§5.3)
+	// SubjectKCID is the KC group id for subject_type=group rows (B4 根治).
+	// subject_id stays the human-readable group path for display; matching
+	// prefers the id once set (empty = legacy row pending backfill, still
+	// matched by path). json "-" keeps clients from forging it — only the
+	// backfill job writes it.
+	SubjectKCID     string     `gorm:"size:64;index" json:"-"`
 	ComponentRoleID *uuid.UUID `gorm:"type:uuid;index" json:"componentRoleId,omitempty"` // §7 role
 	// GrantedBy is the granting subject's `sub` (§5.3).
 	GrantedBy *string   `gorm:"size:128" json:"grantedBy,omitempty"`

@@ -106,7 +106,7 @@ func RequirePermission(checker PermissionChecker, loc ResourceLocator, req Requi
 			return
 		}
 
-		allowed, err := checker.HasPermission(componentID, subject, CurrentGroups(c), req.Permission)
+		allowed, err := checker.HasPermission(componentID, subject, AuthzGroups(c), req.Permission)
 		if err != nil {
 			// A failing lookup is an infrastructure problem, not a denial:
 			// answering 403 here would disguise an outage as "no permission"
@@ -137,7 +137,7 @@ func RequirePlatformPermission(checker PlatformPermissionChecker, permission str
 			c.Abort()
 			return
 		}
-		allowed, err := checker.HasPlatformPermission(nil, subject, CurrentGroups(c), permission)
+		allowed, err := checker.HasPlatformPermission(nil, subject, AuthzGroups(c), permission)
 		if err != nil {
 			common.Fail(c, http.StatusInternalServerError, err)
 			c.Abort()

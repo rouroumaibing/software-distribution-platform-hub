@@ -1,6 +1,8 @@
 package repository
 
 import (
+	"context"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -66,14 +68,63 @@ func (r *BindingRepository) DeleteExpired(now time.Time) (int64, error) {
 // in PlatformRoleBindingRepository.ListMatching: this is the single path the
 // authorization middleware resolves bindings through, so filtering anywhere
 // else would leave an expired grant authorizing requests.
+// ListMatching returns the bindings applying to (componentID, subject,
+// groups) with expired grants excluded. The groups input is the authorization
+// view (AuthzGroups): group paths (leading "/") plus KC group ids mixed in
+// one list. Group rows match id-first (B4 根治): a row with subject_kc_id set
+// only matches by id — a same-name group recreation cannot resurrect it —
+// while rows still pending backfill (subject_kc_id empty) match by path so
+// the transition window stays gapless.
 func (r *BindingRepository) ListMatching(componentID uuid.UUID, subject string, groups []string) ([]models.ComponentRoleBinding, error) {
 	var bindings []models.ComponentRoleBinding
 	subjectConds := r.DB.Where("subject_type = ? AND subject_id = ?", "user", subject)
-	if len(groups) > 0 {
-		subjectConds = subjectConds.Or("subject_type = ? AND subject_id IN ?", "group", groups)
+	paths, ids := SplitGroupKeys(groups)
+	if len(paths) > 0 || len(ids) > 0 {
+		var groupConds *gorm.DB
+		if len(ids) > 0 {
+			groupConds = r.DB.Where(
+				"subject_type = ? AND subject_kc_id IN ?", "group", ids)
+		}
+		if len(paths) > 0 {
+			legacy := r.DB.Where(
+				"subject_type = ? AND (subject_kc_id = '' OR subject_kc_id IS NULL) AND subject_id IN ?",
+				"group", paths)
+			if groupConds != nil {
+				groupConds = groupConds.Or(legacy)
+			} else {
+				groupConds = legacy
+			}
+		}
+		subjectConds = subjectConds.Or(groupConds)
 	}
 	err := r.DB.Where("component_id = ?", componentID).Where(subjectConds).
 		Where("expires_at IS NULL OR expires_at > ?", time.Now()).
 		Find(&bindings).Error
 	return bindings, err
+}
+
+// SplitGroupKeys partitions the authorization group list into group paths
+// (leading "/", the KC groups-claim convention) and KC group ids (everything
+// else). Users, PAT subjects and JWT groups all funnel through here.
+func SplitGroupKeys(groups []string) (paths, ids []string) {
+	for _, g := range groups {
+		if g == "" {
+			continue
+		}
+		if strings.HasPrefix(g, "/") {
+			paths = append(paths, g)
+		} else {
+			ids = append(ids, g)
+		}
+	}
+	return paths, ids
+}
+
+// DeleteBindingsByGroupKCID removes id-keyed group bindings when a KC group
+// is deleted (session event poller / hub cascade). Rows pending backfill are
+// NOT matched — their lifecycle is the path-keyed cascade's job.
+func (r *BindingRepository) DeleteBindingsByGroupKCID(_ context.Context, kcGroupID string) (int64, error) {
+	res := r.DB.Where("subject_type = ? AND subject_kc_id = ?", "group", kcGroupID).
+		Delete(&models.ComponentRoleBinding{})
+	return res.RowsAffected, res.Error
 }

@@ -21,6 +21,10 @@ const contextKeyPreferredUsername = "auth.preferredUsername"
 // reads them via CurrentGroups(c) to apply §7 group inheritance.
 const contextKeyGroups = "auth.groups"
 
+// contextKeyGroupIDs carries the KC-group-id half of the identity
+// (AuthzGroups/CurrentGroupIDs). Empty on the pure-JWT path.
+const contextKeyGroupIDs = "auth.groupIDs"
+
 // contextKeyOrgs is where UserContext stashes the org aliases parsed out of
 // the `groups` claim via the `/org:<slug>` convention (D1 default carrier,
 // §2.3). The ownership middleware reads them via CurrentOrgs(c) as the input
@@ -95,6 +99,7 @@ func userContextWithOrgs(src OrgMembershipSource) gin.HandlerFunc {
 		c.Set(contextKeySubject, claims.Subject)
 		c.Set(contextKeyPreferredUsername, claims.PreferredUsername)
 		c.Set(contextKeyGroups, claims.Groups)
+		c.Set(contextKeyGroupIDs, claims.GroupIDs)
 
 		orgs, orgAdmins := resolveOrgDimensions(src, claims)
 		c.Set(contextKeyOrgs, orgs)
@@ -163,7 +168,8 @@ func CurrentPreferredUsername(c *gin.Context) string {
 }
 
 // CurrentGroups reads the Keycloak group memberships set by UserContext.
-// Returns nil when the token carries no groups.
+// Returns nil when the token carries no groups. Display-facing consumers
+// (userinfo) use this; authorization call sites use AuthzGroups.
 func CurrentGroups(c *gin.Context) []string {
 	raw, exists := c.Get(contextKeyGroups)
 	if !exists {
@@ -174,6 +180,34 @@ func CurrentGroups(c *gin.Context) []string {
 		return nil
 	}
 	return groups
+}
+
+// AuthzGroups is the authorization-view group list: group paths plus KC
+// group ids in one list. Repositories split it by shape — entries with a
+// leading "/" match legacy path-keyed bindings, the rest match id-keyed
+// bindings (subject_kc_id). Display consumers must stay on CurrentGroups:
+// ids are machine keys, not user-visible names.
+func AuthzGroups(c *gin.Context) []string {
+	groups := CurrentGroups(c)
+	ids := CurrentGroupIDs(c)
+	if len(ids) == 0 {
+		return groups
+	}
+	return append(append([]string{}, groups...), ids...)
+}
+
+// CurrentGroupIDs reads the KC group ids set by UserContext (session path
+// only; nil on the pure-JWT path).
+func CurrentGroupIDs(c *gin.Context) []string {
+	raw, exists := c.Get(contextKeyGroupIDs)
+	if !exists {
+		return nil
+	}
+	ids, ok := raw.([]string)
+	if !ok {
+		return nil
+	}
+	return ids
 }
 
 // CurrentOrgs reads the org aliases (no `/org:` prefix) derived from the

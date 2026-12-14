@@ -59,6 +59,10 @@ type Group struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Path string `json:"path"`
+	// SubGroups is populated by the realm-level group tree listing
+	// (GET /groups nests children); per-group reads leave it empty. Only the
+	// GroupIndex walker consumes it.
+	SubGroups []Group `json:"subGroups,omitempty"`
 }
 
 // NewUser is the create-user input. InitialPassword, when set, is stored as a

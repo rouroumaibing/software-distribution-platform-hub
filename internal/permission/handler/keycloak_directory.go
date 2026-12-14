@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/keycloak"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/repository"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/session"
@@ -109,23 +110,40 @@ func (h *KeycloakDirectoryHandler) WithCascade(
 // cascadeClearForSubject removes every hub binding + active session + org
 // membership tied to a subject (user `sub` or group path) so deleting a
 // Keycloak principal never leaves an orphan grant or org relation (坑2).
-// Best-effort: missing repos are skipped.
-func (h *KeycloakDirectoryHandler) cascadeClearForSubject(ctx context.Context, subjectType, subjectID string) {
+// Missing repos are skipped (unit-test wiring); real failures are NOT
+// swallowed: each one is logged and returned so the caller can surface it —
+// a silently failed clear leaves an orphan grant that a same-name group
+// rebuild would revive, which is exactly the failure this must not hide.
+func (h *KeycloakDirectoryHandler) cascadeClearForSubject(ctx context.Context, subjectType, subjectID string) []string {
 	if subjectID == "" {
-		return
+		return nil
+	}
+	var failures []string
+	fail := func(step string, err error) {
+		logger.Errorf("directory cascade: subject=%s/%s step=%s: %v", subjectType, subjectID, step, err)
+		failures = append(failures, step+": "+err.Error())
 	}
 	if h.platformBindingRepo != nil {
-		_, _ = h.platformBindingRepo.DeleteBySubject(subjectType, subjectID)
+		if _, err := h.platformBindingRepo.DeleteBySubject(subjectType, subjectID); err != nil {
+			fail("platform-bindings", err)
+		}
 	}
 	if h.componentBindingRepo != nil {
-		_, _ = h.componentBindingRepo.DeleteBySubject(subjectType, subjectID)
+		if _, err := h.componentBindingRepo.DeleteBySubject(subjectType, subjectID); err != nil {
+			fail("component-bindings", err)
+		}
 	}
 	if h.sessionRepo != nil {
-		_ = h.sessionRepo.DeleteBySubject(ctx, subjectID)
+		if err := h.sessionRepo.DeleteBySubject(ctx, subjectID); err != nil {
+			fail("sessions", err)
+		}
 	}
 	if h.orgMembers != nil {
-		_, _ = h.orgMembers.DeleteBySubjectID(subjectID)
+		if _, err := h.orgMembers.DeleteBySubjectID(subjectID); err != nil {
+			fail("org-members", err)
+		}
 	}
+	return failures
 }
 
 func (h *KeycloakDirectoryHandler) RegisterRoutes(rg *gin.RouterGroup) {
@@ -377,20 +395,39 @@ func (h *KeycloakDirectoryHandler) assertMutableGroup(c *gin.Context) (keycloak.
 }
 
 // DeleteGroup removes a top-level directory group. Org carrier groups are
-// rejected by assertMutableGroup (403) before the KC call. Cascade uses the
-// group path as subject id (ACCOUNT-PERMISSION-MODEL §5.3), matching the
-// bindings written by the console subject picker.
+// rejected by assertMutableGroup (403) before the KC call. Cascade runs AFTER
+// the KC delete succeeds — the other order would wipe grants for a group that
+// then fails to delete (over-clearing). Fail direction is now a detectable
+// residue: cascade errors are logged AND returned as response warnings
+// (200 + {warnings} instead of 204) so a leftover grant that a same-name
+// group rebuild could revive is never silent (坑2 修正).
 func (h *KeycloakDirectoryHandler) DeleteGroup(c *gin.Context) {
 	g, ok := h.assertMutableGroup(c)
 	if !ok {
 		return
 	}
-	h.cascadeClearForSubject(c.Request.Context(), "group", g.Path)
 	if err := h.kc.DeleteGroup(c.Request.Context(), c.Param("id")); err != nil {
 		failDirectory(c, err)
 		return
 	}
-	c.Status(http.StatusNoContent)
+	// B4 根治：绑定以 path 与 KC id 双键落库（id 优先匹配）。两组键都清，
+	// 路径键行（backfill 前的存量/新写窗口）与 id 键行（backfill 后的常态）
+	// 都不残留。
+	failures := h.cascadeClearForSubject(c.Request.Context(), "group", g.Path)
+	failures = append(failures, h.cascadeClearForSubject(c.Request.Context(), "group", g.ID)...)
+	respondDeleteWithWarnings(c, failures)
+}
+
+// respondDeleteWithWarnings answers a completed delete: 204 when the hub-side
+// cascade fully succeeded, else 200 with the failure list. Both are 2xx —
+// the caller's success path is unchanged; the warnings make the residue
+// actionable instead of invisible.
+func respondDeleteWithWarnings(c *gin.Context, failures []string) {
+	if len(failures) == 0 {
+		c.Status(http.StatusNoContent)
+		return
+	}
+	common.OK(c, gin.H{"warnings": failures})
 }
 
 func (h *KeycloakDirectoryHandler) AddGroupMember(c *gin.Context) {
@@ -538,16 +575,18 @@ func (h *KeycloakDirectoryHandler) CreateOrgUser(c *gin.Context) {
 
 // DeleteOrgUser removes a Keycloak user and cascades: every hub RoleBinding
 // (platform + component) and active session keyed on the user's `sub` (= KC
-// user id) is cleared first (坑2, ACCESS-CONTROL §10), so no orphan grant
-// survives the principal's deletion.
+// user id) is cleared AFTER the KC delete succeeds (坑2, ACCESS-CONTROL §10),
+// so the other order's over-clearing (grants wiped for a user that then
+// fails to delete) cannot happen. Cascade failures are logged and returned
+// as response warnings — a leftover grant must never be silent.
 func (h *KeycloakDirectoryHandler) DeleteOrgUser(c *gin.Context) {
 	id := c.Param("id")
-	h.cascadeClearForSubject(c.Request.Context(), "user", id)
 	if err := h.kc.DeleteUser(c.Request.Context(), id); err != nil {
 		failDirectory(c, err)
 		return
 	}
-	c.Status(http.StatusNoContent)
+	failures := h.cascadeClearForSubject(c.Request.Context(), "user", id)
+	respondDeleteWithWarnings(c, failures)
 }
 
 // CreateOrgGroup creates a subgroup under /{org} (ACCESS-CONTROL §5). The

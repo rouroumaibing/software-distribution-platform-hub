@@ -15,11 +15,18 @@ type Session struct {
 	ID        string    `gorm:"primaryKey;type:uuid;default:gen_random_uuid()" json:"-"`
 	Subject   string    `gorm:"index;not null" json:"subject"`
 	Username  string    `json:"username,omitempty"`
-	Groups    string    `gorm:"type:text" json:"-"` // JSON-encoded []string
+	Groups    string    `gorm:"type:text" json:"-"` // JSON-encoded []string (group paths, ancestor-expanded)
+	GroupIDs  string    `gorm:"type:text" json:"-"` // JSON-encoded []string (KC group ids, ancestor-expanded)
 	KCToken   string    `gorm:"type:text" json:"-"` // codec.Encrypt'd access_token (plaintext in memory after Get)
 	ExpiresAt time.Time `gorm:"index" json:"expiresAt"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	// GroupsCheckedAt is the last time the membership view was re-resolved
+	// against Keycloak. The session verifier refreshes when
+	// now - GroupsCheckedAt exceeds the refresh TTL, so a group edit in KC
+	// takes effect without re-login; zero value (epoch) = stale. Event-driven
+	// staleness (group-change poller) writes the zero value directly.
+	GroupsCheckedAt time.Time `json:"-"`
+	CreatedAt       time.Time `json:"createdAt"`
+	UpdatedAt       time.Time `json:"updatedAt"`
 }
 
 func (Session) TableName() string { return "sessions" }

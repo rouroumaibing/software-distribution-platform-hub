@@ -5,9 +5,12 @@ package main
 // imports live here, not in main.go's import block.
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -17,8 +20,38 @@ import (
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/keycloak"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
+	permmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/models"
+	permissionsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/service"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/session"
 )
+
+// groupIndexCache is the short-lived realm group index behind the membership
+// refresh: ExpandMembership needs path→id resolution for ancestor groups, and
+// re-listing the whole group tree per refresh would multiply KC load. One
+// minute of staleness is harmless — the index only maps paths to ids, both
+// stable between group edits, and group edits surface through the event
+// poller / refresh anyway.
+type groupIndexCache struct {
+	mu    sync.Mutex
+	index map[string]keycloak.Group
+	at    time.Time
+}
+
+const groupIndexTTL = time.Minute
+
+func (c *groupIndexCache) get(ctx context.Context, kc *keycloak.Client) (map[string]keycloak.Group, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.index != nil && time.Since(c.at) < groupIndexTTL {
+		return c.index, nil
+	}
+	idx, err := kc.GroupIndex(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.index, c.at = idx, time.Now()
+	return idx, nil
+}
 
 // setupBFFAuth wires the BFF session layer:
 //   - AutoMigrate the sessions table
@@ -26,18 +59,23 @@ import (
 //   - AuthHandler with the five pre-auth endpoints on /api/v1/auth/*
 //   - session-cookie verification path on the Authenticator (highest priority,
 //     AUTH-ARCHITECTURE §8; missing/expired cookie falls through to bearer)
+//   - membership freshness (安全加固 B3): when the session's groups view is
+//     older than the refresh TTL, the verifier re-resolves it from Keycloak
+//     (direct memberships + ancestors, paths AND ids) and audits the diff
 //
 // Auth is unconditionally wired (config.Validate guarantees the issuer and the
 // SA client secret), so this function always mounts the full session layer.
 // The grant calls themselves take an explicit loginClientID, so the same
 // SA-tuned Client serves both roles.
-func setupBFFAuth(r *gin.Engine, gdb *gorm.DB, auth *middleware.Authenticator, kcAdmin *keycloak.Client, issuer, loginClientID, redirectURI string, loginMode auth.LoginModeService) *authhandler.AuthHandler {
+func setupBFFAuth(r *gin.Engine, gdb *gorm.DB, auth *middleware.Authenticator, kcAdmin *keycloak.Client, issuer, loginClientID, redirectURI string, loginMode auth.LoginModeService, audit *permissionsvc.AuditReporter) *authhandler.AuthHandler {
 	if err := gdb.AutoMigrate(&session.Session{}); err != nil {
 		applog.Fatalf("hub: session AutoMigrate: %v", err)
 	}
 	sessionRepo := session.NewRepository(gdb)
 	secureCookie := strings.HasPrefix(issuer, "https://")
 	authHandler := authhandler.NewAuthHandler(kcAdmin, sessionRepo, issuer, loginClientID, redirectURI, secureCookie, loginMode)
+
+	idxCache := &groupIndexCache{}
 
 	// Session-cookie → claims. The Authenticator's Middleware calls this first;
 	// on error it falls through to the bearer/PAT paths.
@@ -50,10 +88,27 @@ func setupBFFAuth(r *gin.Engine, gdb *gorm.DB, auth *middleware.Authenticator, k
 		if serr != nil {
 			return middleware.SessionIdentity{}, serr
 		}
+		// Membership freshness: bounded TTL instead of an 8h login snapshot.
+		// Failures keep the cached view (availability) — the group event
+		// poller covers pushes once KC is reachable again.
+		fetch := func(ctx context.Context) ([]string, []string, error) {
+			direct, gerr := kcAdmin.GetUserGroups(ctx, s.Subject)
+			if gerr != nil {
+				return nil, nil, gerr
+			}
+			idx, ierr := idxCache.get(ctx, kcAdmin)
+			if ierr != nil {
+				return nil, nil, ierr
+			}
+			paths, ids := keycloak.ExpandMembership(direct, idx)
+			return paths, ids, nil
+		}
+		session.RefreshIfNeeded(req.Context(), s, fetch, sessionRepo, sessionRefreshAuditor{audit}, session.DefaultGroupsRefreshTTL)
 		return middleware.SessionIdentity{
 			Subject:  s.Subject,
 			Username: s.Username,
 			Groups:   s.GroupsList(),
+			GroupIDs: s.GroupIDsList(),
 		}, nil
 	})
 
@@ -61,4 +116,16 @@ func setupBFFAuth(r *gin.Engine, gdb *gorm.DB, auth *middleware.Authenticator, k
 	// session exists). Mounted under /api/v1/auth to stay in the v1 namespace.
 	authHandler.RegisterRoutes(r.Group("/api/v1/auth"))
 	return authHandler
+}
+
+// sessionRefreshAuditor adapts the hub audit reporter to the session package
+// (nil-safe: without a reporter the diff is only logged).
+type sessionRefreshAuditor struct {
+	reporter *permissionsvc.AuditReporter
+}
+
+func (a sessionRefreshAuditor) Record(entry permmodels.AuditLog) {
+	if a.reporter != nil {
+		a.reporter.Record(entry)
+	}
 }

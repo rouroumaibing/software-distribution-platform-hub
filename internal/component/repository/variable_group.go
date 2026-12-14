@@ -31,6 +31,16 @@ func (r *VariableGroupRepository) Get(id uuid.UUID) (*models.VariableGroup, erro
 	return &row, nil
 }
 
+// GetBindingByID resolves one component↔group binding row; the domain write
+// guard uses it to map a binding id to its owning component.
+func (r *VariableGroupRepository) GetBindingByID(id uuid.UUID) (*models.ComponentVariableGroupBinding, error) {
+	var row models.ComponentVariableGroupBinding
+	if err := r.db.First(&row, "id = ?", id).Error; err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
 func (r *VariableGroupRepository) Create(row *models.VariableGroup) error {
 	return r.db.Create(row).Error
 }

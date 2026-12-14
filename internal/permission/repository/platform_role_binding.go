@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"time"
 
 	"github.com/google/uuid"
@@ -45,8 +46,26 @@ func withActiveGrant(q *gorm.DB, now time.Time) *gorm.DB {
 func (r *PlatformRoleBindingRepository) ListMatching(orgID *uuid.UUID, subject string, groups []string) ([]models.PlatformRoleBinding, error) {
 	var bindings []models.PlatformRoleBinding
 	conds := r.DB.Where("subject_type = ? AND subject_id = ?", "user", subject)
-	if len(groups) > 0 {
-		conds = conds.Or("subject_type = ? AND subject_id IN ?", "group", groups)
+	// Group rows match id-first (B4 根治, semantics identical to
+	// BindingRepository.ListMatching): id-keyed rows only match by KC group
+	// id; rows pending backfill fall back to the legacy path branch.
+	paths, ids := SplitGroupKeys(groups)
+	if len(paths) > 0 || len(ids) > 0 {
+		var groupConds *gorm.DB
+		if len(ids) > 0 {
+			groupConds = r.DB.Where("subject_type = ? AND subject_kc_id IN ?", "group", ids)
+		}
+		if len(paths) > 0 {
+			legacy := r.DB.Where(
+				"subject_type = ? AND (subject_kc_id = '' OR subject_kc_id IS NULL) AND subject_id IN ?",
+				"group", paths)
+			if groupConds != nil {
+				groupConds = groupConds.Or(legacy)
+			} else {
+				groupConds = legacy
+			}
+		}
+		conds = conds.Or(groupConds)
 	}
 	q := r.DB.Where(conds)
 	if orgID != nil {
@@ -100,6 +119,15 @@ func (r *PlatformRoleBindingRepository) Delete(id uuid.UUID) error {
 // access. Returns the number of rows removed.
 func (r *PlatformRoleBindingRepository) DeleteBySubject(subjectType, subjectID string) (int64, error) {
 	res := r.DB.Where("subject_type = ? AND subject_id = ?", subjectType, subjectID).Delete(&models.PlatformRoleBinding{})
+	return res.RowsAffected, res.Error
+}
+
+// DeleteBindingsByGroupKCID removes id-keyed group bindings when a KC group
+// is deleted (session event poller / hub cascade). Rows pending backfill are
+// NOT matched — their lifecycle is the path-keyed cascade's job.
+func (r *PlatformRoleBindingRepository) DeleteBindingsByGroupKCID(_ context.Context, kcGroupID string) (int64, error) {
+	res := r.DB.Where("subject_type = ? AND subject_kc_id = ?", "group", kcGroupID).
+		Delete(&models.PlatformRoleBinding{})
 	return res.RowsAffected, res.Error
 }
 
