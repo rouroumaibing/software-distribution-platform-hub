@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"gorm.io/gorm"
 
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runtoken"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	pipelinemodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
@@ -328,6 +331,54 @@ func TestRedispatchDeadJobRetriesAndDelivers(t *testing.T) {
 	}
 	if r.Phase != runnerapi.PipelineRunPending {
 		t.Fatalf("run should reset to Pending, got %s", r.Phase)
+	}
+}
+
+// TestRedispatchMintsFreshRunToken: a dead dispatch job carries the first
+// dispatch's per-run token. Redispatch must mint a fresh token into the copied
+// payload instead of replaying the old identity (D6 / #30).
+func TestRedispatchMintsFreshRunToken(t *testing.T) {
+	store := newFakeDispatchStore()
+	svc := newFullTestService(&fakeDispatcher{}, store)
+	minter := runtoken.NewMinter([]byte("redispatch-test-secret"), 0)
+	svc.SetRunTokenMinter(minter)
+
+	runID, targetID := uuid.New(), uuid.New()
+	if err := svc.repo.Create(&models.PipelineRun{ID: runID, TargetID: targetID, Phase: runnerapi.PipelineRunFailed}); err != nil {
+		t.Fatal(err)
+	}
+	old := samplePayload()
+	old.RunToken = "sdp_run_old-generation-token"
+	if err := store.Create(&models.DispatchJob{
+		PipelineRunID: runID,
+		TargetID:      targetID,
+		Payload:       mustMarshal(t, old),
+		State:         models.DispatchJobDead,
+		Attempts:      MaxDispatchAttempts,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	job, err := svc.Redispatch(context.Background(), runID)
+	if err != nil {
+		t.Fatalf("redispatch: %v", err)
+	}
+	var fresh runnerapi.ApplyPipelineRunPayload
+	if err := json.Unmarshal(job.Payload, &fresh); err != nil {
+		t.Fatalf("unmarshal redispatch payload: %v", err)
+	}
+	if fresh.RunToken == old.RunToken {
+		t.Fatalf("redispatch replayed stale run token: %q", fresh.RunToken)
+	}
+	if !strings.HasPrefix(fresh.RunToken, runtoken.Prefix) {
+		t.Fatalf("RunToken = %q, want prefixed fresh token", fresh.RunToken)
+	}
+	claims, err := minter.Verify(fresh.RunToken, time.Now())
+	if err != nil {
+		t.Fatalf("Verify fresh redispatch token: %v", err)
+	}
+	if claims.RunID != runID.String() {
+		t.Fatalf("token runID = %q, want %q", claims.RunID, runID)
 	}
 }
 
