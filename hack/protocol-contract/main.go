@@ -48,7 +48,8 @@ import (
 // values, so the hub never needs to serialize them.
 var runnerOnlyFields = map[string]map[string]string{
 	"PipelineRunSpec": {
-		"hubRunID": "runner dispatch/apply_handler.go sets Spec.HubRunID from ApplyPipelineRunPayload.RunID",
+		"hubRunID":    "runner dispatch/apply_handler.go sets Spec.HubRunID from ApplyPipelineRunPayload.RunID",
+		"hubRunToken": "runner dispatch/apply_handler.go sets Spec.HubRunToken from ApplyPipelineRunPayload.RunToken (runner-auth.md §3)",
 	},
 	"RolloutSpec": {
 		"desiredAction":         "runner dispatch/rollout_control_handler.go sets Spec.DesiredAction from RolloutControlPayload.Action",
