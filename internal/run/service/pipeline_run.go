@@ -2080,21 +2080,26 @@ func (s *PipelineRunService) Redispatch(ctx context.Context, runID uuid.UUID) (*
 	// D6: redispatch previously copied last.Payload verbatim, so the rebuilt
 	// run inherited the first dispatch's token (dead at a terminal phase, and
 	// with the original exp). Mint a fresh token into a copy of the payload so
-	// a long run's re-delivery gets a live identity. Best-effort: a mint failure
-	// falls back to the original payload/copied token (same as apply path).
+	// a long run's re-delivery gets a live identity. A mint failure fails the
+	// redispatch outright — no fallback to the copied stale token (there is no
+	// released runner to stay compatible with). A nil minter means "not wired"
+	// (unit-test fakes) and leaves the payload untouched.
 	redispatchPayload := last.Payload
 	if s.runTokenMinter != nil {
 		var apply runnerapi.ApplyPipelineRunPayload
-		if err := json.Unmarshal(last.Payload, &apply); err == nil {
-			if tok, merr := s.runTokenMinter.Mint(runID, time.Now()); merr != nil {
-				applog.Warnf("run: run-token mint failed for redispatch %s (fallback to copied token): %v", runID, merr)
-			} else {
-				apply.RunToken = tok
-				if raw, jerr := json.Marshal(apply); jerr == nil {
-					redispatchPayload = raw
-				}
-			}
+		if err := json.Unmarshal(last.Payload, &apply); err != nil {
+			return nil, fmt.Errorf("redispatch %s: decode stored payload: %w", runID, err)
 		}
+		tok, merr := s.runTokenMinter.Mint(runID, time.Now())
+		if merr != nil {
+			return nil, fmt.Errorf("redispatch %s: mint run token: %w", runID, merr)
+		}
+		apply.RunToken = tok
+		raw, jerr := json.Marshal(apply)
+		if jerr != nil {
+			return nil, fmt.Errorf("redispatch %s: re-encode payload: %w", runID, jerr)
+		}
+		redispatchPayload = raw
 	}
 	job := &models.DispatchJob{
 		PipelineRunID: runID,

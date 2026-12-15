@@ -242,6 +242,26 @@ func TestRerunTaskMintsFreshTokenAndMarksGeneration(t *testing.T) {
 	}
 }
 
+// No legacy fallback: if the hub cannot mint a token for the rerun, the rerun
+// must fail rather than dispatch a frame carrying the first generation's
+// dead/expiring token. A Minter with an empty secret fails Mint deterministically.
+func TestRerunTaskFailsWhenTokenMintFails(t *testing.T) {
+	disp := &controlDispatcher{}
+	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-fail-mint", Phase: runnerapi.PipelineRunFailed}
+	svc := controlService(disp, run)
+	svc.SetRunTokenMinter(runtoken.NewMinter([]byte{}, 0))
+
+	if err := svc.RerunTask(context.Background(), run.ID, "build", "alice"); err == nil {
+		t.Fatal("RerunTask succeeded despite mint failure; want fail-fast (no old-token fallback)")
+	}
+	store := svc.dispatchRepo.(*fakeDispatchStore)
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if len(store.jobs) != 0 {
+		t.Errorf("enqueued %d jobs despite mint failure; want 0", len(store.jobs))
+	}
+}
+
 func TestTaskAttemptsReturnsArchivedGenerations(t *testing.T) {
 	svc := &PipelineRunService{
 		taskRepo: taskRunStoreWithTask{},

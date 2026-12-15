@@ -180,15 +180,16 @@ func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, tas
 		Operator:        operator,
 	}
 	// D6: mint a fresh per-run token so the rebuilt TaskRun does not inherit
-	// the first generation's dead/expiring token. Best-effort like the apply
-	// path: a mint failure leaves RunToken empty and the runner keeps the old
-	// token (visible rerun still works; artifact upload may still 401).
+	// the first generation's dead/expiring token. A mint failure fails the
+	// rerun outright — no legacy fallback to the old token (there is no
+	// released runner to stay compatible with). A nil minter means "not wired"
+	// (unit-test fakes) and simply leaves the token empty.
 	if s.runTokenMinter != nil {
-		if tok, err := s.runTokenMinter.Mint(runID, time.Now()); err != nil {
-			applog.Warnf("run: run-token mint failed for rerun %s (fallback to inherited token): %v", runID, err)
-		} else {
-			payload.RunToken = tok
+		tok, err := s.runTokenMinter.Mint(runID, time.Now())
+		if err != nil {
+			return fmt.Errorf("rerun %s: mint run token: %w", runID, err)
 		}
+		payload.RunToken = tok
 	}
 	// Durable queue: rerun survives replica/connection mismatches. The
 	// runner's rerun is a single atomic delete+recreate of the target

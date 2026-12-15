@@ -382,6 +382,38 @@ func TestRedispatchMintsFreshRunToken(t *testing.T) {
 	}
 }
 
+// TestRedispatchFailsWhenTokenMintFails: no legacy fallback to the copied
+// stale token. If a fresh token cannot be minted, redispatch must fail and
+// leave no new job behind (a Minter with an empty secret fails deterministically).
+func TestRedispatchFailsWhenTokenMintFails(t *testing.T) {
+	store := newFakeDispatchStore()
+	svc := newFullTestService(&fakeDispatcher{}, store)
+	svc.SetRunTokenMinter(runtoken.NewMinter([]byte{}, 0))
+
+	runID, targetID := uuid.New(), uuid.New()
+	if err := svc.repo.Create(&models.PipelineRun{ID: runID, TargetID: targetID, Phase: runnerapi.PipelineRunFailed}); err != nil {
+		t.Fatal(err)
+	}
+	dead := samplePayload()
+	dead.RunToken = "sdp_run_old-generation-token"
+	if err := store.Create(&models.DispatchJob{
+		PipelineRunID: runID, TargetID: targetID,
+		Payload: mustMarshal(t, dead), State: models.DispatchJobDead, Attempts: MaxDispatchAttempts,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if job, err := svc.Redispatch(context.Background(), runID); err == nil {
+		t.Fatalf("Redispatch succeeded despite mint failure (job=%+v); want fail-fast", job)
+	}
+	store.mu.Lock()
+	jobCount := len(store.order)
+	store.mu.Unlock()
+	if jobCount != 1 {
+		t.Errorf("dispatch jobs = %d, want 1 (original dead job only; no re-delivery)", jobCount)
+	}
+}
+
 // TestRedispatchOfflineStaysPending: when the Runner is offline, Redispatch
 // still succeeds by enqueuing a pending job; delivery happens on reconnect.
 func TestRedispatchOfflineStaysPending(t *testing.T) {
