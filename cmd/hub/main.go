@@ -449,10 +449,10 @@ func main() {
 		settingStore:   settingStore,
 		triggerRepo:    pipelinerepo.NewTriggerRepository(gdb),
 	})
-	// runner-auth.md §4：签发端点授权面装配。run 作用域经窄接口适配器
-	// （DeclaredKeysForRun 名字对齐 RunKeyScope）；全局桥直接复用
-	// DeclaredKeyPatterns。两者都由 run service 承载，artifact 域不 import run 栈。
-	artifactSvc.SetKeyScopes(runKeyScopeAdapter{runSvc}, runSvc)
+	// runner-auth.md §4 (#29-D)：签发端点仅装配 run 作用域校验面（窄接口
+	// 适配器，DeclaredKeysForRun 对齐 RunKeyScope）。全局声明集桥已移除，
+	// 无 run 身份的签发一律 403；artifact 域不 import run 栈。
+	artifactSvc.SetKeyScope(runKeyScopeAdapter{runSvc})
 	// HTTP pull-claim 回调（§2.6 目标态）：gateway 不依赖 run/service 与
 	// target/service，经闭包把两类可领取工作（dispatch jobs + agent ops）统一
 	// 转换为 ClaimedJob 形态；agent op 以 Kind="agent_op" 进同一响应。

@@ -224,24 +224,6 @@ func failSigning(c *gin.Context, err error) {
 	common.Fail(c, http.StatusBadRequest, err)
 }
 
-// deprecatedSigningErrorCode marks a legacy-bridge signing success. Scheme is
-// ERR.<module 11 = artifact><HTTP 200 bucket><seq 1>: the 200 middle segment
-// says "deprecation warning on an otherwise successful response" — a stable,
-// self-describing code so template authors see migration pressure in the
-// response body itself (runner-auth.md §4, #29-W).
-const deprecatedSigningErrorCode = "ERR.11200001"
-
-// stampDeprecatedSigning adds the response-level deprecation signal to a
-// successful bridge-path signing response. Fields are additive: callers
-// reading url/expiresInSeconds keep working unchanged.
-func stampDeprecatedSigning(resp gin.H) {
-	resp["deprecated"] = true
-	resp["errorCode"] = deprecatedSigningErrorCode
-	resp["message"] = "legacy signing without run identity is deprecated; " +
-		"migrate to per-run token ($SDP_RUN_TOKEN) + runId ($SDP_RUN_ID)" +
-		"（旧版无运行身份签发已弃用，请迁移到 per-run token）"
-}
-
 func (h *ArtifactHandler) UploadURL(c *gin.Context) {
 	var req UploadURLRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -253,7 +235,7 @@ func (h *ArtifactHandler) UploadURL(c *gin.Context) {
 		common.Fail(c, http.StatusBadRequest, err)
 		return
 	}
-	url, legacy, err := h.svc.UploadURL(c.Request.Context(), req.Key, runID)
+	url, err := h.svc.UploadURL(c.Request.Context(), req.Key, runID)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotConfigured) {
 			common.Fail(c, http.StatusServiceUnavailable, err)
@@ -262,11 +244,7 @@ func (h *ArtifactHandler) UploadURL(c *gin.Context) {
 		failSigning(c, err)
 		return
 	}
-	resp := gin.H{"url": url, "expiresInSeconds": h.expirySeconds()}
-	if legacy {
-		stampDeprecatedSigning(resp)
-	}
-	common.OKNoEscape(c, resp)
+	common.OKNoEscape(c, gin.H{"url": url, "expiresInSeconds": h.expirySeconds()})
 }
 
 func (h *ArtifactHandler) expirySeconds() int {
@@ -288,7 +266,7 @@ func (h *ArtifactHandler) StorageURL(c *gin.Context) {
 		common.Fail(c, http.StatusBadRequest, err)
 		return
 	}
-	url, legacy, err := h.svc.KeyDownloadURLScoped(c.Request.Context(), req.Key, runID)
+	url, err := h.svc.KeyDownloadURLScoped(c.Request.Context(), req.Key, runID)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotConfigured) {
 			common.Fail(c, http.StatusServiceUnavailable, err)
@@ -297,11 +275,7 @@ func (h *ArtifactHandler) StorageURL(c *gin.Context) {
 		failSigning(c, err)
 		return
 	}
-	resp := gin.H{"url": url, "expiresInSeconds": h.expirySeconds()}
-	if legacy {
-		stampDeprecatedSigning(resp)
-	}
-	common.OKNoEscape(c, resp)
+	common.OKNoEscape(c, gin.H{"url": url, "expiresInSeconds": h.expirySeconds()})
 }
 
 func (h *ArtifactHandler) Delete(c *gin.Context) {

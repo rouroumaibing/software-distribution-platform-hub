@@ -38,12 +38,6 @@ func (f fakeRunScope) DeclaredKeys(_ context.Context, runID uuid.UUID) ([]string
 	return f.declared[runID], nil
 }
 
-type fakeGlobalScope struct{ patterns []string }
-
-func (f fakeGlobalScope) DeclaredKeyPatterns(context.Context) ([]string, error) {
-	return f.patterns, nil
-}
-
 func TestAuthorizeKey_RunScoped(t *testing.T) {
 	runID := uuid.New()
 	scope := fakeRunScope{declared: map[uuid.UUID][]string{
@@ -51,20 +45,20 @@ func TestAuthorizeKey_RunScoped(t *testing.T) {
 	}}
 	svc := &ArtifactService{store: &signingFakeStore{}, urlExpiry: time.Minute, runScope: scope}
 
-	// Declared key → allowed, never flagged legacy.
-	if _, legacy, err := svc.UploadURL(context.Background(), "components/abc/v1/out.tar.gz", &runID); err != nil || legacy {
-		t.Fatalf("declared upload: err=%v legacy=%v, want nil/false", err, legacy)
+	// Declared key → allowed.
+	if _, err := svc.UploadURL(context.Background(), "components/abc/v1/out.tar.gz", &runID); err != nil {
+		t.Fatalf("declared upload: err=%v, want nil", err)
 	}
 	// Undeclared key → 403.
-	_, _, err := svc.UploadURL(context.Background(), "components/OTHER/v9/secret.tar.gz", &runID)
+	_, err := svc.UploadURL(context.Background(), "components/OTHER/v9/secret.tar.gz", &runID)
 	if !isForbidden(err) {
 		t.Fatalf("undeclared key err = %v, want 403", err)
 	}
 	// Consume side: same matrix.
-	if _, legacy, err := svc.KeyDownloadURLScoped(context.Background(), "components/abc/v1/out.tar.gz", &runID); err != nil || legacy {
-		t.Fatalf("declared download: err=%v legacy=%v, want nil/false", err, legacy)
+	if _, err := svc.KeyDownloadURLScoped(context.Background(), "components/abc/v1/out.tar.gz", &runID); err != nil {
+		t.Fatalf("declared download: err=%v, want nil", err)
 	}
-	_, _, err = svc.KeyDownloadURLScoped(context.Background(), "nope", &runID)
+	_, err = svc.KeyDownloadURLScoped(context.Background(), "nope", &runID)
 	if !isForbidden(err) {
 		t.Fatalf("undeclared download err = %v, want 403", err)
 	}
@@ -76,36 +70,51 @@ func TestAuthorizeKey_PlaceholderPattern(t *testing.T) {
 		runID: {"components/abc/${VERSION}/payload-${NAME}.txt"},
 	}}
 	svc := &ArtifactService{store: &signingFakeStore{}, urlExpiry: time.Minute, runScope: scope}
-	if _, legacy, err := svc.UploadURL(context.Background(), "components/abc/v0.6.3/payload-g6.txt", &runID); err != nil || legacy {
-		t.Fatalf("placeholder match: err=%v legacy=%v, want nil/false", err, legacy)
+	if _, err := svc.UploadURL(context.Background(), "components/abc/v0.6.3/payload-g6.txt", &runID); err != nil {
+		t.Fatalf("placeholder match: err=%v, want nil", err)
 	}
 	// Placeholder must not span slashes.
-	if _, _, err := svc.UploadURL(context.Background(), "components/abc/a/b/payload-x.txt", &runID); !isForbidden(err) {
+	if _, err := svc.UploadURL(context.Background(), "components/abc/a/b/payload-x.txt", &runID); !isForbidden(err) {
 		t.Fatalf("placeholder spanning slash err = %v, want 403", err)
 	}
 }
 
-func TestAuthorizeKey_GlobalBridge(t *testing.T) {
+// TestAuthorizeKey_NoRunIdentityFails pins #29-D: the global bridge is
+// gone, so signing without a run identity is 403 with a self-describing
+// errorCode and migration guidance — even when the key matches a declared
+// pattern. Both endpoints must fail closed.
+func TestAuthorizeKey_NoRunIdentityFails(t *testing.T) {
 	svc := &ArtifactService{store: &signingFakeStore{}, urlExpiry: time.Minute,
-		globalScope: fakeGlobalScope{patterns: []string{"components/abc/${VERSION}/out.tar.gz"}}}
-	// Bridge match → success with legacy=true (the #29-W deprecation signal).
-	if _, legacy, err := svc.UploadURL(context.Background(), "components/abc/v2/out.tar.gz", nil); err != nil || !legacy {
-		t.Fatalf("global bridge match: err=%v legacy=%v, want nil/true", err, legacy)
+		runScope: fakeRunScope{declared: map[uuid.UUID][]string{}}}
+	for _, op := range []struct {
+		name string
+		call func() error
+	}{
+		{"upload", func() error {
+			_, err := svc.UploadURL(context.Background(), "components/abc/v2/out.tar.gz", nil)
+			return err
+		}},
+		{"download", func() error {
+			_, err := svc.KeyDownloadURLScoped(context.Background(), "components/abc/v2/out.tar.gz", nil)
+			return err
+		}},
+	} {
+		err := op.call()
+		if !isForbidden(err) {
+			t.Fatalf("%s without run identity: err=%v, want 403", op.name, err)
+		}
+		ae := err.(*common.APIError)
+		if ae.ErrorCode != "ERR.11403006" {
+			t.Errorf("%s errorCode = %q, want ERR.11403006", op.name, ae.ErrorCode)
+		}
+		if len(ae.Reasons) == 0 {
+			t.Errorf("%s 403 must carry migration guidance in reasons", op.name)
+		}
 	}
-	if _, legacy, err := svc.KeyDownloadURLScoped(context.Background(), "components/abc/v2/out.tar.gz", nil); err != nil || !legacy {
-		t.Fatalf("global bridge download: err=%v legacy=%v, want nil/true", err, legacy)
-	}
-	_, _, err := svc.UploadURL(context.Background(), "components/zzz/v1/out.tar.gz", nil)
-	if !isForbidden(err) {
-		t.Fatalf("global bridge miss err = %v, want 403", err)
-	}
-}
-
-func TestAuthorizeKey_FailClosed_NoScopes(t *testing.T) {
-	svc := &ArtifactService{store: &signingFakeStore{}, urlExpiry: time.Minute}
-	_, _, err := svc.UploadURL(context.Background(), "anything", nil)
-	if !isForbidden(err) {
-		t.Fatalf("unwired scopes err = %v, want 403 (fail-closed)", err)
+	// Unwired runScope is equally fail-closed.
+	unwired := &ArtifactService{store: &signingFakeStore{}, urlExpiry: time.Minute}
+	if _, err := unwired.UploadURL(context.Background(), "anything", nil); !isForbidden(err) {
+		t.Fatalf("unwired scope err = %v, want 403 (fail-closed)", err)
 	}
 }
 
@@ -113,7 +122,7 @@ func TestAuthorizeKey_RunScopeErrorFails(t *testing.T) {
 	runID := uuid.New()
 	scope := fakeRunScope{err: errors.New("terminal run")}
 	svc := &ArtifactService{store: &signingFakeStore{}, urlExpiry: time.Minute, runScope: scope}
-	if _, _, err := svc.UploadURL(context.Background(), "components/abc/v1/out.tar.gz", &runID); !isForbidden(err) {
+	if _, err := svc.UploadURL(context.Background(), "components/abc/v1/out.tar.gz", &runID); !isForbidden(err) {
 		t.Fatalf("scope error err = %v, want 403", err)
 	}
 }

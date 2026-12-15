@@ -246,9 +246,9 @@ func runVersion(run *runmodels.PipelineRun) string {
 // --- runner-auth.md §4: signing key scopes ----------------------------------
 //
 // The artifact signing endpoints authorize a key against the run's declared
-// produces ∪ consumes (RunKeyScope) or, for the deprecated legacy bridge,
-// against every task template's declared keys (GlobalKeyScope). Both are
-// consumed through narrow interfaces in artifact/service — the artifact
+// produces ∪ consumes (RunKeyScope) — run-scoped only. The P1 global bridge
+// was removed in #29-D: signing without a run identity is 403. The scope is
+// consumed through a narrow interface in artifact/service — the artifact
 // domain never imports the run stack.
 
 // DeclaredKeysForRun resolves one run's declared artifact keys: every task
@@ -292,23 +292,6 @@ func (s *PipelineRunService) declaredKeysForPipeline(pipelineID uuid.UUID) ([]st
 			keys = append(keys, templateKeys(tpl.Produces)...)
 			keys = append(keys, templateKeys(tpl.Consumes)...)
 		}
-	}
-	return keys, nil
-}
-
-// DeclaredKeyPatterns returns every task template's raw declared keys across
-// all pipelines — the P1 global bridge for legacy callers that cannot carry
-// run identity. Placeholders (${PARAM}) stay in the patterns and match any
-// non-slash span on the artifact side (matchDeclaredKey).
-func (s *PipelineRunService) DeclaredKeyPatterns(ctx context.Context) ([]string, error) {
-	templates, err := s.taskTemplateRepo.ListAll()
-	if err != nil {
-		return nil, err
-	}
-	var keys []string
-	for _, tpl := range templates {
-		keys = append(keys, templateKeys(tpl.Produces)...)
-		keys = append(keys, templateKeys(tpl.Consumes)...)
 	}
 	return keys, nil
 }
