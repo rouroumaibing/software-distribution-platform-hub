@@ -212,6 +212,18 @@ func resolveRunScope(c *gin.Context, req *UploadURLRequest) (*uuid.UUID, error) 
 	return &id, nil
 }
 
+// failSigning maps signing errors by their own semantics (runner-auth.md
+// §4): a 403-coded APIError (key outside the authorized declared set) must
+// travel as HTTP 403, not collapse into the handler's legacy 400 bucket.
+func failSigning(c *gin.Context, err error) {
+	var ae *common.APIError
+	if errors.As(err, &ae) && ae.Code == http.StatusForbidden {
+		common.Fail(c, http.StatusForbidden, err)
+		return
+	}
+	common.Fail(c, http.StatusBadRequest, err)
+}
+
 func (h *ArtifactHandler) UploadURL(c *gin.Context) {
 	var req UploadURLRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -229,7 +241,7 @@ func (h *ArtifactHandler) UploadURL(c *gin.Context) {
 			common.Fail(c, http.StatusServiceUnavailable, err)
 			return
 		}
-		common.Fail(c, http.StatusBadRequest, err)
+		failSigning(c, err)
 		return
 	}
 	common.OKNoEscape(c, gin.H{"url": url, "expiresInSeconds": h.expirySeconds()})
@@ -260,7 +272,7 @@ func (h *ArtifactHandler) StorageURL(c *gin.Context) {
 			common.Fail(c, http.StatusServiceUnavailable, err)
 			return
 		}
-		common.Fail(c, http.StatusBadRequest, err)
+		failSigning(c, err)
 		return
 	}
 	common.OKNoEscape(c, gin.H{"url": url, "expiresInSeconds": h.expirySeconds()})
