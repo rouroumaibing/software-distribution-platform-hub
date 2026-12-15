@@ -115,6 +115,18 @@ type TaskRunStore interface {
 	ListByPipelineRunID(runID uuid.UUID) ([]models.TaskRun, error)
 }
 
+// GenerationStore is the rerun-generation surface over task_runs. Kept
+// separate from TaskRunStore so existing single-purpose fakes are unaffected;
+// nil (tests / unwired) = generation features degrade gracefully: the gate
+// simply sees no awaiting tasks and history is empty, while phase CAS and
+// token mint (the core rerun fixes) still work. Production wiring injects the
+// same TaskRunRepository instance that backs taskRepo.
+type GenerationStore interface {
+	MarkAwaitingGeneration(runID uuid.UUID, taskName, operator string) error
+	AwaitingGenerations(runID uuid.UUID) (map[string]string, error)
+	ListAttempts(taskRunID uuid.UUID) ([]models.TaskRunAttempt, error)
+}
+
 // PipelineDefStore reads the pipeline definition (version + component).
 type PipelineDefStore interface {
 	GetByID(id uuid.UUID) (*pipelinemodels.Pipeline, error)
@@ -287,8 +299,12 @@ func (o PipelineRunOptions) Summary() string {
 // from a Pipeline's current stages/tasks + target), and Delete
 // isn't a normal operation on history. Handler wires these methods by hand.
 type PipelineRunService struct {
-	repo             PipelineRunStore
-	taskRepo         TaskRunStore
+	repo     PipelineRunStore
+	taskRepo TaskRunStore
+	// generationStore is the rerun-generation persistence surface (rerun #30).
+	// Optional: nil in legacy test fixtures = generation gate/history disabled,
+	// core phase-CAS + token-mint rerun fixes still apply.
+	generationStore  GenerationStore
 	pipelineRepo     PipelineDefStore
 	varSource        VarSource
 	stageRepo        StageStore
@@ -348,6 +364,11 @@ func (s *PipelineRunService) SetRolloutStore(st RolloutSnapshotStore) { s.rollou
 // Production wiring calls this from wire.go; nil (tests) = tokens skipped,
 // signing falls back to the legacy declared-set path.
 func (s *PipelineRunService) SetRunTokenMinter(m *runtoken.Minter) { s.runTokenMinter = m }
+
+// SetGenerationStore wires the rerun-generation persistence surface (#30).
+// Nil (tests / unwired) keeps the legacy fakes working with generation
+// features disabled while phase CAS and token mint still apply.
+func (s *PipelineRunService) SetGenerationStore(st GenerationStore) { s.generationStore = st }
 
 // SetEnvironmentMetaStore is kept for existing test fixtures. Production
 // wiring uses PipelineRunOptions.EnvironmentAttributionEnabled.
@@ -943,6 +964,35 @@ func (s *PipelineRunService) ApplyStatus(ctx context.Context, targetID uuid.UUID
 	if err != nil {
 		applog.Infof("run: status for unknown run %s on target %s (ignored): %v", payload.PipelineRunName, targetID, err)
 		return nil
+	}
+
+	// Generation gate (D4): a rerun deletes the target TaskRun CR and rebuilds
+	// it with a fresh UID. Frames queued just before the delete can carry the
+	// outgoing UID and a stale terminal phase; if allowed through they would
+	// write Failed onto the just-revived run, and ApplyStatusFrame's n==0 guard
+	// would then drop every subsequent new-generation frame. Detect such stale
+	// tail frames BEFORE ApplyStatusFrame and discard the whole frame. A task
+	// is stale when it is still awaiting a fresh generation (rerun endpoint set
+	// the flag) and the frame's UID matches the archived outgoing UID. Must be
+	// here — inside SaveStatus would already be too late for the run phase.
+	var awaiting map[string]string
+	if s.generationStore != nil {
+		var aerr error
+		awaiting, aerr = s.generationStore.AwaitingGenerations(run.ID)
+		if aerr != nil {
+			applog.Warnf("run: generation gate lookup failed for run %s (failing open): %v", run.ID, aerr)
+		}
+	}
+	if len(awaiting) > 0 {
+		for _, ts := range payload.Tasks {
+			if ts.UID == "" {
+				continue
+			}
+			if outgoingUID, flagged := awaiting[ts.Name]; flagged && ts.UID == outgoingUID {
+				applog.Infof("run: stale generation frame for run %s task %s (uid=%s) discarded", run.ID, ts.Name, ts.UID)
+				return nil
+			}
+		}
 	}
 
 	var startTime, completionTime *time.Time
@@ -2027,10 +2077,29 @@ func (s *PipelineRunService) Redispatch(ctx context.Context, runID uuid.UUID) (*
 		return last, nil
 	}
 
+	// D6: redispatch previously copied last.Payload verbatim, so the rebuilt
+	// run inherited the first dispatch's token (dead at a terminal phase, and
+	// with the original exp). Mint a fresh token into a copy of the payload so
+	// a long run's re-delivery gets a live identity. Best-effort: a mint failure
+	// falls back to the original payload/copied token (same as apply path).
+	redispatchPayload := last.Payload
+	if s.runTokenMinter != nil {
+		var apply runnerapi.ApplyPipelineRunPayload
+		if err := json.Unmarshal(last.Payload, &apply); err == nil {
+			if tok, merr := s.runTokenMinter.Mint(runID, time.Now()); merr != nil {
+				applog.Warnf("run: run-token mint failed for redispatch %s (fallback to copied token): %v", runID, merr)
+			} else {
+				apply.RunToken = tok
+				if raw, jerr := json.Marshal(apply); jerr == nil {
+					redispatchPayload = raw
+				}
+			}
+		}
+	}
 	job := &models.DispatchJob{
 		PipelineRunID: runID,
 		TargetID:      last.TargetID,
-		Payload:       last.Payload,
+		Payload:       redispatchPayload,
 		State:         models.DispatchJobPending,
 	}
 	if err := s.dispatchRepo.Create(job); err != nil {

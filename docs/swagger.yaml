@@ -1338,6 +1338,40 @@ paths:
       summary: List tasks of a pipeline run
       tags:
       - runs
+  /runs/{id}/tasks/{name}/attempts:
+    get:
+      description: Returns the immutable per-generation snapshots (one row per rerun)
+        for one DAG node, oldest first. The live/current generation is NOT included
+        — it is served by the normal task endpoints.
+      parameters:
+      - description: Pipeline Run ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Task name
+        in: path
+        name: name
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/common.Envelope'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/common.Envelope'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/common.Envelope'
+      summary: Archived generations of a pipeline-run task
+      tags:
+      - runs
   /runs/{id}/tasks/{name}/log:
     get:
       description: Returns the ordered log chunks the hub persisted as a Runner streamed

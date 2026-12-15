@@ -422,6 +422,7 @@ func main() {
 		gdb:              gdb,
 		runRepo:          pipelineRunRepo,
 		taskRepo:         taskRunRepo,
+		generationStore:  taskRunRepo,
 		pipelineRepo:     pipelineSvc,
 		stageRepo:        stageRepo,
 		taskTemplateRepo: taskTemplateRepo,
@@ -972,6 +973,8 @@ func main() {
 	scoped.POST("/runs/:id/cancel", wrap(middleware.ResourceRun, "id", permmodels.ActionPipelineTrigger, pipelineRunHandler.Cancel)...)
 	// 单任务重跑：只重跑某个任务及其下游，不重投整个 run（C-07）。
 	scoped.POST("/runs/:id/tasks/:name/rerun", wrap(middleware.ResourceRun, "id", permmodels.ActionPipelineTrigger, pipelineRunHandler.RerunTask)...)
+	// 任务执行历史：每次 rerun 归档一代只读快照（#30）。
+	scoped.GET("/runs/:id/tasks/:name/attempts", wrap(middleware.ResourceRun, "id", permmodels.ActionComponentRead, pipelineRunHandler.TaskAttempts)...)
 
 	// 触发器（ui-12 §4.3 / N-21）：全部 pipeline 作用域，权限经组件归属解析。
 	// cron-preview 挂 triggers 的静态兄弟段（/pipelines/:id/triggers-preview），

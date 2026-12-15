@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runtoken"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 )
@@ -180,5 +183,76 @@ func TestRerunTaskRejectsUnknownTask(t *testing.T) {
 	err := svc.RerunTask(context.Background(), run.ID, "ghost", "bob")
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("err = %v, want wrapped gorm.ErrRecordNotFound", err)
+	}
+}
+
+// recordingGenerationStore is a GenerationStore test double: it records the
+// MarkAwaitingGeneration call and returns a controllable awaiting map.
+type recordingGenerationStore struct {
+	marked   []string
+	markOp   string
+	awaiting map[string]string
+	attempts []models.TaskRunAttempt
+}
+
+func (g *recordingGenerationStore) MarkAwaitingGeneration(_ uuid.UUID, taskName, operator string) error {
+	g.marked = append(g.marked, taskName)
+	g.markOp = operator
+	return nil
+}
+func (g *recordingGenerationStore) AwaitingGenerations(uuid.UUID) (map[string]string, error) {
+	return g.awaiting, nil
+}
+func (g *recordingGenerationStore) ListAttempts(uuid.UUID) ([]models.TaskRunAttempt, error) {
+	return g.attempts, nil
+}
+
+// D6: rerun must mint a fresh per-run token into the payload and mark the
+// outgoing generation as awaiting (so the ApplyStatus gate can reject stale
+// tail frames). The token must carry this run's identity and decode cleanly.
+func TestRerunTaskMintsFreshTokenAndMarksGeneration(t *testing.T) {
+	disp := &controlDispatcher{}
+	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-d6", Phase: runnerapi.PipelineRunFailed}
+	svc := controlService(disp, run)
+	minter := runtoken.NewMinter([]byte("d6-test-secret"), 0)
+	svc.SetRunTokenMinter(minter)
+	gen := &recordingGenerationStore{}
+	svc.SetGenerationStore(gen)
+
+	if err := svc.RerunTask(context.Background(), run.ID, "build", "alice"); err != nil {
+		t.Fatalf("RerunTask: %v", err)
+	}
+	job := firstControlJob(t, svc)
+	var p runnerapi.RerunTaskPayload
+	if err := json.Unmarshal(job.Payload, &p); err != nil {
+		t.Fatalf("payload unmarshal: %v", err)
+	}
+	if !strings.HasPrefix(p.RunToken, runtoken.Prefix) {
+		t.Fatalf("RunToken = %q, want prefixed fresh token", p.RunToken)
+	}
+	claims, err := minter.Verify(p.RunToken, time.Now())
+	if err != nil {
+		t.Fatalf("Verify fresh token: %v", err)
+	}
+	if claims.RunID != run.ID.String() {
+		t.Errorf("token runID = %q, want %q", claims.RunID, run.ID)
+	}
+	if len(gen.marked) != 1 || gen.marked[0] != "build" || gen.markOp != "alice" {
+		t.Errorf("MarkAwaitingGeneration calls = %v op=%q, want [build] alice", gen.marked, gen.markOp)
+	}
+}
+
+func TestTaskAttemptsReturnsArchivedGenerations(t *testing.T) {
+	svc := &PipelineRunService{
+		taskRepo: taskRunStoreWithTask{},
+	}
+	gen := &recordingGenerationStore{attempts: []models.TaskRunAttempt{{UID: "u1"}, {UID: "u2"}}}
+	svc.SetGenerationStore(gen)
+	out, err := svc.TaskAttempts(uuid.New(), "build")
+	if err != nil {
+		t.Fatalf("TaskAttempts: %v", err)
+	}
+	if len(out) != 2 || out[0].UID != "u1" || out[1].UID != "u2" {
+		t.Errorf("attempts = %+v, want u1,u2", out)
 	}
 }

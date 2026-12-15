@@ -505,3 +505,28 @@ func (h *PipelineRunHandler) RerunTask(c *gin.Context) {
 	}
 	common.OK(c, gin.H{"message": "rerun dispatched", "runId": id.String(), "taskName": taskName})
 }
+
+// TaskAttempts godoc
+// @Summary Archived generations of a pipeline-run task
+// @Description Returns the immutable per-generation snapshots (one row per rerun) for one DAG node, oldest first. The live/current generation is NOT included — it is served by the normal task endpoints.
+// @Tags runs
+// @Produce json
+// @Param id path string true "Pipeline Run ID (UUID)"
+// @Param name path string true "Task name"
+// @Success 200 {object} common.Envelope
+// @Failure 400 {object} common.Envelope
+// @Failure 404 {object} common.Envelope
+// @Router /runs/{id}/tasks/{name}/attempts [get]
+func (h *PipelineRunHandler) TaskAttempts(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		common.Fail(c, http.StatusBadRequest, err)
+		return
+	}
+	attempts, err := h.svc.TaskAttempts(id, c.Param("name"))
+	if err != nil {
+		common.AbortWithError(c, err)
+		return
+	}
+	common.OK(c, gin.H{"attempts": attempts})
+}

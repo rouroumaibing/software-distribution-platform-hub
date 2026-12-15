@@ -1664,6 +1664,54 @@ const docTemplate = `{
                 }
             }
         },
+        "/runs/{id}/tasks/{name}/attempts": {
+            "get": {
+                "description": "Returns the immutable per-generation snapshots (one row per rerun) for one DAG node, oldest first. The live/current generation is NOT included — it is served by the normal task endpoints.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "runs"
+                ],
+                "summary": "Archived generations of a pipeline-run task",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Pipeline Run ID (UUID)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Task name",
+                        "name": "name",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
         "/runs/{id}/tasks/{name}/log": {
             "get": {
                 "description": "Returns the ordered log chunks the hub persisted as a Runner streamed them over MessageLogChunk. Use the :name path param for a specific DAG task, or the /runs/:id/log variant for run-level output. Chunks are served in emission order.",

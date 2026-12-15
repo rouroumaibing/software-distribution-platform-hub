@@ -144,10 +144,51 @@ func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, tas
 		return fmt.Errorf("task %q is not part of run %s: %w", taskName, runID, err)
 	}
 
+	// D4: revive the terminal run so the rebuilt TaskRun's status frames are
+	// no longer absorbed by the terminal-state guard (ApplyStatusFrame n==0
+	// skips the whole Tasks loop). CAS on the terminal phases mirrors the
+	// runner's applyRerunReviveIntent (Failed/Succeeded → Running); rows:0 means
+	// a concurrent rerun/Cancel already moved the run — surface a 409 rather
+	// than dispatching a rerun whose frames would be dropped.
+	if cas, ok := s.repo.(phaseCASStore); ok {
+		n, uerr := cas.TransitionPhase(runID,
+			[]string{string(runnerapi.PipelineRunFailed), string(runnerapi.PipelineRunSucceeded)},
+			runnerapi.PipelineRunRunning, "rerun requested by "+operator, nil)
+		if uerr != nil {
+			return fmt.Errorf("revive run %s for rerun: %w", runID, uerr)
+		}
+		if n == 0 {
+			return common.DomainErrorWithReasons(common.KindRun, http.StatusConflict, 5,
+				"run phase changed concurrently; retry the rerun")
+		}
+	}
+
+	// D4 generation boundary: archive the outgoing generation of the target
+	// task (with operator attribution) and flag the row as awaiting a fresh
+	// CR UID. The ApplyStatus gate uses this to discard stale tail frames.
+	// Best-effort: if archiving fails, the rerun still proceeds; reflux falls
+	// back to UID-diff archiving in SaveStatus.
+	if s.generationStore != nil {
+		if err := s.generationStore.MarkAwaitingGeneration(runID, taskName, operator); err != nil {
+			applog.Warnf("run: mark awaiting generation failed for run %s task %s: %v", runID, taskName, err)
+		}
+	}
+
 	payload := &runnerapi.RerunTaskPayload{
 		PipelineRunName: run.CRName,
 		TaskName:        taskName,
 		Operator:        operator,
+	}
+	// D6: mint a fresh per-run token so the rebuilt TaskRun does not inherit
+	// the first generation's dead/expiring token. Best-effort like the apply
+	// path: a mint failure leaves RunToken empty and the runner keeps the old
+	// token (visible rerun still works; artifact upload may still 401).
+	if s.runTokenMinter != nil {
+		if tok, err := s.runTokenMinter.Mint(runID, time.Now()); err != nil {
+			applog.Warnf("run: run-token mint failed for rerun %s (fallback to inherited token): %v", runID, err)
+		} else {
+			payload.RunToken = tok
+		}
 	}
 	// Durable queue: rerun survives replica/connection mismatches. The
 	// runner's rerun is a single atomic delete+recreate of the target
@@ -159,4 +200,19 @@ func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, tas
 	}
 	applog.Infof("run: task rerun dispatched for run %s task %q by %s", runID, taskName, operator)
 	return nil
+}
+
+// TaskAttempts returns the archived generations of one DAG node, oldest first.
+// The live TaskRun row (current generation) is intentionally excluded — it is
+// returned by the normal task endpoints. Used by the console "execution history"
+// view to render "attempt #N" alongside each archived snapshot.
+func (s *PipelineRunService) TaskAttempts(runID uuid.UUID, taskName string) ([]models.TaskRunAttempt, error) {
+	if s.generationStore == nil {
+		return nil, nil
+	}
+	tr, err := s.taskRepo.GetByRunAndTaskName(runID, taskName)
+	if err != nil {
+		return nil, err
+	}
+	return s.generationStore.ListAttempts(tr.ID)
 }

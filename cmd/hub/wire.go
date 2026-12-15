@@ -429,6 +429,7 @@ type runServiceDeps struct {
 	gdb              *gorm.DB
 	runRepo          runsvc.PipelineRunStore
 	taskRepo         runsvc.TaskRunStore
+	generationStore  runsvc.GenerationStore
 	pipelineRepo     runsvc.PipelineDefStore
 	stageRepo        runsvc.StageStore
 	taskTemplateRepo runsvc.TaskTemplateStore
@@ -505,6 +506,10 @@ func wirePipelineRuntime(ctx context.Context, cfg *config.Config, deps runServic
 	// runner-auth.md §3：per-run token 铸造器随装配注入（nil = 跳过，签发
 	// 端点降级 legacy 声明集路径）。
 	runSvc.SetRunTokenMinter(deps.runTokenMinter)
+	// rerun #30：代际归档/历史/代际门持久化面；同一 TaskRunRepository 实例。
+	if deps.generationStore != nil {
+		runSvc.SetGenerationStore(deps.generationStore)
+	}
 	applog.Infof("hub: pipeline run service policy: %s", runSvc.PolicySummary())
 
 	if deps.sweepGate != nil {
