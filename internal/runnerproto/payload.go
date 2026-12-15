@@ -43,6 +43,12 @@ type ApplyPipelineRunPayload struct {
 	// PUT /api/v1/runs/{runId}/artifacts/{name} — ownership is resolved
 	// hub-side from the run row, scripts never carry tenant context.
 	RunID string `json:"runID,omitempty"`
+	// RunToken is the per-run short-lived bearer token (SDP_RUN_TOKEN,
+	// runner-auth.md §3): minted at dispatch, delivered over this
+	// already-authenticated WS frame, injected into Job pods by the runner.
+	// The artifact signing endpoints authorize it against the run's declared
+	// key set; a terminal run kills the token regardless of exp.
+	RunToken string `json:"runToken,omitempty"`
 	// PublishVersion is the hub-side pipeline/publish version this run was
 	// triggered from. It's an optional, immutable marker captured by the
 	// ApplyHandler as a snapshot annotation so the exact stage/task

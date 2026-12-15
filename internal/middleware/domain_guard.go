@@ -79,8 +79,11 @@ type DomainRule struct {
 // needs a machine-identity decision (runner-auth design), tracked separately.
 //
 //	enroll-token / join-bundle  — runner bootstrap (runner cmd + cloud-init)
-//	artifacts/upload-url        — archive task push (runner)
-//	artifacts/storage-url       — runner artifact consume (job_builder)
+//	artifacts/upload-url        — archive task push；已自守收口（#28，
+//	                              runner-auth.md §4）：key ∈ run 声明集 +
+//	                              per-run token，仍留清单因豁免的是用户
+//	                              RBAC 而非全部鉴权
+//	artifacts/storage-url       — runner artifact consume；同上已自守收口
 //	runs/:id/artifacts/:name    — runner artifact upload
 //	artifacts/:id/scan-result   — S-2 双通道回写，调用方未核实（console 或扫描器）
 //	notifications/read-mark     — 用户自态游标（无需组件归属）

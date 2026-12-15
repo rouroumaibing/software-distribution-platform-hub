@@ -37,6 +37,10 @@ func (f *serialTplRepo) ListByStageID(id uuid.UUID) ([]pipelinemodels.PipelineTa
 	return f.byStage[id], nil
 }
 
+func (f *serialTplRepo) ListAll() ([]pipelinemodels.PipelineTaskTemplate, error) {
+	return nil, nil
+}
+
 func serialTask(name string) pipelinemodels.PipelineTaskTemplate {
 	return pipelinemodels.PipelineTaskTemplate{
 		Name:       name,

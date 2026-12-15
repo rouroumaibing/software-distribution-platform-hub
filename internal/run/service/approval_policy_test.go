@@ -110,6 +110,10 @@ func (s stubStageStore) ListByPipelineID(uuid.UUID) ([]pipelinemodels.PipelineSt
 
 type stubTemplateStore struct{ timeout int }
 
+func (s stubTemplateStore) ListAll() ([]pipelinemodels.PipelineTaskTemplate, error) {
+	return nil, nil
+}
+
 func (s stubTemplateStore) ListByStageID(uuid.UUID) ([]pipelinemodels.PipelineTaskTemplate, error) {
 	cfg, _ := jsonMarshalApprovalConfig(int64(s.timeout))
 	return []pipelinemodels.PipelineTaskTemplate{{
@@ -338,6 +342,10 @@ func approvalGateService(disp Dispatcher, store DispatchJobStore) *PipelineRunSe
 }
 
 type gateTemplateStore struct{}
+
+func (gateTemplateStore) ListAll() ([]pipelinemodels.PipelineTaskTemplate, error) {
+	return nil, nil
+}
 
 func (gateTemplateStore) ListByStageID(uuid.UUID) ([]pipelinemodels.PipelineTaskTemplate, error) {
 	return []pipelinemodels.PipelineTaskTemplate{

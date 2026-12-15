@@ -1,12 +1,14 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
 
 	uuid "github.com/google/uuid"
+	"gorm.io/datatypes"
 
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
 
@@ -239,4 +241,86 @@ func runVersion(run *runmodels.PipelineRun) string {
 		}
 	}
 	return "run-" + run.ID.String()[:8]
+}
+
+// --- runner-auth.md §4: signing key scopes ----------------------------------
+//
+// The artifact signing endpoints authorize a key against the run's declared
+// produces ∪ consumes (RunKeyScope) or, for the deprecated legacy bridge,
+// against every task template's declared keys (GlobalKeyScope). Both are
+// consumed through narrow interfaces in artifact/service — the artifact
+// domain never imports the run stack.
+
+// DeclaredKeysForRun resolves one run's declared artifact keys: every task
+// template of the owning pipeline's produces ∪ consumes, param-substituted
+// with the run's params (same substitution the G-2 registration uses, so a
+// key uploaded by a task matches what was declared). Errors when the run
+// does not exist or is terminal — a finished run must not mint new URLs.
+func (s *PipelineRunService) DeclaredKeysForRun(ctx context.Context, runID uuid.UUID) ([]string, error) {
+	run, err := s.repo.GetByID(runID)
+	if err != nil {
+		return nil, err
+	}
+	if isTerminalPhase(run.Phase) {
+		return nil, fmt.Errorf("run %s is terminal (%s): run token dead", runID, run.Phase)
+	}
+	var params []runnerapi.Param
+	if len(run.Params) > 0 {
+		_ = json.Unmarshal(run.Params, &params)
+	}
+	keys, err := s.declaredKeysForPipeline(run.PipelineID)
+	if err != nil {
+		return nil, err
+	}
+	return substituteParamsSlice(keys, paramsMap(params)), nil
+}
+
+// declaredKeysForPipeline walks pipeline → stages → templates and unions the
+// raw (placeholder-bearing) Produces + Consumes keys.
+func (s *PipelineRunService) declaredKeysForPipeline(pipelineID uuid.UUID) ([]string, error) {
+	stages, err := s.stageRepo.ListByPipelineID(pipelineID)
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, stage := range stages {
+		templates, err := s.taskTemplateRepo.ListByStageID(stage.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, tpl := range templates {
+			keys = append(keys, templateKeys(tpl.Produces)...)
+			keys = append(keys, templateKeys(tpl.Consumes)...)
+		}
+	}
+	return keys, nil
+}
+
+// DeclaredKeyPatterns returns every task template's raw declared keys across
+// all pipelines — the P1 global bridge for legacy callers that cannot carry
+// run identity. Placeholders (${PARAM}) stay in the patterns and match any
+// non-slash span on the artifact side (matchDeclaredKey).
+func (s *PipelineRunService) DeclaredKeyPatterns(ctx context.Context) ([]string, error) {
+	templates, err := s.taskTemplateRepo.ListAll()
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, tpl := range templates {
+		keys = append(keys, templateKeys(tpl.Produces)...)
+		keys = append(keys, templateKeys(tpl.Consumes)...)
+	}
+	return keys, nil
+}
+
+// templateKeys unmarshals one jsonb produces/consumes column; null/empty → nil.
+func templateKeys(col datatypes.JSON) []string {
+	if len(col) == 0 || string(col) == "null" {
+		return nil
+	}
+	var keys []string
+	if err := json.Unmarshal(col, &keys); err != nil {
+		return nil
+	}
+	return keys
 }

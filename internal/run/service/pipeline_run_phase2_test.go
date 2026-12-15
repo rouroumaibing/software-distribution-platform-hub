@@ -155,6 +155,10 @@ func (fakeStageStore) ListByPipelineID(uuid.UUID) ([]pipelinemodels.PipelineStag
 
 type fakeTaskTemplateStore struct{}
 
+func (fakeTaskTemplateStore) ListAll() ([]pipelinemodels.PipelineTaskTemplate, error) {
+	return nil, nil
+}
+
 func (fakeTaskTemplateStore) ListByStageID(uuid.UUID) ([]pipelinemodels.PipelineTaskTemplate, error) {
 	return []pipelinemodels.PipelineTaskTemplate{{
 		Name:        "task-1",

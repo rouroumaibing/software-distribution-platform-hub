@@ -34,6 +34,7 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/platform/objectstore"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/realmsettings"
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runtoken"
 
 	artifacthandler "github.com/rouroumaibing/software-distribution-platform-hub/internal/artifact/handler"
 	artifactrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/artifact/repository"
@@ -105,6 +106,16 @@ var (
 // @securityDefinitions.apikey  BearerAuth
 // @in              header
 // @name            Authorization
+
+// runKeyScopeAdapter adapts PipelineRunService.DeclaredKeysForRun onto the
+// artifact service's RunKeyScope interface (runner-auth.md §4) — the name
+// differs so the run-side method can carry its own doc; the artifact domain
+// never imports the run stack.
+type runKeyScopeAdapter struct{ svc *runsvc.PipelineRunService }
+
+func (a runKeyScopeAdapter) DeclaredKeys(ctx context.Context, runID uuid.UUID) ([]string, error) {
+	return a.svc.DeclaredKeysForRun(ctx, runID)
+}
 
 func main() {
 	applog.Init()
@@ -396,6 +407,17 @@ func main() {
 
 	// Business-policy assembly lives in wire.go. Every optional collaborator
 	// and switch is passed at construction; nil no longer carries a meaning.
+	// runner-auth.md §3：per-run token 签名密钥派生（显式 env > 制品签名密钥
+	// > dev 随机 per-boot）。minter 同时服务 runSvc（铸）与 authenticator（验）。
+	runTokenSecret := runtoken.DeriveSecret(cfg.RunTokenSecret, cfg.ArtifactStoreSignSecret)
+	if runTokenSecret == nil {
+		var err error
+		if runTokenSecret, err = runtoken.RandomSecret(); err != nil {
+			applog.Fatalf("hub: run token secret: %v", err)
+		}
+		applog.Warnf("hub: no RUN_TOKEN_SECRET / ARTIFACT_STORE_SIGN_SECRET — per-run tokens use an ephemeral per-boot key (dev only)")
+	}
+	runTokenMinter := runtoken.NewMinter(runTokenSecret, 0)
 	runSvc, triggerSvc := wirePipelineRuntime(ctx, cfg, runServiceDeps{
 		gdb:              gdb,
 		runRepo:          pipelineRunRepo,
@@ -416,6 +438,7 @@ func main() {
 		envMeta:          &environmentMetaResolver{envRepo: envRepo},
 		production:       envRepo,
 		artifacts:        artifactSvc,
+		runTokenMinter:   runTokenMinter,
 		vars: runVarSource{
 			componentConfigRepo: componentConfigRepo,
 			variableGroups:      variableGroupSvc,
@@ -425,6 +448,10 @@ func main() {
 		settingStore:   settingStore,
 		triggerRepo:    pipelinerepo.NewTriggerRepository(gdb),
 	})
+	// runner-auth.md §4：签发端点授权面装配。run 作用域经窄接口适配器
+	// （DeclaredKeysForRun 名字对齐 RunKeyScope）；全局桥直接复用
+	// DeclaredKeyPatterns。两者都由 run service 承载，artifact 域不 import run 栈。
+	artifactSvc.SetKeyScopes(runKeyScopeAdapter{runSvc}, runSvc)
 	// HTTP pull-claim 回调（§2.6 目标态）：gateway 不依赖 run/service 与
 	// target/service，经闭包把两类可领取工作（dispatch jobs + agent ops）统一
 	// 转换为 ClaimedJob 形态；agent op 以 Kind="agent_op" 进同一响应。
@@ -576,6 +603,16 @@ func main() {
 		// 在方法门被拦下所有非安全方法，不再以属主身份放行全部写操作。
 		return row.Subject, row.Scopes, nil
 	})
+	// runner-auth.md §3：per-run 机器 token 校验链（HMAC 自签，前缀路由）。
+	// 端点级授权（key ∈ run 声明集）在签发 handler 里做；作用域面（run token
+	// 只能打制品机器端点）由 api 组上的 RunTokenScopeGuard 承担。
+	auth.SetRunTokenVerifier(func(rawToken string) (*middleware.RunTokenIdentity, error) {
+		claims, verr := runTokenMinter.Verify(rawToken, time.Now())
+		if verr != nil {
+			return nil, verr
+		}
+		return &middleware.RunTokenIdentity{RunID: claims.RunID, JTI: claims.JTI, ExpiresAt: claims.ExpiresAt}, nil
+	})
 
 	// --- router -------------------------------------------------------------
 	// (Org carrier-group reconcile removed: the org dimension lives in the
@@ -662,6 +699,12 @@ func main() {
 	// the same ids bindings and membership rows key on. Token-groups parsing
 	// remains only as the resolver-error fallback.
 	api.Use(middleware.UserContextWithOrgs(orgMembershipSource(orgMemberRepo)))
+	// runner-auth.md §3：per-run token 作用域面护栏——run 身份只能打制品
+	// 机器端点，其余路径一律 401（scope 泄漏即拒绝）。
+	api.Use(middleware.RunTokenScopeGuard(map[string]struct{}{
+		"/api/v1/artifacts/upload-url":  {},
+		"/api/v1/artifacts/storage-url": {},
+	}))
 	// AuditMiddleware is the single cross-cutting writer for mutating requests
 	// (§6). It runs after UserContext so the subject is resolved, and wraps
 	// every route so business code never writes audit rows itself. The

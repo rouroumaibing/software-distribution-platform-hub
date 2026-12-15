@@ -21,6 +21,12 @@ const contextKeyClaims = "auth.claims"
 // patTokenPrefix routes bearer tokens into the PAT verification path (§6.4).
 const patTokenPrefix = "sdp_pat_"
 
+// RunTokenPrefix routes bearer tokens into the per-run token verification
+// chain (runner-auth.md §3). Minted per dispatch by the hub, delivered to
+// Job pods via SDP_RUN_TOKEN; authorized only on the artifact machine-flow
+// surface (RunTokenScopeGuard).
+const RunTokenPrefix = "sdp_run_"
+
 var (
 	errMissingBearer = errors.New("missing bearer token")
 	errWrongClient   = errors.New("token was not issued for this client")
@@ -59,6 +65,19 @@ type keycloakClaims struct {
 	// JWT/session identities never carry it (json:"-" so a client cannot
 	// inject it via token claims). Consumed by RequirePATWriteScope.
 	PATScope string `json:"-"`
+	// RunToken, when set, means the bearer was a per-run machine token
+	// (runner-auth.md §3): sub is "run:<runID>", the RBAC subject has no
+	// bindings (anonymous-equivalent for user flows), and RunTokenScopeGuard
+	// restricts the request to the artifact machine endpoints. Set
+	// programmatically only; json:"-" so claims injection can't forge it.
+	RunToken *RunTokenIdentity `json:"-"`
+}
+
+// RunTokenIdentity is the verified content of a sdp_run_ bearer token.
+type RunTokenIdentity struct {
+	RunID     string
+	JTI       string
+	ExpiresAt int64
 }
 
 // AuthConfig holds the Keycloak realm connection details.
@@ -94,6 +113,10 @@ type Authenticator struct {
 	// patVerifier resolves `sdp_pat_*` bearer tokens (§6.4) to their owner's
 	// subject plus the token's scope (read | write). Nil = PAT 鉴权未装配（纯 JWT）。
 	patVerifier func(rawToken string) (subject string, scope string, err error)
+	// runTokenVerifier resolves `sdp_run_*` bearer tokens (runner-auth.md
+	// §3) to their per-run identity. Nil = per-run tokens not wired (tests,
+	// minimal deployments) — such tokens then fail the KC verify path.
+	runTokenVerifier func(rawToken string) (*RunTokenIdentity, error)
 	// sessionVerifier resolves the httpOnly session cookie (AUTH-ARCHITECTURE
 	// §8) to an identity. Highest-priority path: when present and the cookie
 	// is valid, the bearer/PAT paths are skipped entirely. Nil = BFF session
@@ -121,6 +144,13 @@ type SessionIdentity struct {
 // RequirePATWriteScope — read-scoped tokens must never reach a write route.
 func (a *Authenticator) SetPATVerifier(fn func(rawToken string) (subject string, scope string, err error)) {
 	a.patVerifier = fn
+}
+
+// SetRunTokenVerifier wires per-run token verification (runner-auth.md §3).
+// The verifier MUST fail-closed on bad signature / audience / expiry; run
+// phase (terminal ⇒ dead) is checked at the signing endpoints, not here.
+func (a *Authenticator) SetRunTokenVerifier(fn func(rawToken string) (*RunTokenIdentity, error)) {
+	a.runTokenVerifier = fn
 }
 
 // SetSessionVerifier wires the BFF session-cookie path (AUTH-ARCHITECTURE §8).
@@ -240,6 +270,25 @@ func (a *Authenticator) Middleware() gin.HandlerFunc {
 			return
 		}
 
+		// runner-auth.md §3：per-run 机器 token 走独立校验链（HMAC 自签，
+		// 不经 Keycloak）。sub 注入为 run:<runID> —— RBAC 无此绑定（匿名等价），
+		// 具体端点授权由 RunTokenScopeGuard + 签发端点声明集校验承担。
+		if strings.HasPrefix(rawToken, RunTokenPrefix) && a.runTokenVerifier != nil {
+			ident, verr := a.runTokenVerifier(rawToken)
+			if verr != nil {
+				common.Fail(c, http.StatusUnauthorized, verr)
+				c.Abort()
+				return
+			}
+			c.Set(contextKeyClaims, keycloakClaims{
+				Subject:         "run:" + ident.RunID,
+				AuthorizedParty: a.clientID,
+				RunToken:        ident,
+			})
+			c.Next()
+			return
+		}
+
 		idToken, err := a.verifier.Verify(c.Request.Context(), rawToken)
 		if err != nil {
 			common.Fail(c, http.StatusUnauthorized, err)
@@ -261,5 +310,39 @@ func (a *Authenticator) Middleware() gin.HandlerFunc {
 
 		c.Set(contextKeyClaims, claims)
 		c.Next()
+	}
+}
+
+// CurrentRunToken returns the verified per-run identity when the request
+// authenticated via a sdp_run_ token, else nil. Consumers: the artifact
+// signing endpoints (scope resolution) and RunTokenScopeGuard.
+func CurrentRunToken(c *gin.Context) *RunTokenIdentity {
+	raw, ok := c.Get(contextKeyClaims)
+	if !ok {
+		return nil
+	}
+	claims, ok := raw.(keycloakClaims)
+	if !ok || claims.RunToken == nil {
+		return nil
+	}
+	return claims.RunToken
+}
+
+// RunTokenScopeGuard contains per-run tokens to the artifact machine-flow
+// surface (runner-auth.md §3): any other path answering a run token is a
+// scope leak, so the guard 401s everything outside the allowlist. Runs
+// after UserContext, before any route logic.
+func RunTokenScopeGuard(allowedPaths map[string]struct{}) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if CurrentRunToken(c) == nil {
+			c.Next()
+			return
+		}
+		if _, ok := allowedPaths[c.FullPath()]; ok {
+			c.Next()
+			return
+		}
+		common.Fail(c, http.StatusUnauthorized, errors.New("run token is not valid on this endpoint"))
+		c.Abort()
 	}
 }

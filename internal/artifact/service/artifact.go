@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -26,6 +27,10 @@ type ArtifactService struct {
 	repo      *repository.ArtifactRepository
 	store     storage.Client
 	urlExpiry time.Duration
+	// runScope / globalScope back the runner-auth.md §4 signing matrix.
+	// Unwired = fail-closed (no signing at all).
+	runScope    RunKeyScope
+	globalScope GlobalKeyScope
 }
 
 func NewArtifactService(repo *repository.ArtifactRepository, store storage.Client, urlExpiry time.Duration) *ArtifactService {
@@ -33,6 +38,14 @@ func NewArtifactService(repo *repository.ArtifactRepository, store storage.Clien
 		urlExpiry = 15 * time.Minute
 	}
 	return &ArtifactService{repo: repo, store: store, urlExpiry: urlExpiry}
+}
+
+// SetKeyScopes wires the signing authorization matrix (runner-auth.md §4).
+// Both adapters come from the run stack; the artifact domain sees only the
+// narrow interfaces above.
+func (s *ArtifactService) SetKeyScopes(runScope RunKeyScope, globalScope GlobalKeyScope) {
+	s.runScope = runScope
+	s.globalScope = globalScope
 }
 
 // Register is called by the "归档阶段" task's status-sync handler once the
@@ -223,11 +236,139 @@ func (s *ArtifactService) DownloadURL(id uuid.UUID) (string, error) {
 // build deliverable straight to the object store without proxying bytes
 // through the hub. key conventions live with the caller (e.g.
 // "components/<id>/<version>/<name>").
-func (s *ArtifactService) UploadURL(key string) (string, error) {
+//
+// runner-auth.md §4 (#28 收口): signing is scoped. Callers present either a
+// per-run token (P3) or a legacy bearer plus optional runId (P2); both
+// validate key ∈ the run's declared produces ∪ consumes. The legacy bearer
+// WITHOUT runId falls back to the global declared-set bridge (P1,
+// deprecated) — arbitrary-key signing is dead either way. nil scopes = not
+// wired: fail-closed (no signing).
+func (s *ArtifactService) UploadURL(ctx context.Context, key string, runID *uuid.UUID) (string, error) {
 	if s.store == nil {
 		return "", storage.ErrNotConfigured
 	}
+	if err := s.authorizeKey(ctx, key, runID, "upload"); err != nil {
+		return "", err
+	}
 	return s.store.PresignUpload(key, s.urlExpiry)
+}
+
+// KeyDownloadURLScoped is the run-scoped variant of KeyDownloadURL used by
+// the storage-url endpoint (G-6 consume). Same authorization matrix as
+// UploadURL; consumes count as authorization declarations (a consume of an
+// upstream produce IS the grant).
+func (s *ArtifactService) KeyDownloadURLScoped(ctx context.Context, key string, runID *uuid.UUID) (string, error) {
+	if s.store == nil {
+		return "", storage.ErrNotConfigured
+	}
+	if err := s.authorizeKey(ctx, key, runID, "download"); err != nil {
+		return "", err
+	}
+	return s.store.PresignDownload(key, s.urlExpiry)
+}
+
+// authorizeKey enforces the runner-auth.md §4 matrix. runID non-nil ⇒
+// run-scoped check (the run must be live and the key declared by it);
+// runID nil ⇒ global declared-set bridge with a deprecation warning.
+func (s *ArtifactService) authorizeKey(ctx context.Context, key string, runID *uuid.UUID, op string) error {
+	if s.runScope != nil && runID != nil {
+		declared, err := s.runScope.DeclaredKeys(ctx, *runID)
+		if err != nil {
+			applog.Warnf("artifact: run-scoped %s authorize run=%s key=%q: %v", op, runID, key, err)
+			return common.DomainErrorWithReasons(common.KindArtifact, http.StatusForbidden, 5,
+				"key not authorized for run", "key 不在该运行声明的产物集内，拒绝签发")
+		}
+		if !matchDeclaredKey(key, declared) {
+			return common.DomainErrorWithReasons(common.KindArtifact, http.StatusForbidden, 5,
+				"key not authorized for run", "key 不在该运行声明的产物集内，拒绝签发")
+		}
+		return nil
+	}
+	// Legacy bridge (P1): key must be declared by SOME task template. The
+	// placeholder segments (${PARAM}) match any non-slash span.
+	if s.globalScope != nil {
+		patterns, err := s.globalScope.DeclaredKeyPatterns(ctx)
+		if err != nil {
+			applog.Warnf("artifact: global %s authorize key=%q: %v", op, key, err)
+			return common.DomainErrorWithReasons(common.KindArtifact, http.StatusForbidden, 5,
+				"key not authorized", "key 不在任何流水线声明的产物集内，拒绝签发")
+		}
+		if matchDeclaredKey(key, patterns) {
+			applog.Warnf("artifact: DEPRECATED legacy signing without run identity (runner-auth.md §4) op=%s key=%q", op, key)
+			return nil
+		}
+		return common.DomainErrorWithReasons(common.KindArtifact, http.StatusForbidden, 5,
+			"key not authorized", "key 不在任何流水线声明的产物集内，拒绝签发")
+	}
+	applog.Warnf("artifact: %s authorize denied, no key scopes wired (fail-closed) key=%q", op, key)
+	return common.DomainErrorWithReasons(common.KindArtifact, http.StatusForbidden, 5,
+		"key not authorized", "签发端点未装配归属校验面，拒绝签发")
+}
+
+// matchDeclaredKey reports whether key matches one of the declared keys.
+// Exact match first; then ${PARAM} placeholders in declarations match any
+// non-slash span ("payload-${VERSION}.txt" matches "payload-v1.2.txt"),
+// mirroring the trigger-time ${KEY} substitution (G-5).
+func matchDeclaredKey(key string, declared []string) bool {
+	if len(declared) == 0 {
+		return false
+	}
+	for _, d := range declared {
+		if d == key {
+			return true
+		}
+		if !strings.Contains(d, "${") {
+			continue
+		}
+		if placeholderRe(d).MatchString(key) {
+			return true
+		}
+	}
+	return false
+}
+
+// placeholderRe converts one declared key into an anchored regexp: every
+// "${...}" span becomes [^/]+, everything else is a literal.
+func placeholderRe(declared string) *regexp.Regexp {
+	var b strings.Builder
+	b.WriteString("^")
+	rest := declared
+	for {
+		open := strings.Index(rest, "${")
+		if open < 0 {
+			b.WriteString(regexp.QuoteMeta(rest))
+			break
+		}
+		b.WriteString(regexp.QuoteMeta(rest[:open]))
+		close := strings.Index(rest[open:], "}")
+		if close < 0 {
+			b.WriteString(regexp.QuoteMeta(rest[open:]))
+			rest = ""
+			break
+		}
+		b.WriteString("[^/]+")
+		rest = rest[open+close+1:]
+	}
+	b.WriteString("$")
+	return regexp.MustCompile(b.String())
+}
+
+// RunKeyScope resolves the declared artifact keys (produces ∪ consumes,
+// trigger-time param-substituted) of one pipeline run. Narrow on purpose:
+// the artifact domain must not import the run stack (same stance as
+// RunSource).
+type RunKeyScope interface {
+	// DeclaredKeys errors when the run does not exist or has reached a
+	// terminal phase — a finished run must not mint new artifact URLs.
+	DeclaredKeys(ctx context.Context, runID uuid.UUID) ([]string, error)
+}
+
+// GlobalKeyScope resolves the declared key patterns across ALL task
+// templates — the P1 legacy bridge for callers that predate run-scoped
+// signing. Patterns keep their ${PARAM} placeholders (matched via
+// matchDeclaredKey).
+type GlobalKeyScope interface {
+	DeclaredKeyPatterns(ctx context.Context) ([]string, error)
 }
 
 // URLExpiry exposes the signed-URL lifetime for API responses.

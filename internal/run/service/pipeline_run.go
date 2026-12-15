@@ -14,6 +14,8 @@ import (
 
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
 
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runtoken"
+
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	pipelinemodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
@@ -126,6 +128,8 @@ type StageStore interface {
 // TaskTemplateStore lists a stage's task templates.
 type TaskTemplateStore interface {
 	ListByStageID(stageID uuid.UUID) ([]pipelinemodels.PipelineTaskTemplate, error)
+	// ListAll backs the P1 global key-scope bridge (runner-auth.md §4).
+	ListAll() ([]pipelinemodels.PipelineTaskTemplate, error)
 }
 
 // TargetStore resolves targets by id / lists online ones.
@@ -314,6 +318,10 @@ type PipelineRunService struct {
 	// 生产装配注入 GormApproveTxCoordinator 后，双写同事务（#4 收口）。
 	approveTx ApproveTxCoordinator
 
+	// runTokenMinter 铸造 per-run 短时效 token（runner-auth.md §3），随
+	// dispatch 帧下发。nil = 未装配（单测），触发降级 legacy 声明集路径。
+	runTokenMinter *runtoken.Minter
+
 	// sweepGate 为 nil 时后台扫描无条件执行（单实例 / 双集群开关关闭）。
 	// 启用协调框架时由装配方注入 Role()==master 判断：扫描是唯一执行者
 	// 后台工作，standby 静默跳过，接管后自动恢复。
@@ -335,6 +343,11 @@ func (s *PipelineRunService) PolicySummary() string { return s.policySummary }
 // SetRolloutStore is kept for existing test fixtures. Production wiring uses
 // PipelineRunOptions.RolloutRefluxEnabled with an explicit dependency.
 func (s *PipelineRunService) SetRolloutStore(st RolloutSnapshotStore) { s.rolloutStore = st }
+
+// SetRunTokenMinter wires the per-run token minter (runner-auth.md §3).
+// Production wiring calls this from wire.go; nil (tests) = tokens skipped,
+// signing falls back to the legacy declared-set path.
+func (s *PipelineRunService) SetRunTokenMinter(m *runtoken.Minter) { s.runTokenMinter = m }
 
 // SetEnvironmentMetaStore is kept for existing test fixtures. Production
 // wiring uses PipelineRunOptions.EnvironmentAttributionEnabled.
@@ -1527,6 +1540,17 @@ func templateToTaskSpec(tpl *pipelinemodels.PipelineTaskTemplate, params map[str
 // offline) is NOT surfaced as a trigger error: the run stays Pending and the
 // job is redelivered later. Only a failure to persist the job itself is fatal.
 func (s *PipelineRunService) enqueueDispatch(runID, targetID uuid.UUID, apply *runnerapi.ApplyPipelineRunPayload) error {
+	// runner-auth.md §3：per-run 短时效 token 在入队时铸造（所有 dispatch
+	// 调用方统一过这里），随 payload 固化、经已鉴权通道/回灌送达，runner 注
+	// 入 Job pod（SDP_RUN_TOKEN）。Best-effort：铸造失败只降级到 legacy 声
+	// 明集校验路径（warn 可观测），绝不 fail 这次入队。
+	if s.runTokenMinter != nil && apply.RunToken == "" {
+		if tok, err := s.runTokenMinter.Mint(runID, time.Now()); err != nil {
+			applog.Warnf("run: run-token mint failed for run %s (legacy scope fallback): %v", runID, err)
+		} else {
+			apply.RunToken = tok
+		}
+	}
 	payload, err := json.Marshal(apply)
 	if err != nil {
 		return fmt.Errorf("marshal dispatch payload: %w", err)

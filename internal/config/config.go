@@ -137,6 +137,11 @@ type Config struct {
 	// SignSecret authenticates local-driver URLs. It is a distinct trust
 	// purpose from GatewayToken and must be set explicitly in local mode.
 	ArtifactStoreSignSecret string
+	// RunTokenSecret signs the per-run short-lived tokens (SDP_RUN_TOKEN,
+	// runner-auth.md §3). Precedence: RUN_TOKEN_SECRET wins, then
+	// ARTIFACT_STORE_SIGN_SECRET (same-process trust anchor), else an
+	// ephemeral per-boot random key (dev only — tokens die on restart).
+	RunTokenSecret string
 	// Presigned/signed URL lifetime.
 	ArtifactStoreURLExpiry time.Duration
 	// ArtifactReconcileInterval is how often the report-only orphan
@@ -389,6 +394,7 @@ func Load() *Config {
 		ArtifactStoreLocalRoot:        getenv("ARTIFACT_STORE_LOCAL_ROOT", "./data/artifacts"),
 		ArtifactStorePublicURL:        getenv("ARTIFACT_STORE_PUBLIC_URL", "http://localhost:8080"),
 		ArtifactStoreSignSecret:       os.Getenv("ARTIFACT_STORE_SIGN_SECRET"),
+		RunTokenSecret:                os.Getenv("RUN_TOKEN_SECRET"),
 		ArtifactStoreURLExpiry:        time.Duration(getenvInt("ARTIFACT_STORE_URL_EXPIRY", 900)) * time.Second,
 		// 默认 0 = 关闭（见字段注释）：对账要列对象存储，成本随桶增长，显式开启。
 		ArtifactReconcileInterval: time.Duration(getenvInt("ARTIFACT_RECONCILE_INTERVAL", 0)) * time.Second,

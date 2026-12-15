@@ -19,6 +19,7 @@ import (
 	retentionsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/retention"
 	runrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/repository"
 	runsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/service"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runtoken"
 	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 	targetsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/service"
 
@@ -446,6 +447,10 @@ type runServiceDeps struct {
 	artifacts      runsvc.ArtifactRegistry
 	vars           runsvc.VarSource
 	componentGuard runsvc.ComponentGuard
+	// runTokenMinter：per-run 短时效 token 铸造器（runner-auth.md §3）。
+	// nil（未配置密钥且 dev 随机密钥被禁用等形态）= 不下发 token，签发端
+	// 点降级 legacy 声明集校验路径。
+	runTokenMinter *runtoken.Minter
 	notifySink     func(evt, subject, title, body string)
 	// sweepGate 由协调框架装配方注入（Role()==master），nil = 无条件执行。
 	sweepGate    func() bool
@@ -497,6 +502,9 @@ func wirePipelineRuntime(ctx context.Context, cfg *config.Config, deps runServic
 	if err != nil {
 		applog.Fatalf("hub: pipeline run policy invalid: %v", err)
 	}
+	// runner-auth.md §3：per-run token 铸造器随装配注入（nil = 跳过，签发
+	// 端点降级 legacy 声明集路径）。
+	runSvc.SetRunTokenMinter(deps.runTokenMinter)
 	applog.Infof("hub: pipeline run service policy: %s", runSvc.PolicySummary())
 
 	if deps.sweepGate != nil {

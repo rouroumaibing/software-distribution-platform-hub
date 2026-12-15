@@ -22,6 +22,16 @@ func (r *TaskTemplateRepository) ListByStageID(stageID uuid.UUID) ([]models.Pipe
 	return tasks, err
 }
 
+// ListAll returns every task template regardless of stage — the P1 global
+// key-scope bridge (runner-auth.md §4) iterates all declared
+// produces/consumes patterns in one indexed scan. Single-tenant template
+// table, low QPS (machine signing only): no pagination needed.
+func (r *TaskTemplateRepository) ListAll() ([]models.PipelineTaskTemplate, error) {
+	var tasks []models.PipelineTaskTemplate
+	err := r.DB.Order("id asc").Find(&tasks).Error
+	return tasks, err
+}
+
 // DeleteByStageID soft-deletes every template under a stage. Used by
 // StageService.Delete as the service-level cascade: the DDL's
 // `stage_id ... on delete cascade` only fires on a hard delete, and both

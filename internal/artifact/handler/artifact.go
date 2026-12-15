@@ -13,6 +13,7 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/artifact/service"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/artifact/storage"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
 )
 
 // ArtifactHandler is hand-written (no common.RegisterCRUD) because there's
@@ -183,6 +184,32 @@ func (h *ArtifactHandler) UploadStream(c *gin.Context) {
 type UploadURLRequest struct {
 	// Key is the storage key, e.g. "components/<id>/<version>/<name>".
 	Key string `json:"key" binding:"required"`
+	// RunID (optional) scopes the signing: the key must be declared by this
+	// run's produces/consumes (runner-auth.md §4). A per-run token carries
+	// its own runID — the body field is then redundant. Legacy callers
+	// without either fall back to the deprecated global declared-set bridge.
+	RunID string `json:"runId,omitempty"`
+}
+
+// resolveRunScope implements the runner-auth.md §4 identity precedence:
+// per-run token wins (its runID is authoritative), then an explicit body
+// runId, then nil (deprecated global bridge inside the service).
+func resolveRunScope(c *gin.Context, req *UploadURLRequest) (*uuid.UUID, error) {
+	if rt := middleware.CurrentRunToken(c); rt != nil {
+		id, err := uuid.Parse(rt.RunID)
+		if err != nil {
+			return nil, err
+		}
+		return &id, nil
+	}
+	if req.RunID == "" {
+		return nil, nil
+	}
+	id, err := uuid.Parse(req.RunID)
+	if err != nil {
+		return nil, err
+	}
+	return &id, nil
 }
 
 func (h *ArtifactHandler) UploadURL(c *gin.Context) {
@@ -191,7 +218,12 @@ func (h *ArtifactHandler) UploadURL(c *gin.Context) {
 		common.Fail(c, http.StatusBadRequest, err)
 		return
 	}
-	url, err := h.svc.UploadURL(req.Key)
+	runID, err := resolveRunScope(c, &req)
+	if err != nil {
+		common.Fail(c, http.StatusBadRequest, err)
+		return
+	}
+	url, err := h.svc.UploadURL(c.Request.Context(), req.Key, runID)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotConfigured) {
 			common.Fail(c, http.StatusServiceUnavailable, err)
@@ -209,14 +241,20 @@ func (h *ArtifactHandler) expirySeconds() int {
 
 // StorageURL mints a signed GET URL for a raw storage key (G-6 consume).
 // Unlike Download (by artifact id) this does not require the key to be
-// registered — intra-pipeline hand-offs are ephemeral by design.
+// registered — intra-pipeline hand-offs are ephemeral by design. Key-scope
+// authorization is identical to UploadURL (runner-auth.md §4).
 func (h *ArtifactHandler) StorageURL(c *gin.Context) {
 	var req UploadURLRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.Fail(c, http.StatusBadRequest, err)
 		return
 	}
-	url, err := h.svc.KeyDownloadURL(req.Key)
+	runID, err := resolveRunScope(c, &req)
+	if err != nil {
+		common.Fail(c, http.StatusBadRequest, err)
+		return
+	}
+	url, err := h.svc.KeyDownloadURLScoped(c.Request.Context(), req.Key, runID)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotConfigured) {
 			common.Fail(c, http.StatusServiceUnavailable, err)
