@@ -243,46 +243,56 @@ func (s *ArtifactService) DownloadURL(id uuid.UUID) (string, error) {
 // WITHOUT runId falls back to the global declared-set bridge (P1,
 // deprecated) — arbitrary-key signing is dead either way. nil scopes = not
 // wired: fail-closed (no signing).
-func (s *ArtifactService) UploadURL(ctx context.Context, key string, runID *uuid.UUID) (string, error) {
+// The second return reports that authorization went through the deprecated
+// global declared-set bridge (legacy bearer with no run identity); the
+// handler turns it into a response-level deprecation signal (runner-auth.md
+// §4, #29-W). Run-scoped and fail-closed paths always report false.
+func (s *ArtifactService) UploadURL(ctx context.Context, key string, runID *uuid.UUID) (string, bool, error) {
 	if s.store == nil {
-		return "", storage.ErrNotConfigured
+		return "", false, storage.ErrNotConfigured
 	}
-	if err := s.authorizeKey(ctx, key, runID, "upload"); err != nil {
-		return "", err
+	legacy, err := s.authorizeKey(ctx, key, runID, "upload")
+	if err != nil {
+		return "", false, err
 	}
-	return s.store.PresignUpload(key, s.urlExpiry)
+	url, err := s.store.PresignUpload(key, s.urlExpiry)
+	return url, legacy, err
 }
 
 // KeyDownloadURLScoped is the run-scoped variant of KeyDownloadURL used by
 // the storage-url endpoint (G-6 consume). Same authorization matrix as
 // UploadURL; consumes count as authorization declarations (a consume of an
 // upstream produce IS the grant).
-func (s *ArtifactService) KeyDownloadURLScoped(ctx context.Context, key string, runID *uuid.UUID) (string, error) {
+func (s *ArtifactService) KeyDownloadURLScoped(ctx context.Context, key string, runID *uuid.UUID) (string, bool, error) {
 	if s.store == nil {
-		return "", storage.ErrNotConfigured
+		return "", false, storage.ErrNotConfigured
 	}
-	if err := s.authorizeKey(ctx, key, runID, "download"); err != nil {
-		return "", err
+	legacy, err := s.authorizeKey(ctx, key, runID, "download")
+	if err != nil {
+		return "", false, err
 	}
-	return s.store.PresignDownload(key, s.urlExpiry)
+	url, err := s.store.PresignDownload(key, s.urlExpiry)
+	return url, legacy, err
 }
 
-// authorizeKey enforces the runner-auth.md §4 matrix. runID non-nil ⇒
-// run-scoped check (the run must be live and the key declared by it);
-// runID nil ⇒ global declared-set bridge with a deprecation warning.
-func (s *ArtifactService) authorizeKey(ctx context.Context, key string, runID *uuid.UUID, op string) error {
+// authorizeKey enforces the runner-auth.md §4 matrix and reports whether the
+// grant came through the deprecated global bridge. runID non-nil ⇒ run-scoped
+// check (the run must be live and the key declared by it); runID nil ⇒ global
+// declared-set bridge — success carries legacy=true so the caller can surface
+// a response-level deprecation signal, on top of the audit log warning.
+func (s *ArtifactService) authorizeKey(ctx context.Context, key string, runID *uuid.UUID, op string) (bool, error) {
 	if s.runScope != nil && runID != nil {
 		declared, err := s.runScope.DeclaredKeys(ctx, *runID)
 		if err != nil {
 			applog.Warnf("artifact: run-scoped %s authorize run=%s key=%q: %v", op, runID, key, err)
-			return common.DomainErrorWithReasons(common.KindArtifact, http.StatusForbidden, 5,
+			return false, common.DomainErrorWithReasons(common.KindArtifact, http.StatusForbidden, 5,
 				"key not authorized for run", "key 不在该运行声明的产物集内，拒绝签发")
 		}
 		if !matchDeclaredKey(key, declared) {
-			return common.DomainErrorWithReasons(common.KindArtifact, http.StatusForbidden, 5,
+			return false, common.DomainErrorWithReasons(common.KindArtifact, http.StatusForbidden, 5,
 				"key not authorized for run", "key 不在该运行声明的产物集内，拒绝签发")
 		}
-		return nil
+		return false, nil
 	}
 	// Legacy bridge (P1): key must be declared by SOME task template. The
 	// placeholder segments (${PARAM}) match any non-slash span.
@@ -290,18 +300,18 @@ func (s *ArtifactService) authorizeKey(ctx context.Context, key string, runID *u
 		patterns, err := s.globalScope.DeclaredKeyPatterns(ctx)
 		if err != nil {
 			applog.Warnf("artifact: global %s authorize key=%q: %v", op, key, err)
-			return common.DomainErrorWithReasons(common.KindArtifact, http.StatusForbidden, 5,
+			return false, common.DomainErrorWithReasons(common.KindArtifact, http.StatusForbidden, 5,
 				"key not authorized", "key 不在任何流水线声明的产物集内，拒绝签发")
 		}
 		if matchDeclaredKey(key, patterns) {
 			applog.Warnf("artifact: DEPRECATED legacy signing without run identity (runner-auth.md §4) op=%s key=%q", op, key)
-			return nil
+			return true, nil
 		}
-		return common.DomainErrorWithReasons(common.KindArtifact, http.StatusForbidden, 5,
+		return false, common.DomainErrorWithReasons(common.KindArtifact, http.StatusForbidden, 5,
 			"key not authorized", "key 不在任何流水线声明的产物集内，拒绝签发")
 	}
 	applog.Warnf("artifact: %s authorize denied, no key scopes wired (fail-closed) key=%q", op, key)
-	return common.DomainErrorWithReasons(common.KindArtifact, http.StatusForbidden, 5,
+	return false, common.DomainErrorWithReasons(common.KindArtifact, http.StatusForbidden, 5,
 		"key not authorized", "签发端点未装配归属校验面，拒绝签发")
 }
 
