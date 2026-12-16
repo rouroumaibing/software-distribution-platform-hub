@@ -27,23 +27,17 @@ type Target struct {
 	AgentGoVersion  string     `gorm:"size:32" json:"agentGoVersion,omitempty"`
 	LastHeartbeatAt *time.Time `json:"lastHeartbeatAt,omitempty"`
 
-	// EnrollToken is a one-time bootstrap token returned by
-	// POST /targets/:id/enroll-token; it is never serialized to the client.
+	// EnrollToken is the group-level bootstrap token returned by
+	// POST /targets/:id/enroll-token (RUNNER-IDENTITY-1N-2026-12-16 §3):
+	// consumable repeatedly within its TTL window, each consumption enrolling
+	// one runner instance (targets.runner_instances). It is never serialized
+	// to the client and is revocable via the console revoke endpoint.
 	EnrollToken         *string    `gorm:"size:128" json:"-"`
 	EnrollTokenExpireAt *time.Time `json:"-"`
 
-	// RunnerCredential is the per-target bearer credential a Runner presents
-	// on every gateway WS dial after trading in its one-time enroll token
-	// (STEELMAN-ADR2-LEFTOVERS §7): the identity source on the wire, with
-	// X-Target-Name demoted to a consistency assertion. Never serialized.
-	RunnerCredential *string `gorm:"size:128;index" json:"-"`
-
-	// CredentialPrev is the credential rotation grace column: RotateCredential
-	// parks the outgoing value here while the fresh one takes
-	// RunnerCredential, so a runner that missed the rotation frame (or failed
-	// to persist it) can still authenticate until it acks — then the hub
-	// clears this column. Never serialized.
-	CredentialPrev *string `gorm:"size:128" json:"-"`
+	// Runner credentials moved to runner_instances (1:N): each enrolled
+	// instance owns its per-instance credential + rotation grace column there.
+	// A target row no longer carries a credential of its own.
 
 	// AccessMode is how the hub/console manages this target (O-40, F2.1 统一
 	// 纳管面). agent = 经 Runner Agent 反向连接（默认，兼容既有通道）；

@@ -14,10 +14,16 @@ import (
 )
 
 // TargetService satisfies common.CRUDService[models.Target].
-type TargetService struct{ repo *repository.TargetRepository }
+type TargetService struct {
+	repo      *repository.TargetRepository
+	instances *repository.RunnerInstanceRepository
+}
 
 func NewTargetService(repo *repository.TargetRepository) *TargetService {
-	return &TargetService{repo: repo}
+	return &TargetService{
+		repo:      repo,
+		instances: repository.NewRunnerInstanceRepository(repo.DB),
+	}
 }
 
 func (s *TargetService) Create(tg *models.Target) error {
@@ -49,8 +55,6 @@ func (s *TargetService) Update(id uuid.UUID, tg *models.Target) error {
 	tg.LastHeartbeatAt = existing.LastHeartbeatAt
 	tg.EnrollToken = existing.EnrollToken
 	tg.EnrollTokenExpireAt = existing.EnrollTokenExpireAt
-	tg.RunnerCredential = existing.RunnerCredential
-	tg.CredentialPrev = existing.CredentialPrev
 	if err := validateAccessMode(tg); err != nil {
 		return err
 	}

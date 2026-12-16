@@ -12,8 +12,9 @@ import (
 )
 
 // 测试策略与仓库既有 dryrun 惯例一致：gorm Open 带 DryRun + DisableAutomaticPing
-// （不实际建库），验证服务层守卫与错误映射；原子消费的 SQL 语义（条件 UPDATE、
-// 单次生效、过期判定）由 BurnEnrollToken 的 WHERE 构造保证并随真集群 E2E 回归。
+// （不实际建库），验证服务层守卫与错误映射；消费/反查的 SQL 语义（条件
+// UPDATE、TTL 判定、按 cluster-id upsert）由 RunnerInstanceRepository 的
+// WHERE 构造保证并随真集群 E2E 回归（RUNNER-IDENTITY-1N-2026-12-16）。
 
 func newTestTargetService(t *testing.T) *TargetService {
 	t.Helper()
@@ -29,24 +30,41 @@ func newTestTargetService(t *testing.T) *TargetService {
 
 func TestConsumeEnrollTokenEmptyToken(t *testing.T) {
 	svc := newTestTargetService(t)
-	if _, _, err := svc.ConsumeEnrollToken("", "tg-a"); !errors.Is(err, ErrEnrollTokenInvalid) {
+	if _, _, _, err := svc.ConsumeEnrollToken("", "tg-a", "cluster-a"); !errors.Is(err, ErrEnrollTokenInvalid) {
 		t.Fatalf("empty token: want ErrEnrollTokenInvalid, got %v", err)
 	}
 }
 
-func TestConsumeEnrollTokenUnknownOrUsedToken(t *testing.T) {
-	// dry-run 下 UPDATE 无命中（RowsAffected==0）⇒ token 未知 / 已消费 /
-	// 过期 / 名字断言不匹配统一走该路径：确认映射为 ErrEnrollTokenInvalid
-	// （gateway 据此只回 401，不泄漏失败原因）。
+func TestConsumeEnrollTokenEmptyClusterIDRejected(t *testing.T) {
+	// cluster-id 是实例身份（RUNNER-IDENTITY-1N-2026-12-16 §3）：缺失或超长
+	// 一律拒绝，杜绝凭据在 hub 侧凭空生成实例行。
 	svc := newTestTargetService(t)
-	if _, _, err := svc.ConsumeEnrollToken("some-token", "tg-a"); !errors.Is(err, ErrEnrollTokenInvalid) {
+	if _, _, _, err := svc.ConsumeEnrollToken("some-token", "tg-a", ""); !errors.Is(err, ErrEnrollTokenInvalid) {
+		t.Fatalf("empty cluster id: want ErrEnrollTokenInvalid, got %v", err)
+	}
+	long := make([]byte, 65)
+	for i := range long {
+		long[i] = 'a'
+	}
+	if _, _, _, err := svc.ConsumeEnrollToken("some-token", "tg-a", string(long)); !errors.Is(err, ErrEnrollTokenInvalid) {
+		t.Fatalf("oversized cluster id: want ErrEnrollTokenInvalid, got %v", err)
+	}
+}
+
+func TestConsumeEnrollTokenUnknownOrExpiredToken(t *testing.T) {
+	// dry-run 下 SELECT 无命中 ⇒ token 未知 / 过期 / 已 revoke / 名字断言
+	// 不匹配统一走该路径：确认映射为 ErrEnrollTokenInvalid（gateway 据此只
+	// 回 401，不泄漏失败原因）。1:N 下同一 TTL 窗口内多次消费是合法路径，
+	// 由真集群 E2E 覆盖。
+	svc := newTestTargetService(t)
+	if _, _, _, err := svc.ConsumeEnrollToken("some-token", "tg-a", "cluster-a"); !errors.Is(err, ErrEnrollTokenInvalid) {
 		t.Fatalf("unconsumable token: want ErrEnrollTokenInvalid, got %v", err)
 	}
 }
 
-func TestGetByCredentialEmptyRejected(t *testing.T) {
+func TestGetInstanceByCredentialGraceEmptyRejected(t *testing.T) {
 	svc := newTestTargetService(t)
-	if _, err := svc.GetByCredential(""); !errors.Is(err, ErrEnrollTokenInvalid) {
+	if _, _, _, err := svc.GetInstanceByCredentialGrace(""); !errors.Is(err, ErrEnrollTokenInvalid) {
 		t.Fatalf("empty credential: want ErrEnrollTokenInvalid, got %v", err)
 	}
 }
@@ -88,11 +106,11 @@ func TestCredentialFingerprintContract(t *testing.T) {
 	}
 }
 
-func TestRotateCredentialRepoFailureSurfaces(t *testing.T) {
+func TestRotateInstanceCredentialRepoFailureSurfaces(t *testing.T) {
 	// dry-run 下事务内 First 无行可读：轮换必须把 repo 失败原样上抛，
 	// 且不产出新凭据/指纹（调用方据此跳过发帧，宽限列保持原状）。
 	svc := newTestTargetService(t)
-	cred, fp, err := svc.RotateCredential(uuidMustParse("00000000-0000-0000-0000-000000000001"))
+	cred, fp, err := svc.RotateInstanceCredential(uuidMustParse("00000000-0000-0000-0000-000000000001"))
 	if err == nil {
 		t.Fatal("dry-run rotate: want repo error, got nil")
 	}

@@ -104,6 +104,9 @@ func Open(cfg Config) (*gorm.DB, error) {
 		&componentmodels.Component{}, &componentmodels.ComponentConfig{}, &componentmodels.ComponentConfigHistory{},
 		&componentmodels.ConfigSnapshot{}, &componentmodels.VariableGroup{}, &componentmodels.ComponentVariableGroupBinding{},
 		&targetmodels.Target{},
+		// 1:N runner 身份（RUNNER-IDENTITY-1N-2026-12-16 §2）：每 runner
+		// 副本一行，独立凭据 + 轮换宽限列；targets 只留组级 enroll token。
+		&targetmodels.RunnerInstance{},
 		// §9.9 / §9.5 接入编排：hub 侧 agent 操作台账（exec / install / upgrade）
 		// 及其流式输出分片（SSE 重放源，migration 0018）。
 		&targetmodels.AgentOp{}, &targetmodels.AgentOpLog{},

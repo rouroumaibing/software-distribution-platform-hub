@@ -43,6 +43,12 @@ func (h *TargetHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.GET("/targets", h.List)
 	// One-time bootstrap token for enrolling a Runner Agent (§9.9).
 	rg.POST("/targets/:id/enroll-token", h.EnrollToken)
+	// Explicit revoke of the group enroll token ahead of TTL
+	// (RUNNER-IDENTITY-1N-2026-12-16 §3): closes enrollment; already-enrolled
+	// instances keep their credentials.
+	rg.POST("/targets/:id/enroll-token/revoke", h.RevokeEnrollToken)
+	// Enrolled runner instances of the target (1:N observability).
+	rg.GET("/targets/:id/runner-instances", h.ListRunnerInstances)
 	// Runner install bundle (ADR-0002): URLs + CA + fingerprint + enroll token.
 	rg.POST("/targets/:id/join-bundle", h.JoinBundle)
 	// 接入编排 (§9.9): queue a runner install / upgrade against the version
@@ -73,6 +79,41 @@ func (h *TargetHandler) EnrollToken(c *gin.Context) {
 		return
 	}
 	common.OK(c, gin.H{"targetId": id.String(), "enrollToken": token, "expiresIn": "24h"})
+}
+
+// RevokeEnrollToken explicitly invalidates the target's group enroll token
+// ahead of its TTL. Enrolled instances keep their credentials — revocation
+// only closes new enrollments (RUNNER-IDENTITY-1N-2026-12-16 §3).
+func (h *TargetHandler) RevokeEnrollToken(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		common.Fail(c, http.StatusBadRequest, err)
+		return
+	}
+	if err := h.svc.RevokeEnrollToken(id); err != nil {
+		common.AbortWithError(c, err)
+		return
+	}
+	common.OK(c, gin.H{"targetId": id.String(), "revoked": true})
+}
+
+// ListRunnerInstances enumerates the runner instances enrolled under the
+// target (1:N observability: cluster-id, heartbeat, no credentials).
+func (h *TargetHandler) ListRunnerInstances(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		common.Fail(c, http.StatusBadRequest, err)
+		return
+	}
+	rows, err := h.svc.ListInstancesByTarget(id)
+	if err != nil {
+		common.AbortWithError(c, err)
+		return
+	}
+	if rows == nil {
+		rows = []models.RunnerInstance{}
+	}
+	common.OK(c, gin.H{"targetId": id.String(), "instances": rows})
 }
 
 // JoinBundle godoc

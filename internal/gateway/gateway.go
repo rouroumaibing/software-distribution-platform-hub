@@ -82,7 +82,10 @@ type HubServer struct {
 	upgrader websocket.Upgrader
 
 	mu       sync.RWMutex
-	conns    map[uuid.UUID]*websocket.Conn
+	// conns 是 1:N 连接登记表（RUNNER-IDENTITY-1N-2026-12-16 §4）：
+	// targetID → (instanceID → conn)。一个 target 的多个 runner 副本
+	// 各自持有独立凭据与独立连接，任务通知广播到该 target 的全部连接。
+	conns    map[uuid.UUID]map[uuid.UUID]*websocket.Conn
 	statusH  StatusHandler
 	logH     LogHandler
 	claimH   ClaimHandler
@@ -117,7 +120,7 @@ func NewWithIdentityMode(targetSvc *service.TargetService, mode WSIdentityMode) 
 			// with mTLS / network policy in production.
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
-		conns:       make(map[uuid.UUID]*websocket.Conn),
+		conns:       make(map[uuid.UUID]map[uuid.UUID]*websocket.Conn),
 		targetNames: make(map[uuid.UUID]string),
 	}
 }
@@ -156,43 +159,48 @@ func (h *HubServer) SetAgentInfoHandler(fn AgentInfoHandler) { h.agentInfoH = fn
 // the Runner, registers the connection, marks the target online, then reads
 // messages until the connection drops.
 //
-// 双态鉴权（RUNNER-ENROLL-ONLY-2026-12-16）：
+// 双态鉴权（RUNNER-ENROLL-ONLY-2026-12-16，1:N 修订见
+// RUNNER-IDENTITY-1N-2026-12-16）：
 //
-//	① Bearer == 未消费、未过期的一次性 enroll token → 原子消费，换发
-//	   per-target 凭据并经 101 响应头 X-SDP-Runner-Credential 返回；
-//	② Bearer == 某目标的 per-target 凭据 → 服务端反查目标行，身份源 = token，
-//	   X-Target-Name 降级为一致性断言（ADR-0001 ⚠️ 自报身份收口）。
-//	   命中轮换宽限列（credential_prev）同样放行，但握手后立即补推新凭据。
+//	① Bearer == 未过期、未失效的组级 enroll token → 消费（TTL 窗口内可
+//	   重复消费），按 X-Cluster-Id upsert runner_instances 行，换发
+//	   per-instance 凭据并经 101 响应头 X-SDP-Runner-Credential 返回；
+//	② Bearer == 某 runner instance 的 per-instance 凭据 → 服务端反查
+//	   (target, instance)，身份源 = token，X-Target-Name 降级为一致性断言
+//	   （ADR-0001 ⚠️ 自报身份收口）。命中轮换宽限列（credential_prev）
+//	   同样放行，但握手后立即对该实例补推新凭据。
 //
-// per-target 凭据是唯一的机器身份：不提供共享 token 或匿名接入。
+// per-instance 凭据是唯一的机器身份：不提供共享 token 或匿名接入；同一
+// target 的多副本各自 enroll，互不影响（X-Cluster-Id 仅 enroll 态必需）。
 func (h *HubServer) ServeWS(c *gin.Context) {
 	token := extractBearer(c.GetHeader("Authorization"))
 	targetName := c.GetHeader("X-Target-Name")
+	clusterID := c.GetHeader("X-Cluster-Id")
 
 	switch h.identityMode {
 	case WSIdentityEnroll:
-		tg, cred, err := h.targetSvc.ConsumeEnrollToken(token, targetName)
+		tg, inst, cred, err := h.targetSvc.ConsumeEnrollToken(token, targetName, clusterID)
 		if err != nil {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid enroll token"})
 			return
 		}
-		applog.Infof("gateway: WS identity=enroll target=%s mode=%s", tg.Name, h.identityMode)
-		h.serveTarget(c, tg, http.Header{"X-SDP-Runner-Credential": {cred}}, false)
+		applog.Infof("gateway: WS identity=enroll target=%s cluster=%s mode=%s", tg.Name, inst.ClusterID, h.identityMode)
+		h.serveTarget(c, tg, inst, http.Header{"X-SDP-Runner-Credential": {cred}}, false)
 	case WSIdentityPerTarget:
-		tg, err := h.targetSvc.GetByCredential(token)
+		inst, tg, grace, err := h.targetSvc.GetInstanceByCredentialGrace(token)
 		if err != nil || (targetName != "" && targetName != tg.Name) {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid target credential"})
 			return
 		}
-		applog.Infof("gateway: WS identity=per-target target=%s mode=%s", tg.Name, h.identityMode)
-		h.serveTarget(c, tg, nil, false)
+		applog.Infof("gateway: WS identity=per-target target=%s cluster=%s mode=%s", tg.Name, inst.ClusterID, h.identityMode)
+		h.serveTarget(c, tg, inst, nil, grace)
 	default: // auto: detection order, with the resolved category logged.
-		if tg, cred, err := h.targetSvc.ConsumeEnrollToken(token, targetName); err == nil {
-			applog.Infof("gateway: WS identity=enroll target=%s mode=auto", tg.Name)
-			h.serveTarget(c, tg, http.Header{"X-SDP-Runner-Credential": {cred}}, false)
+		if tg, inst, cred, err := h.targetSvc.ConsumeEnrollToken(token, targetName, clusterID); err == nil {
+			applog.Infof("gateway: WS identity=enroll target=%s cluster=%s mode=auto", tg.Name, inst.ClusterID)
+			h.serveTarget(c, tg, inst, http.Header{"X-SDP-Runner-Credential": {cred}}, false)
 			return
 		}
-		tg, grace, err := h.targetSvc.GetByCredentialGrace(token)
+		inst, tg, grace, err := h.targetSvc.GetInstanceByCredentialGrace(token)
 		if err != nil {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid gateway token"})
 			return
@@ -201,54 +209,66 @@ func (h *HubServer) ServeWS(c *gin.Context) {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "target name does not match credential"})
 			return
 		}
-		applog.Infof("gateway: WS identity=per-target target=%s mode=auto grace=%t", tg.Name, grace)
-		h.serveTarget(c, tg, nil, grace)
+		applog.Infof("gateway: WS identity=per-target target=%s cluster=%s mode=auto grace=%t", tg.Name, inst.ClusterID, grace)
+		h.serveTarget(c, tg, inst, nil, grace)
 	}
 }
 
 // serveTarget performs the upgrade and runs the connection lifecycle shared
 // by both auth states. respHeader, when non-nil, rides the 101 response
 // (gorilla copies it into the handshake reply) — the enroll-token state uses
-// it to hand the Runner its per-target credential. needsRotation marks a
+// it to hand the Runner its per-instance credential. needsRotation marks a
 // grace-column dial: the runner authenticated with its previous credential,
 // so the freshest one is re-pushed immediately after the upgrade.
-func (h *HubServer) serveTarget(c *gin.Context, tg *models.Target, respHeader http.Header, needsRotation bool) {
+func (h *HubServer) serveTarget(c *gin.Context, tg *models.Target, inst *models.RunnerInstance, respHeader http.Header, needsRotation bool) {
 	ws, err := h.upgrader.Upgrade(c.Writer, c.Request, respHeader)
 	if err != nil {
 		applog.Infof("gateway: upgrade failed for target %s: %v", tg.Name, err)
 		return
 	}
 
-	h.register(tg.ID, ws)
-	h.setGauge(tg.Name, tg.ID, true)
+	first := h.register(tg.ID, inst.ID, ws)
+	if first {
+		h.setGauge(tg.Name, tg.ID, true)
+	}
 	if h.connectH != nil {
 		h.connectH(c.Request.Context(), tg.ID)
 	}
 	defer func() {
-		h.unregister(tg.ID, ws)
-		h.setGauge(tg.Name, tg.ID, false)
+		if last := h.unregister(tg.ID, inst.ID, ws); last {
+			h.setGauge(tg.Name, tg.ID, false)
+		}
 	}()
 
 	if needsRotation {
 		// The runner is one rotation behind (its credential lives in the
 		// grace column): re-push the newest value before anything else, so a
 		// dropped rotation frame self-heals on the very next dial.
-		h.rotateTarget(tg.ID)
+		h.rotateInstance(tg.ID, inst.ID)
 	}
 
 	if err := h.targetSvc.Heartbeat(tg.ID, true); err != nil {
 		applog.Infof("gateway: mark online failed for target %s: %v", tg.Name, err)
 	}
+	_ = h.targetSvc.TouchInstanceHeartbeat(inst.ID)
 
-	applog.Infof("gateway: target %s connected", tg.Name)
-	h.readLoop(c.Request.Context(), tg.ID, ws)
-	applog.Infof("gateway: target %s disconnected", tg.Name)
+	applog.Infof("gateway: target %s instance %s connected", tg.Name, inst.ClusterID)
+	h.readLoop(c.Request.Context(), tg.ID, inst.ID, ws)
+	applog.Infof("gateway: target %s instance %s disconnected", tg.Name, inst.ClusterID)
 }
 
-func (h *HubServer) register(targetID uuid.UUID, ws *websocket.Conn) {
+// register adds the instance's connection. It reports whether this is the
+// first live connection of the target (the caller drives the online gauge on
+// that edge only).
+func (h *HubServer) register(targetID, instanceID uuid.UUID, ws *websocket.Conn) bool {
 	h.mu.Lock()
-	h.conns[targetID] = ws
+	if h.conns[targetID] == nil {
+		h.conns[targetID] = make(map[uuid.UUID]*websocket.Conn)
+	}
+	first := len(h.conns[targetID]) == 0
+	h.conns[targetID][instanceID] = ws
 	h.mu.Unlock()
+	return first
 }
 
 // setGauge records the connection's target name and publishes the per-target
@@ -264,55 +284,83 @@ func (h *HubServer) setGauge(targetName string, targetID uuid.UUID, online bool)
 	metrics.SetGatewayConnectedTargets(targetName, online)
 }
 
-// unregister 移除连接。同一目标的新旧连接在滚动重启时会短暂并存：
-// 旧连接的 readLoop 退出时绝不能把新连接的注册项一并删掉，否则会出现
-// "心跳还在收、但 Dispatch 查不到连接"（或把派发写进已死的旧连接）。
-// 因此这里只在自己仍是注册项时才删除。
-func (h *HubServer) unregister(targetID uuid.UUID, ws *websocket.Conn) {
+// unregister removes the instance's connection. 同一实例的新旧连接在滚动重启
+// 时会短暂并存：旧连接的 readLoop 退出时绝不能把新连接的注册项一并删掉，
+// 否则会出现"心跳还在收、但 Dispatch 查不到连接"（或把派发写进已死的旧
+// 连接）。因此这里只在自己仍是注册项时才删除；只有当该 target 的最后一个
+// 实例离开时才上报 offline（返回 true 供调用方驱动 offline 沿）。
+func (h *HubServer) unregister(targetID, instanceID uuid.UUID, ws *websocket.Conn) bool {
 	h.mu.Lock()
-	owned := h.conns[targetID] == ws
+	owned := h.conns[targetID] != nil && h.conns[targetID][instanceID] == ws
+	last := false
 	if owned {
-		delete(h.conns, targetID)
+		delete(h.conns[targetID], instanceID)
+		if len(h.conns[targetID]) == 0 {
+			delete(h.conns, targetID)
+			last = true
+		}
 	}
 	h.mu.Unlock()
-	if owned {
+	if owned && last {
 		_ = h.targetSvc.Heartbeat(targetID, false)
 	}
+	return owned && last
 }
 
 // NotifyJobs sends the lightweight "work is waiting" signal (§2.6 target
-// state) to the Runner managing targetID. It carries no payload: the actual
-// job specs live in dispatch_jobs (shared PG) and are pulled by the Runner
-// via POST {gateway path}/claims. Losing this frame is harmless by design —
-// the Runner's claim poller bounds the extra delay — so ErrNoRunner here
-// means "signal skipped", never "delivery failed"; the connection registry
-// no longer participates in delivery correctness, only in latency.
+// state) to every live Runner instance of targetID (1:N: 多副本并存时广播，
+// 谁先 claim 原子领取谁得)。It carries no payload: the actual job specs live
+// in dispatch_jobs (shared PG) and are pulled by the Runner via POST
+// {gateway path}/claims. Losing this frame is harmless by design — the
+// Runner's claim poller bounds the extra delay — so ErrNoRunner here means
+// "signal skipped", never "delivery failed"; the connection registry no
+// longer participates in delivery correctness, only in latency.
 func (h *HubServer) NotifyJobs(ctx context.Context, targetID uuid.UUID) error {
 	h.mu.RLock()
-	ws, ok := h.conns[targetID]
+	conns := h.conns[targetID]
+	snapshot := make([]*websocket.Conn, 0, len(conns))
+	for _, ws := range conns {
+		snapshot = append(snapshot, ws)
+	}
 	h.mu.RUnlock()
-	if !ok {
+	if len(snapshot) == 0 {
 		return ErrNoRunner
 	}
-	return ws.WriteJSON(runnerapi.Message{Type: runnerapi.MessageNotifyJobs})
+	frame := runnerapi.Message{Type: runnerapi.MessageNotifyJobs}
+	var lastErr error
+	delivered := false
+	for _, ws := range snapshot {
+		if err := ws.WriteJSON(frame); err != nil {
+			lastErr = err
+			continue
+		}
+		delivered = true
+	}
+	if !delivered {
+		if lastErr != nil {
+			return lastErr
+		}
+		return ErrNoRunner
+	}
+	return nil
 }
 
-// HasLocalConn reports whether THIS instance holds the live WebSocket
-// connection for a target. The connection registry is per-pod state: with the
-// hub deployed as multiple replicas behind one Service, a notify attempt from
-// a replica that does not hold the connection always yields ErrNoRunner. The
-// pending-delivery pump uses this to let only the connection-owning replica
-// emit the notify signal, so the other replicas skip without touching the
-// database. Since the §2.6 target-state switch this gates LATENCY only —
-// job delivery correctness rides the HTTP claim path against the shared PG.
+// HasLocalConn reports whether THIS instance holds at least one live
+// WebSocket connection for a target. The connection registry is per-pod
+// state: with the hub deployed as multiple replicas behind one Service, a
+// notify attempt from a replica that does not hold the connection always
+// yields ErrNoRunner. The pending-delivery pump uses this to let only the
+// connection-owning replica emit the notify signal, so the other replicas
+// skip without touching the database. Since the §2.6 target-state switch this
+// gates LATENCY only — job delivery correctness rides the HTTP claim path
+// against the shared PG.
 func (h *HubServer) HasLocalConn(targetID uuid.UUID) bool {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	_, ok := h.conns[targetID]
-	return ok
+	return len(h.conns[targetID]) > 0
 }
 
-func (h *HubServer) readLoop(ctx context.Context, targetID uuid.UUID, ws *websocket.Conn) {
+func (h *HubServer) readLoop(ctx context.Context, targetID, instanceID uuid.UUID, ws *websocket.Conn) {
 	for {
 		_, data, err := ws.ReadMessage()
 		if err != nil {
@@ -346,6 +394,7 @@ func (h *HubServer) readLoop(ctx context.Context, targetID uuid.UUID, ws *websoc
 			}
 		case runnerapi.MessageHeartbeat:
 			_ = h.targetSvc.Heartbeat(targetID, true)
+			_ = h.targetSvc.TouchInstanceHeartbeat(instanceID)
 		case runnerapi.MessageAgentOpStatus:
 			var p runnerapi.AgentOpStatusPayload
 			if err := json.Unmarshal(msg.Payload, &p); err != nil {
@@ -379,11 +428,11 @@ func (h *HubServer) readLoop(ctx context.Context, targetID uuid.UUID, ws *websoc
 				applog.Infof("gateway: credential ack decode failed: %v", err)
 				continue
 			}
-			// ClearPrevCredential pairs the ack fingerprint against the parked
-			// grace value itself, so a stale ack for an older rotation is a
-			// no-op rather than a premature grace-window close.
-			if err := h.targetSvc.ClearPrevCredential(targetID, p.Fingerprint); err != nil {
-				applog.Infof("gateway: clear credential grace for %s failed: %v", targetID, err)
+			// ClearPrevInstanceCredential pairs the ack fingerprint against
+			// the parked grace value itself, so a stale ack for an older
+			// rotation is a no-op rather than a premature grace-window close.
+			if err := h.targetSvc.ClearPrevInstanceCredential(instanceID, p.Fingerprint); err != nil {
+				applog.Infof("gateway: clear credential grace for instance %s failed: %v", instanceID, err)
 			}
 		default:
 			applog.Infof("gateway: target %s unhandled message type %q", targetID, msg.Type)
@@ -391,12 +440,13 @@ func (h *HubServer) readLoop(ctx context.Context, targetID uuid.UUID, ws *websoc
 	}
 }
 
-// RunCredentialRotation pushes a freshly minted per-target credential to
-// every live connection on interval until ctx is cancelled. interval <= 0
-// disables the sweep (dev / local). The swap itself is atomic in the
-// repository (previous value parked in credential_prev), so a runner that
-// misses the frame simply authenticates against the grace column on its next
-// dial and receives the newest value again (RUNNER-ENROLL-ONLY-2026-12-16 §1).
+// RunCredentialRotation pushes a freshly minted per-instance credential to
+// every live connection on interval until ctx is cancelled (1:N: 每个 runner
+// 实例独立轮换，互不共享凭据值)。interval <= 0 disables the sweep (dev /
+// local). The swap itself is atomic in the repository (previous value parked
+// in credential_prev), so a runner that misses the frame simply authenticates
+// against the grace column on its next dial and receives the newest value
+// again (RUNNER-ENROLL-ONLY-2026-12-16 §1).
 func (h *HubServer) RunCredentialRotation(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		applog.Infof("gateway: credential rotation disabled (interval <= 0)")
@@ -410,46 +460,55 @@ func (h *HubServer) RunCredentialRotation(ctx context.Context, interval time.Dur
 			return
 		case <-ticker.C:
 			h.mu.RLock()
-			ids := make([]uuid.UUID, 0, len(h.conns))
-			for id := range h.conns {
-				ids = append(ids, id)
+			type pair struct {
+				targetID   uuid.UUID
+				instanceID uuid.UUID
+			}
+			pairs := make([]pair, 0, len(h.conns))
+			for tid, instances := range h.conns {
+				for iid := range instances {
+					pairs = append(pairs, pair{targetID: tid, instanceID: iid})
+				}
 			}
 			h.mu.RUnlock()
-			for _, id := range ids {
-				h.rotateTarget(id)
+			for _, p := range pairs {
+				h.rotateInstance(p.targetID, p.instanceID)
 			}
 		}
 	}
 }
 
-// rotateTarget mints and pushes one credential rotation over the target's
+// rotateInstance mints and pushes one credential rotation over the instance's
 // live connection. Delivery is best effort: the grace column guarantees the
 // runner reconnects with a still-valid credential even when this frame is
 // lost, and the next rotation sweep retries.
-func (h *HubServer) rotateTarget(targetID uuid.UUID) {
-	cred, fp, err := h.targetSvc.RotateCredential(targetID)
+func (h *HubServer) rotateInstance(targetID, instanceID uuid.UUID) {
+	cred, fp, err := h.targetSvc.RotateInstanceCredential(instanceID)
 	if err != nil {
-		applog.Infof("gateway: credential rotation for %s failed: %v", targetID, err)
+		applog.Infof("gateway: credential rotation for instance %s failed: %v", instanceID, err)
 		return
 	}
 	h.mu.RLock()
-	ws, ok := h.conns[targetID]
+	var ws *websocket.Conn
+	if h.conns[targetID] != nil {
+		ws = h.conns[targetID][instanceID]
+	}
 	h.mu.RUnlock()
-	if !ok {
+	if ws == nil {
 		// Connection dropped between the sweep snapshot and the swap; the
 		// parked grace value still authenticates the runner on its next dial.
 		return
 	}
 	frame := runnerapi.Message{Type: runnerapi.MessageCredentialRotate}
 	if frame.Payload, err = json.Marshal(runnerapi.CredentialRotatePayload{Credential: cred, Fingerprint: fp}); err != nil {
-		applog.Infof("gateway: rotation payload marshal failed for %s: %v", targetID, err)
+		applog.Infof("gateway: rotation payload marshal failed for instance %s: %v", instanceID, err)
 		return
 	}
 	if err := ws.WriteJSON(frame); err != nil {
-		applog.Infof("gateway: rotation frame send to %s failed: %v", targetID, err)
+		applog.Infof("gateway: rotation frame send to instance %s failed: %v", instanceID, err)
 		return
 	}
-	applog.Infof("gateway: credential rotated for target %s (fingerprint=%s)", targetID, fp)
+	applog.Infof("gateway: credential rotated for target %s instance %s (fingerprint=%s)", targetID, instanceID, fp)
 }
 
 func extractBearer(header string) string {
