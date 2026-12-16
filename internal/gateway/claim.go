@@ -69,15 +69,18 @@ func (h *HubServer) ServeClaim(c *gin.Context) {
 
 // resolveClaimTarget authenticates the claim request and resolves the target
 // row. Identity source: the per-target credential looked up server-side
-// (RUNNER-ENROLL-ONLY-2026-12-16) — the same credential the WS dial uses,
-// with X-Target-Name as a consistency assertion. The historical shared
-// gateway-token path is removed: per-target credentials are the only machine
-// identity, and a one-time enroll token must never be spent on a poll.
+// (RUNNER-ENROLL-ONLY-2026-12-16) — the same lookup the WS dial uses, grace
+// lookup included: the claim poller runs on a parallel HTTP channel, so a
+// runner holding the parked prev value (rotation frame not yet delivered)
+// must not be locked out of claims either. X-Target-Name is a consistency
+// assertion. The historical shared gateway-token path is removed: per-target
+// credentials are the only machine identity, and a one-time enroll token must
+// never be spent on a poll.
 func (h *HubServer) resolveClaimTarget(c *gin.Context) (*targetmodels.Target, bool) {
 	token := extractBearer(c.GetHeader("Authorization"))
 	targetName := c.GetHeader("X-Target-Name")
 
-	tg, err := h.targetSvc.GetByCredential(token)
+	tg, _, err := h.targetSvc.GetByCredentialGrace(token)
 	if err != nil || token == "" || (targetName != "" && targetName != tg.Name) {
 		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid target credential"})
 		return nil, false

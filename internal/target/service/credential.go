@@ -89,18 +89,21 @@ func (s *TargetService) RotateCredential(id uuid.UUID) (newCred, fingerprint str
 // acked the newest credential. A no-op when the column no longer holds the
 // expected value (stale ack for an older rotation).
 func (s *TargetService) ClearPrevCredential(id uuid.UUID, fingerprint string) error {
-	// Reverse the fingerprint to the grace-column entry it belongs to: the
-	// column may hold at most one parked value per target, and the ack only
-	// clears it when the parked value hashes to the acked fingerprint.
+	// Pair the ack fingerprint against the LIVE credential: the runner echoes
+	// the fingerprint of the value it just persisted, so the parked grace
+	// entry clears only once that acked value is the current one. A stale ack
+	// (older rotation) hashes to neither the live credential nor the grace
+	// entry's role here and is a no-op — the grace window stays open until the
+	// runner confirms the newest value.
 	tg, err := s.repo.GetByID(id)
 	if err != nil {
 		return err
 	}
-	if tg.CredentialPrev == nil {
+	if tg.CredentialPrev == nil || tg.RunnerCredential == nil {
 		return nil
 	}
-	if CredentialFingerprint(*tg.CredentialPrev) != fingerprint {
-		return nil // stale ack — leave the newer grace entry alone
+	if CredentialFingerprint(*tg.RunnerCredential) != fingerprint {
+		return nil // stale ack — leave the grace entry until the live value is confirmed
 	}
 	return s.repo.ClearCredentialPrev(id, *tg.CredentialPrev)
 }
