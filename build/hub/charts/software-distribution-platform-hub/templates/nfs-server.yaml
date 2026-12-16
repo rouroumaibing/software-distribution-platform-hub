@@ -81,10 +81,16 @@ spec:
         - name: ganesha
           image: "{{ .Values.artifact.nfsServer.image }}{{- if .Values.artifact.nfsServer.imageTag }}:{{ .Values.artifact.nfsServer.imageTag }}{{- end }}"
           imagePullPolicy: IfNotPresent
-          # ganesha 是纯用户态 NFS server，无需 privileged / 内核模块。
+          # ganesha 是纯用户态 NFS server，无需 privileged / 内核模块；但
+          # FSAL VFS 运行时按 file handle 访问数据盘（open_by_handle_at）
+          # 需要 CAP_DAC_READ_SEARCH，盘操作需要 CAP_SYS_ADMIN——缺了会
+          # 出现"启动成功但所有 LOOKUP 返回 Forbidden action"的静默故障
+          # （kind 实测定位，RUNNER-IDENTITY-1N 探索记录 2026-12-16）。
           securityContext:
             runAsUser: 0
             allowPrivilegeEscalation: false
+            capabilities:
+              add: ["DAC_READ_SEARCH", "SYS_ADMIN"]
           args:
             - "-F"              # 前台运行（容器 PID 1）
             - "-L"
@@ -136,6 +142,9 @@ data:
     # RWX StorageClass，制品 PVC 指向该 StorageClass 即获得共享盘。
     NFS_CORE_PARAM {
         Protocols = 4;
+        # 容器内 PR_SET_IO_FLUSHER 受限（EPERM）时允许 ganesha 继续——
+        # 无此行 ganesha 直接退出，Pod 反复重启（kind 实测）。
+        allow_set_io_flusher_fail = true;
     }
     EXPORT {
         Export_Id = 77;
