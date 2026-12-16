@@ -149,7 +149,11 @@ data:
     EXPORT {
         Export_Id = 77;
         Path = /export;
-        Pseudo = /export;
+        # Pseudo 必须为 /：本 ganesha 版本（15.12）下 Pseudo=/export 时客户端
+        # 挂载 server:/export 返回 ENOENT（LOOKUP 伪根失败），kind 实测；
+        # Pseudo=/ + 客户端挂载 server:/ 是唯一验证通过的组合。客户端
+        # artifact.nfs.path 须填 /。
+        Pseudo = /;
         Access_Type = RW;
         Squash = No_Root_Squash;
         SecType = sys;
