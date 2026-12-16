@@ -91,7 +91,10 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               add: ["DAC_READ_SEARCH", "SYS_ADMIN"]
-          args:
+          # command 覆盖镜像 ENTRYPOINT（部分 ganesha 镜像的 entrypoint 包装
+          # 脚本会把首参当可执行文件 exec——args: ["-F",...] 会 ENOENT）。
+          command:
+            - "/usr/bin/ganesha.nfsd"
             - "-F"              # 前台运行（容器 PID 1）
             - "-L"
             - "/dev/stdout"     # 日志进 stdout
