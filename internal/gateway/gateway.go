@@ -81,7 +81,7 @@ type HubServer struct {
 
 	upgrader websocket.Upgrader
 
-	mu       sync.RWMutex
+	mu sync.RWMutex
 	// conns 是 1:N 连接登记表（RUNNER-IDENTITY-1N-2026-12-16 §4）：
 	// targetID → (instanceID → conn)。一个 target 的多个 runner 副本
 	// 各自持有独立凭据与独立连接，任务通知广播到该 target 的全部连接。
