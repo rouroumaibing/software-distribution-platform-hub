@@ -91,14 +91,11 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               add: ["DAC_READ_SEARCH", "SYS_ADMIN"]
-          # command 覆盖镜像 ENTRYPOINT（部分 ganesha 镜像的 entrypoint 包装
-          # 脚本会把首参当可执行文件 exec——args: ["-F",...] 会 ENOENT）。
-          command:
-            - "/usr/bin/ganesha.nfsd"
-            - "-F"              # 前台运行（容器 PID 1）
-            - "-L"
-            - "/dev/stdout"     # 日志进 stdout
-            - "/etc/ganesha/ganesha.conf"
+          # 不覆盖 entrypoint/CMD/args：ganesha 镜像自带包装脚本负责 FSAL
+          # 模块路径（/usr/lib/ganesha，非编译默认路径）与 tini 前台运行，
+          # 默认 CMD 即 ganesha.nfsd -F -L /dev/stdout -f 配置路径。覆盖会
+          # 破坏模块加载（fsal_export is NULL）或把首参当可执行文件
+          # （ENOENT CrashLoop），kind 实测两种失败形态均出现。
           ports:
             - name: nfs
               containerPort: 2049
