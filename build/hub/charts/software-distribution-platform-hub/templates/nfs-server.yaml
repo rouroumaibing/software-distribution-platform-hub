@@ -145,6 +145,8 @@ data:
         # 容器内 PR_SET_IO_FLUSHER 受限（EPERM）时允许 ganesha 继续——
         # 无此行 ganesha 直接退出，Pod 反复重启（kind 实测）。
         allow_set_io_flusher_fail = true;
+        # NFSv4-only，不需要 NLM；与 spike RW 验证配置保持一致。
+        Enable_NLM = false;
     }
     EXPORT {
         Export_Id = 77;
@@ -159,6 +161,13 @@ data:
         SecType = sys;
         Protocols = 4;
         Transports = TCP;
+        # 显式声明 FSAL = VFS 是读写挂载的关键：缺此行时 ganesha 15.12 对
+        # VFS 后端降级为只读导出，客户端写返回 EROFS（kind 实测：同配置
+        # 加 FSAL 行后挂载立即恢复 RW）。Enable_NLM=false 与 spike 验证
+        # 配置对齐（NFSv4 无需 NLM）。
+        FSAL {
+            Name = VFS;
+        }
         CLIENT {
             Clients = {{ .Values.artifact.nfsServer.exportNetwork }};
             Access_Type = RW;
