@@ -79,6 +79,14 @@ func TestContractAgentInfoPayload(t *testing.T) {
 	roundTrip(t, "agent_info_payload.json", &AgentInfoPayload{})
 }
 
+func TestContractCredentialRotatePayload(t *testing.T) {
+	roundTrip(t, "credential_rotate_payload.json", &CredentialRotatePayload{})
+}
+
+func TestContractCredentialAckPayload(t *testing.T) {
+	roundTrip(t, "credential_ack_payload.json", &CredentialAckPayload{})
+}
+
 func TestContractRolloutSpec(t *testing.T) {
 	roundTrip(t, "rollout_spec.json", &RolloutSpec{})
 }

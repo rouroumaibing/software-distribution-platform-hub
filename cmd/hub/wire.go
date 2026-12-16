@@ -208,7 +208,7 @@ func wireArtifactStorage(cfg *config.Config, identityDeps artifactIdentityDeps) 
 		applog.Infof("hub: artifact storage driver=s3 bucket=%s endpoint=%s", cfg.ArtifactStoreBucket, cfg.ArtifactStoreEndpoint)
 	case "filesystem", "local":
 		if cfg.ArtifactStoreSignSecret == "" {
-			applog.Fatalf("hub: ARTIFACT_STORE_DRIVER=%s requires ARTIFACT_STORE_SIGN_SECRET; GATEWAY_TOKEN is not a substitute", driver)
+			applog.Fatalf("hub: ARTIFACT_STORE_DRIVER=%s requires ARTIFACT_STORE_SIGN_SECRET; no shared secret substitutes it", driver)
 		}
 		store, err := artifactstorage.NewLocal(cfg.ArtifactStoreLocalRoot, cfg.ArtifactStoreSignSecret, cfg.ArtifactStorePublicURL)
 		if err != nil {

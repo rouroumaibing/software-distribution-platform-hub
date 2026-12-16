@@ -38,6 +38,13 @@ type Target struct {
 	// X-Target-Name demoted to a consistency assertion. Never serialized.
 	RunnerCredential *string `gorm:"size:128;index" json:"-"`
 
+	// CredentialPrev is the credential rotation grace column: RotateCredential
+	// parks the outgoing value here while the fresh one takes
+	// RunnerCredential, so a runner that missed the rotation frame (or failed
+	// to persist it) can still authenticate until it acks — then the hub
+	// clears this column. Never serialized.
+	CredentialPrev *string `gorm:"size:128" json:"-"`
+
 	// AccessMode is how the hub/console manages this target (O-40, F2.1 统一
 	// 纳管面). agent = 经 Runner Agent 反向连接（默认，兼容既有通道）；
 	// kubeconfig / ssh = 经 credentialRef 引用的凭据直连，Agent 不在场。

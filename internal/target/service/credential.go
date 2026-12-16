@@ -2,8 +2,11 @@ package service
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+
+	"github.com/google/uuid"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
@@ -43,6 +46,63 @@ func (s *TargetService) GetByCredential(cred string) (*models.Target, error) {
 		return nil, ErrEnrollTokenInvalid
 	}
 	return s.repo.GetByCredential(cred)
+}
+
+// GetByCredentialGrace resolves a credential against both live columns
+// (runner_credential, then the rotation grace column credential_prev).
+// gracePrev=true means the runner authenticated with its previous credential
+// — one rotation behind — and the caller must re-push the newest credential
+// right after the handshake (RUNNER-ENROLL-ONLY-2026-12-16 §1).
+func (s *TargetService) GetByCredentialGrace(cred string) (*models.Target, bool, error) {
+	if cred == "" {
+		return nil, false, ErrEnrollTokenInvalid
+	}
+	return s.repo.GetByCredentialGrace(cred)
+}
+
+// CredentialFingerprint is the sha256 hex prefix (16 chars) a rotation frame
+// carries and the runner's ack echoes back. The algorithm is part of the
+// wire contract (both hub and runner compute it over the plaintext
+// credential); changing it is a breaking protocol change.
+func CredentialFingerprint(cred string) string {
+	sum := sha256.Sum256([]byte(cred))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// RotateCredential mints a fresh per-target credential and swaps it into the
+// targets row atomically (previous value parked in credential_prev). Returns
+// the new credential and its fingerprint — the gateway sends both over the
+// rotation frame and keeps the fingerprint to validate the runner's ack.
+func (s *TargetService) RotateCredential(id uuid.UUID) (newCred, fingerprint string, err error) {
+	cred, err := newRunnerCredential()
+	if err != nil {
+		return "", "", err
+	}
+	if _, err := s.repo.RotateCredential(id, cred); err != nil {
+		return "", "", err
+	}
+	fp := CredentialFingerprint(cred)
+	return cred, fp, nil
+}
+
+// ClearPrevCredential nulls the rotation grace column once the runner has
+// acked the newest credential. A no-op when the column no longer holds the
+// expected value (stale ack for an older rotation).
+func (s *TargetService) ClearPrevCredential(id uuid.UUID, fingerprint string) error {
+	// Reverse the fingerprint to the grace-column entry it belongs to: the
+	// column may hold at most one parked value per target, and the ack only
+	// clears it when the parked value hashes to the acked fingerprint.
+	tg, err := s.repo.GetByID(id)
+	if err != nil {
+		return err
+	}
+	if tg.CredentialPrev == nil {
+		return nil
+	}
+	if CredentialFingerprint(*tg.CredentialPrev) != fingerprint {
+		return nil // stale ack — leave the newer grace entry alone
+	}
+	return s.repo.ClearCredentialPrev(id, *tg.CredentialPrev)
 }
 
 // newRunnerCredential mints a 256-bit per-target bearer credential.

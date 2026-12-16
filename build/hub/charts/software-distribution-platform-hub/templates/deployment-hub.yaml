@@ -40,17 +40,10 @@ spec:
               value: ":{{ .Values.service.containerPort }}"
             - name: GATEWAY_PATH
               value: {{ .Values.gateway.path }}
-            # Secret 引用变体（生产）：tokenRef.name 非空时经 Secret 注入，明文 value
-            # 不进 PodSpec（与 runner chart target.authTokenRef 成对指向同一 Secret key）。
-            - name: GATEWAY_TOKEN
-              {{- if .Values.gateway.tokenRef.name }}
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.gateway.tokenRef.name }}
-                  key: {{ .Values.gateway.tokenRef.key | default "gateway-token" }}
-              {{- else }}
-              value: {{ .Values.gateway.token }}
-              {{- end }}
+            # per-target 凭据是唯一的机器身份（enroll token 首拨换发 +
+            # WS 帧周期轮换，RUNNER-ENROLL-ONLY-2026-12-16）。
+            - name: GATEWAY_CREDENTIAL_ROTATION
+              value: {{ .Values.gateway.credentialRotation | default "24h" | quote }}
             # 鉴权（OIDC，恒开 + fail-closed）：与 console chart 的 auth.* 同源（values.yaml 的 auth 段）。
             # 两键必填（required）：缺任一 helm install 即失败；issuer 须与 console 的一字不差。
             - name: KEYCLOAK_ISSUER
@@ -193,7 +186,7 @@ spec:
               value: {{ .Values.artifact.maxSize | quote }}
             - name: ARTIFACT_STORE_PUBLIC_URL
               value: {{ .Values.artifact.publicUrl }}
-            # Local 驱动的 URL 签名密钥，独立于 GATEWAY_TOKEN；从 Secret 注入。
+            # Local 驱动的 URL 签名密钥，独立于网关 per-target 凭据；从 Secret 注入。
             - name: ARTIFACT_STORE_SIGN_SECRET
               valueFrom:
                 secretKeyRef:

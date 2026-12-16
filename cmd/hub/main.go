@@ -314,7 +314,13 @@ func main() {
 	wireRetentionGC(ctx, cfg, gdb)
 
 	// --- gateway (Hub side of the Runner long connection) -------------------
-	gw := gateway.NewWithIdentityMode(targetSvc, cfg.GatewayToken, gateway.WSIdentityAuto)
+	gw := gateway.NewWithIdentityMode(targetSvc, gateway.WSIdentityAuto)
+	// Per-target credential rotation sweep (RUNNER-ENROLL-ONLY-2026-12-16 §1):
+	// interval <= 0 disables it (dev / local); the grace column keeps a missed
+	// frame recoverable, so the sweep is safe against any live connection.
+	if rot := cfg.GatewayCredentialRotation; rot > 0 {
+		go gw.RunCredentialRotation(ctx, rot)
+	}
 
 	// --- agent op 全链路（§9.5 / §9.9，UNIMPLEMENTED-MODULES-PLAN §16.5）------
 	// 派发器把 queued 的 exec op 组装成 wire payload 推到目标 runner 连接上

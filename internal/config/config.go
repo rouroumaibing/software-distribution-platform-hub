@@ -41,9 +41,10 @@ type Config struct {
 	PublicURL string
 	// GatewayPath is the WebSocket route Runners dial into, e.g. /gateway/ws.
 	GatewayPath string
-	// GatewayToken is the shared secret Runners present as a Bearer token.
-	// Empty means "accept any" — only safe for local dev.
-	GatewayToken string
+	// GatewayCredentialRotation is the per-target credential rotation sweep
+	// interval (RUNNER-ENROLL-ONLY-2026-12-16 §1). Zero or negative disables
+	// the sweep — dev / local only; production deployments should keep it on.
+	GatewayCredentialRotation time.Duration
 	// DBDSN is the Postgres connection string.
 	DBDSN string
 	// AuthMode is the explicit authentication mode; only "oidc" is valid and
@@ -135,7 +136,8 @@ type Config struct {
 	ArtifactStoreLocalRoot string
 	ArtifactStorePublicURL string
 	// SignSecret authenticates local-driver URLs. It is a distinct trust
-	// purpose from GatewayToken and must be set explicitly in local mode.
+	// purpose from the gateway's per-target credentials and must be set
+	// explicitly in local mode.
 	ArtifactStoreSignSecret string
 	// RunTokenSecret signs the per-run short-lived tokens (SDP_RUN_TOKEN,
 	// runner-auth.md §3). Precedence: RUN_TOKEN_SECRET wins, then
@@ -312,6 +314,18 @@ func getenvBool(key string, def bool) bool {
 	return def
 }
 
+// getenvDuration parses a Go duration env var (e.g. "24h", "30m"); "0" or
+// an unset var yields the default. A malformed value keeps the default so a
+// typo cannot silently disable a sweep.
+func getenvDuration(key string, def time.Duration) time.Duration {
+	if v := os.Getenv(key); v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			return d
+		}
+	}
+	return def
+}
+
 // strictInt parses an int env var, recording an issue on malformed input.
 func strictInt(key string, def int, issues *[]string) int {
 	v := os.Getenv(key)
@@ -357,7 +371,7 @@ func Load() *Config {
 		TLSCAFile:                 os.Getenv("HUB_TLS_CA_FILE"),
 		PublicURL:                 os.Getenv("HUB_PUBLIC_URL"),
 		GatewayPath:               getenv("GATEWAY_PATH", "/gateway/ws"),
-		GatewayToken:              os.Getenv("GATEWAY_TOKEN"),
+		GatewayCredentialRotation: getenvDuration("GATEWAY_CREDENTIAL_ROTATION", 24*time.Hour),
 		DBDSN:                     getenv("DB_DSN", "postgres://postgresql:postgresql%40123@localhost:5432/CMDB?sslmode=disable"),
 		AuthMode:                  mode,
 		KeycloakIssuer:            os.Getenv("KEYCLOAK_ISSUER"),

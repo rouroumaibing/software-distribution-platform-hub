@@ -10,10 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
-	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -61,13 +60,15 @@ type ConnectHandler func(ctx context.Context, targetID uuid.UUID)
 type AgentInfoHandler func(ctx context.Context, targetID uuid.UUID, payload *runnerapi.AgentInfoPayload)
 
 // WSIdentityMode selects how ServeWS resolves the Runner identity from the
-// Bearer header. Auto keeps the historical detection order for compatibility;
-// the other modes require one specific identity source.
+// Bearer header. Auto keeps the detection order for compatibility (enroll
+// token before per-target credential); the other modes require one specific
+// identity source. The historical shared-gateway-token mode is removed —
+// per-target credentials issued via enroll-token are the only machine
+// identity on the wire (RUNNER-ENROLL-ONLY-2026-12-16).
 type WSIdentityMode string
 
 const (
 	WSIdentityAuto      WSIdentityMode = "auto"
-	WSIdentityShared    WSIdentityMode = "shared-token"
 	WSIdentityEnroll    WSIdentityMode = "enroll"
 	WSIdentityPerTarget WSIdentityMode = "per-target"
 )
@@ -76,15 +77,7 @@ const (
 // inbound messages across them, keyed by target UUID.
 type HubServer struct {
 	targetSvc    *service.TargetService
-	gatewayToken string
 	identityMode WSIdentityMode
-	// allowAnonymous gates the no-token self-reported identity paths (auto
-	// mode with an empty gateway token, and the legacy claim path). It is
-	// fail-closed: anonymous access exists only when
-	// SDP_GATEWAY_ALLOW_ANONYMOUS is explicitly enabled, so a missing or
-	// misconfigured token never silently degrades to unauthenticated WS /
-	// claim endpoints.
-	allowAnonymous bool
 
 	upgrader websocket.Upgrader
 
@@ -104,30 +97,20 @@ type HubServer struct {
 	targetNames map[uuid.UUID]string
 }
 
-// anonymousAccessEnabled reports whether the deployment explicitly opted in
-// to unauthenticated gateway access (dev / bare-binary bootstrapping). Any
-// other value or an unset env keeps anonymous access disabled.
-func anonymousAccessEnabled() bool {
-	v, err := strconv.ParseBool(os.Getenv("SDP_GATEWAY_ALLOW_ANONYMOUS"))
-	return err == nil && v
-}
-
-// New constructs a HubServer with auto identity detection (backward compatible).
-func New(targetSvc *service.TargetService, gatewayToken string) *HubServer {
-	return NewWithIdentityMode(targetSvc, gatewayToken, WSIdentityAuto)
+// New constructs a HubServer with auto identity detection.
+func New(targetSvc *service.TargetService) *HubServer {
+	return NewWithIdentityMode(targetSvc, WSIdentityAuto)
 }
 
 // NewWithIdentityMode constructs a HubServer with an explicit identity source.
 // An empty mode is treated as auto.
-func NewWithIdentityMode(targetSvc *service.TargetService, gatewayToken string, mode WSIdentityMode) *HubServer {
+func NewWithIdentityMode(targetSvc *service.TargetService, mode WSIdentityMode) *HubServer {
 	if mode == "" {
 		mode = WSIdentityAuto
 	}
 	return &HubServer{
-		targetSvc:      targetSvc,
-		gatewayToken:   gatewayToken,
-		identityMode:   mode,
-		allowAnonymous: anonymousAccessEnabled(),
+		targetSvc:    targetSvc,
+		identityMode: mode,
 		upgrader: websocket.Upgrader{
 			// Runners dial from inside managed clusters; restricting origin
 			// is moot for a non-browser WS client, so we accept all. Tighten
@@ -143,7 +126,7 @@ func NewWithIdentityMode(targetSvc *service.TargetService, gatewayToken string, 
 // auto so a typo cannot lock out legitimate runners.
 func (h *HubServer) SetIdentityMode(mode WSIdentityMode) {
 	switch mode {
-	case WSIdentityAuto, WSIdentityShared, WSIdentityEnroll, WSIdentityPerTarget:
+	case WSIdentityAuto, WSIdentityEnroll, WSIdentityPerTarget:
 		h.identityMode = mode
 	default:
 		h.identityMode = WSIdentityAuto
@@ -173,26 +156,20 @@ func (h *HubServer) SetAgentInfoHandler(fn AgentInfoHandler) { h.agentInfoH = fn
 // the Runner, registers the connection, marks the target online, then reads
 // messages until the connection drops.
 //
-// 三态鉴权（STEELMAN-ADR2-LEFTOVERS §7）：
+// 双态鉴权（RUNNER-ENROLL-ONLY-2026-12-16）：
 //
-//	① Bearer == 共享 GATEWAY_TOKEN（或未启用 token 的 dev）→ legacy 路径，
-//	   身份源 = X-Target-Name + ADR-0001 首连 auto-enroll；
-//	② Bearer == 未消费、未过期的一次性 enroll token → 原子消费，换发
+//	① Bearer == 未消费、未过期的一次性 enroll token → 原子消费，换发
 //	   per-target 凭据并经 101 响应头 X-SDP-Runner-Credential 返回；
-//	③ Bearer == 某目标的 per-target 凭据 → 服务端反查目标行，身份源 = token，
+//	② Bearer == 某目标的 per-target 凭据 → 服务端反查目标行，身份源 = token，
 //	   X-Target-Name 降级为一致性断言（ADR-0001 ⚠️ 自报身份收口）。
+//	   命中轮换宽限列（credential_prev）同样放行，但握手后立即补推新凭据。
+//
+// per-target 凭据是唯一的机器身份：不提供共享 token 或匿名接入。
 func (h *HubServer) ServeWS(c *gin.Context) {
 	token := extractBearer(c.GetHeader("Authorization"))
 	targetName := c.GetHeader("X-Target-Name")
 
 	switch h.identityMode {
-	case WSIdentityShared:
-		if h.gatewayToken == "" || token != h.gatewayToken {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid gateway token"})
-			return
-		}
-		applog.Infof("gateway: WS identity=shared-token target=%q mode=%s", targetName, h.identityMode)
-		h.serveSelfReported(c, targetName)
 	case WSIdentityEnroll:
 		tg, cred, err := h.targetSvc.ConsumeEnrollToken(token, targetName)
 		if err != nil {
@@ -200,7 +177,7 @@ func (h *HubServer) ServeWS(c *gin.Context) {
 			return
 		}
 		applog.Infof("gateway: WS identity=enroll target=%s mode=%s", tg.Name, h.identityMode)
-		h.serveTarget(c, tg, http.Header{"X-SDP-Runner-Credential": {cred}})
+		h.serveTarget(c, tg, http.Header{"X-SDP-Runner-Credential": {cred}}, false)
 	case WSIdentityPerTarget:
 		tg, err := h.targetSvc.GetByCredential(token)
 		if err != nil || (targetName != "" && targetName != tg.Name) {
@@ -208,29 +185,14 @@ func (h *HubServer) ServeWS(c *gin.Context) {
 			return
 		}
 		applog.Infof("gateway: WS identity=per-target target=%s mode=%s", tg.Name, h.identityMode)
-		h.serveTarget(c, tg, nil)
-	default: // auto: historical detection order, with the resolved category logged.
-		if h.gatewayToken != "" && token == h.gatewayToken {
-			applog.Infof("gateway: WS identity=shared-token target=%q mode=auto", targetName)
-			h.serveSelfReported(c, targetName)
-			return
-		}
-		if h.gatewayToken == "" {
-			if !h.allowAnonymous {
-				applog.Warnf("gateway: WS rejected: no gateway token configured and anonymous access disabled (set SDP_GATEWAY_ALLOW_ANONYMOUS=true to opt in)")
-				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "gateway token not configured"})
-				return
-			}
-			applog.Infof("gateway: WS identity=anonymous target=%q mode=auto", targetName)
-			h.serveSelfReported(c, targetName)
-			return
-		}
+		h.serveTarget(c, tg, nil, false)
+	default: // auto: detection order, with the resolved category logged.
 		if tg, cred, err := h.targetSvc.ConsumeEnrollToken(token, targetName); err == nil {
 			applog.Infof("gateway: WS identity=enroll target=%s mode=auto", tg.Name)
-			h.serveTarget(c, tg, http.Header{"X-SDP-Runner-Credential": {cred}})
+			h.serveTarget(c, tg, http.Header{"X-SDP-Runner-Credential": {cred}}, false)
 			return
 		}
-		tg, err := h.targetSvc.GetByCredential(token)
+		tg, grace, err := h.targetSvc.GetByCredentialGrace(token)
 		if err != nil {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid gateway token"})
 			return
@@ -239,47 +201,18 @@ func (h *HubServer) ServeWS(c *gin.Context) {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "target name does not match credential"})
 			return
 		}
-		applog.Infof("gateway: WS identity=per-target target=%s mode=auto", tg.Name)
-		h.serveTarget(c, tg, nil)
+		applog.Infof("gateway: WS identity=per-target target=%s mode=auto grace=%t", tg.Name, grace)
+		h.serveTarget(c, tg, nil, grace)
 	}
-}
-
-// serveSelfReported handles the legacy identity source: X-Target-Name plus
-// first-connect auto-enroll. It is shared by the auto and shared-token modes.
-func (h *HubServer) serveSelfReported(c *gin.Context, targetName string) {
-	if targetName == "" {
-		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "missing X-Target-Name"})
-		return
-	}
-	tg, err := h.targetSvc.GetByName(targetName)
-	if err != nil {
-		// Bootstrap-on-first-connect (ADR-0001): a Runner presenting a valid
-		// gateway token may self-enroll a not-yet-registered target by carrying
-		// its registry attributes on the dial (GitLab-Runner-style enrollment).
-		// Absent headers => plain 404, so a misconfigured target name still
-		// fails loudly instead of silently creating a junk row.
-		vendor := c.GetHeader("X-Target-Vendor")
-		region := c.GetHeader("X-Target-Region")
-		if vendor == "" || region == "" {
-			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "unknown target"})
-			return
-		}
-		tg, err = h.targetSvc.Enroll(targetName, vendor, region)
-		if err != nil {
-			applog.Infof("gateway: enroll target %s failed: %v", targetName, err)
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "enroll failed"})
-			return
-		}
-		applog.Infof("gateway: target %s auto-enrolled (vendor=%s region=%s)", targetName, vendor, region)
-	}
-	h.serveTarget(c, tg, nil)
 }
 
 // serveTarget performs the upgrade and runs the connection lifecycle shared
-// by all three auth states. respHeader, when non-nil, rides the 101 response
+// by both auth states. respHeader, when non-nil, rides the 101 response
 // (gorilla copies it into the handshake reply) — the enroll-token state uses
-// it to hand the Runner its per-target credential.
-func (h *HubServer) serveTarget(c *gin.Context, tg *models.Target, respHeader http.Header) {
+// it to hand the Runner its per-target credential. needsRotation marks a
+// grace-column dial: the runner authenticated with its previous credential,
+// so the freshest one is re-pushed immediately after the upgrade.
+func (h *HubServer) serveTarget(c *gin.Context, tg *models.Target, respHeader http.Header, needsRotation bool) {
 	ws, err := h.upgrader.Upgrade(c.Writer, c.Request, respHeader)
 	if err != nil {
 		applog.Infof("gateway: upgrade failed for target %s: %v", tg.Name, err)
@@ -295,6 +228,13 @@ func (h *HubServer) serveTarget(c *gin.Context, tg *models.Target, respHeader ht
 		h.unregister(tg.ID, ws)
 		h.setGauge(tg.Name, tg.ID, false)
 	}()
+
+	if needsRotation {
+		// The runner is one rotation behind (its credential lives in the
+		// grace column): re-push the newest value before anything else, so a
+		// dropped rotation frame self-heals on the very next dial.
+		h.rotateTarget(tg.ID)
+	}
 
 	if err := h.targetSvc.Heartbeat(tg.ID, true); err != nil {
 		applog.Infof("gateway: mark online failed for target %s: %v", tg.Name, err)
@@ -433,10 +373,83 @@ func (h *HubServer) readLoop(ctx context.Context, targetID uuid.UUID, ws *websoc
 			if h.agentInfoH != nil {
 				h.agentInfoH(ctx, targetID, &p)
 			}
+		case runnerapi.MessageCredentialAck:
+			var p runnerapi.CredentialAckPayload
+			if err := json.Unmarshal(msg.Payload, &p); err != nil {
+				applog.Infof("gateway: credential ack decode failed: %v", err)
+				continue
+			}
+			// ClearPrevCredential pairs the ack fingerprint against the parked
+			// grace value itself, so a stale ack for an older rotation is a
+			// no-op rather than a premature grace-window close.
+			if err := h.targetSvc.ClearPrevCredential(targetID, p.Fingerprint); err != nil {
+				applog.Infof("gateway: clear credential grace for %s failed: %v", targetID, err)
+			}
 		default:
 			applog.Infof("gateway: target %s unhandled message type %q", targetID, msg.Type)
 		}
 	}
+}
+
+// RunCredentialRotation pushes a freshly minted per-target credential to
+// every live connection on interval until ctx is cancelled. interval <= 0
+// disables the sweep (dev / local). The swap itself is atomic in the
+// repository (previous value parked in credential_prev), so a runner that
+// misses the frame simply authenticates against the grace column on its next
+// dial and receives the newest value again (RUNNER-ENROLL-ONLY-2026-12-16 §1).
+func (h *HubServer) RunCredentialRotation(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		applog.Infof("gateway: credential rotation disabled (interval <= 0)")
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			h.mu.RLock()
+			ids := make([]uuid.UUID, 0, len(h.conns))
+			for id := range h.conns {
+				ids = append(ids, id)
+			}
+			h.mu.RUnlock()
+			for _, id := range ids {
+				h.rotateTarget(id)
+			}
+		}
+	}
+}
+
+// rotateTarget mints and pushes one credential rotation over the target's
+// live connection. Delivery is best effort: the grace column guarantees the
+// runner reconnects with a still-valid credential even when this frame is
+// lost, and the next rotation sweep retries.
+func (h *HubServer) rotateTarget(targetID uuid.UUID) {
+	cred, fp, err := h.targetSvc.RotateCredential(targetID)
+	if err != nil {
+		applog.Infof("gateway: credential rotation for %s failed: %v", targetID, err)
+		return
+	}
+	h.mu.RLock()
+	ws, ok := h.conns[targetID]
+	h.mu.RUnlock()
+	if !ok {
+		// Connection dropped between the sweep snapshot and the swap; the
+		// parked grace value still authenticates the runner on its next dial.
+		return
+	}
+	frame := runnerapi.Message{Type: runnerapi.MessageCredentialRotate}
+	if frame.Payload, err = json.Marshal(runnerapi.CredentialRotatePayload{Credential: cred, Fingerprint: fp}); err != nil {
+		applog.Infof("gateway: rotation payload marshal failed for %s: %v", targetID, err)
+		return
+	}
+	if err := ws.WriteJSON(frame); err != nil {
+		applog.Infof("gateway: rotation frame send to %s failed: %v", targetID, err)
+		return
+	}
+	applog.Infof("gateway: credential rotated for target %s (fingerprint=%s)", targetID, fp)
 }
 
 func extractBearer(header string) string {

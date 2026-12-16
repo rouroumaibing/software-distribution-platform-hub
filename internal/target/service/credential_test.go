@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/google/uuid"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
@@ -65,4 +66,46 @@ func TestNewRunnerCredentialShape(t *testing.T) {
 	if a == b {
 		t.Fatal("two minted credentials identical")
 	}
+}
+
+func TestCredentialFingerprintContract(t *testing.T) {
+	// 指纹算法是 wire 契约的一半：hub 发帧时计算、runner ack 原样回显。
+	// 16 位 hex 前缀、确定性、不同凭据不同指纹——任一破坏都是断链级协议变更。
+	fp := CredentialFingerprint("cred-a")
+	if len(fp) != 16 {
+		t.Fatalf("fingerprint length = %d, want 16", len(fp))
+	}
+	for _, c := range fp {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			t.Fatalf("fingerprint %q contains non-hex char %q", fp, c)
+		}
+	}
+	if fp != CredentialFingerprint("cred-a") {
+		t.Fatal("fingerprint not deterministic")
+	}
+	if fp == CredentialFingerprint("cred-b") {
+		t.Fatal("distinct credentials share a fingerprint prefix")
+	}
+}
+
+func TestRotateCredentialRepoFailureSurfaces(t *testing.T) {
+	// dry-run 下事务内 First 无行可读：轮换必须把 repo 失败原样上抛，
+	// 且不产出新凭据/指纹（调用方据此跳过发帧，宽限列保持原状）。
+	svc := newTestTargetService(t)
+	cred, fp, err := svc.RotateCredential(uuidMustParse("00000000-0000-0000-0000-000000000001"))
+	if err == nil {
+		t.Fatal("dry-run rotate: want repo error, got nil")
+	}
+	if cred != "" || fp != "" {
+		t.Fatalf("failed rotation returned values: cred=%q fp=%q", cred, fp)
+	}
+}
+
+// uuidMustParse keeps the test table compact; an invalid literal is a test bug.
+func uuidMustParse(s string) uuid.UUID {
+	id, err := uuid.Parse(s)
+	if err != nil {
+		panic(err)
+	}
+	return id
 }

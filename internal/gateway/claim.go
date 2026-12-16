@@ -68,32 +68,18 @@ func (h *HubServer) ServeClaim(c *gin.Context) {
 }
 
 // resolveClaimTarget authenticates the claim request and resolves the target
-// row. Identity sources: shared gateway token + X-Target-Name (legacy path),
-// or a per-target credential looked up server-side.
+// row. Identity source: the per-target credential looked up server-side
+// (RUNNER-ENROLL-ONLY-2026-12-16) — the same credential the WS dial uses,
+// with X-Target-Name as a consistency assertion. The historical shared
+// gateway-token path is removed: per-target credentials are the only machine
+// identity, and a one-time enroll token must never be spent on a poll.
 func (h *HubServer) resolveClaimTarget(c *gin.Context) (*targetmodels.Target, bool) {
 	token := extractBearer(c.GetHeader("Authorization"))
 	targetName := c.GetHeader("X-Target-Name")
 
-	if token == h.gatewayToken && (h.gatewayToken != "" || h.allowAnonymous) {
-		// Shared-token path, or the anonymous legacy path when the deployment
-		// explicitly enabled it (SDP_GATEWAY_ALLOW_ANONYMOUS). With no token
-		// configured and anonymous access disabled this branch is skipped and
-		// the request falls through to the per-target credential lookup,
-		// which fails closed.
-		if targetName == "" {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "X-Target-Name required"})
-			return nil, false
-		}
-		tg, err := h.targetSvc.GetByName(targetName)
-		if err != nil {
-			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "unknown target"})
-			return nil, false
-		}
-		return tg, true
-	}
 	tg, err := h.targetSvc.GetByCredential(token)
-	if err != nil || (targetName != "" && targetName != tg.Name) {
-		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid gateway token"})
+	if err != nil || token == "" || (targetName != "" && targetName != tg.Name) {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid target credential"})
 		return nil, false
 	}
 	return tg, true

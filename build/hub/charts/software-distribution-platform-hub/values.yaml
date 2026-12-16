@@ -59,13 +59,10 @@ publicUrl: ""
 # 等于开放注册，生产必须设置以把门。
 gateway:
   path: /gateway/ws
-  token: sdp-dev-token-2026
-  # Secret 引用变体（生产）：name 非空时经 valueFrom.secretKeyRef 注入 GATEWAY_TOKEN，
-  # 明文 value 不进 PodSpec；与 runner chart target.authTokenRef 指向同一 Secret 同一
-  # key（成对约束，见上），两端同值天然不漂移。
-  tokenRef:
-    name: ""
-    key: gateway-token
+  # 共享网关密钥已摘除（RUNNER-ENROLL-ONLY-2026-12-16）：runner 机器身份 =
+  # per-target 凭据（enroll token 首拨换发，WS 帧周期轮换，宽限列兜底）。
+  # hub 侧轮换周期由 env GATEWAY_CREDENTIAL_ROTATION 控制（chart 默认 24h）。
+  credentialRotation: 24h
 
 # 鉴权（hub 侧 OIDC 校验，恒开 + fail-closed）：键名与 console chart 的 auth.* 对齐 ——
 # 同一套值同时喂两端，避免 issuer 漂移。keycloakIssuerUrl / adminClientSecret 必填：
