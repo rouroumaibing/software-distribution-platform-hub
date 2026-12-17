@@ -13,4 +13,3 @@ metadata:
 data:
   console: {{ .Values.packageVersions.console | quote }}
   hub: {{ .Values.packageVersions.hub | quote }}
-  runner: {{ .Values.packageVersions.runner | quote }}

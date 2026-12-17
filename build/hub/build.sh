@@ -100,7 +100,7 @@ function sed_inplace(){
     sed "${expr}" "${file}" > "${file}.tmp" && mv "${file}.tmp" "${file}"
 }
 
-# 读 build/hub/versions.yaml（三组件配套版本的事实源）并校验；导出 CONSOLE_VER / RUNNER_VER
+# 读 build/hub/versions.yaml（组件配套版本的事实源）并校验；导出 CONSOLE_VER
 function is_semver(){
     # 严格 SemVer 2.0.0（https://semver.org/lang/zh-CN/）：MAJOR.MINOR.PATCH[-PRERELEASE][+BUILD]
     # 允许 v 前缀（git tag 约定，不属于 SemVer 本体）。
@@ -153,11 +153,10 @@ function resolve_versions(){
         exit 1
     fi
     CONSOLE_VER=$(sed -nE 's/^console:[[:space:]]*"?([^"[:space:]]+)"?[[:space:]]*$/\1/p' "${vf}" | head -1)
-    RUNNER_VER=$(sed  -nE 's/^runner:[[:space:]]*"?([^"[:space:]]+)"?[[:space:]]*$/\1/p' "${vf}" | head -1)
     local hub_ver
     hub_ver=$(sed   -nE 's/^hub:[[:space:]]*"?([^"[:space:]]+)"?[[:space:]]*$/\1/p'      "${vf}" | head -1)
-    if [ -z "${CONSOLE_VER}" ] || [ -z "${RUNNER_VER}" ]; then
-        echo "ERROR: ${vf} 缺少 console / runner 版本（三个键都必须有值）" >&2
+    if [ -z "${CONSOLE_VER}" ]; then
+        echo "ERROR: ${vf} 缺少 console 版本（两个键都必须有值）" >&2
         exit 1
     fi
 
@@ -165,7 +164,7 @@ function resolve_versions(){
     # 非法值会被 render_chart_version 写进 Chart.yaml 的 version，helm lint / helm install 直接失败，
     # 故在此提前失败并给人话提示。带后缀（-r1）不致命，但语义与直觉相反，必须提示。
     local bad="" pair kn vv
-    for pair in "console=${CONSOLE_VER}" "hub=${hub_ver}" "runner=${RUNNER_VER}" "tag=${version}"; do
+    for pair in "console=${CONSOLE_VER}" "hub=${hub_ver}" "tag=${version}"; do
         kn=${pair%%=*}
         vv=${pair#*=}
         if ! is_semver "${vv}"; then
@@ -182,7 +181,7 @@ function resolve_versions(){
     if [ "${hub_ver}" != "${version}" ]; then
         echo "WARN: versions.yaml 里 hub=${hub_ver:-<空>}，本次构建 tag=${version}（以 tag 为准）"
     fi
-    echo "== versions.yaml: console=${CONSOLE_VER} hub=${version} runner=${RUNNER_VER} =="
+    echo "== versions.yaml: console=${CONSOLE_VER} hub=${version} =="
 }
 
 # 渲染 chart 副本：imageAddr 的 tag + Chart.yaml 的 version
@@ -205,15 +204,14 @@ function render_chart_version(){
 function render_package_versions(){
     local vf="${OUTPUTDIR}/charts/${component}/values.yaml"
     local tmp="${vf}.tmp"
-    awk -v c="${CONSOLE_VER}" -v h="${version}" -v r="${RUNNER_VER}" '
+    awk -v c="${CONSOLE_VER}" -v h="${version}" '
         /^packageVersions:[[:space:]]*$/ { inblk=1; print; next }
         inblk && /^[[:space:]]+console:[[:space:]]/ { print "  console: " c; next }
         inblk && /^[[:space:]]+hub:[[:space:]]/     { print "  hub: " h;     next }
-        inblk && /^[[:space:]]+runner:[[:space:]]/  { print "  runner: " r;  next }
         inblk && /^[^[:space:]]/ { inblk=0 }
         { print }
     ' "${vf}" > "${tmp}" && mv "${tmp}" "${vf}"
-    echo "packageVersions rendered: console=${CONSOLE_VER} hub=${version} runner=${RUNNER_VER}"
+    echo "packageVersions rendered: console=${CONSOLE_VER} hub=${version}"
 }
 
 function build_hub(){

@@ -38,12 +38,10 @@ spec:
           env:
             - name: HUB_ADDR
               value: ":{{ .Values.service.containerPort }}"
-            - name: GATEWAY_PATH
-              value: {{ .Values.gateway.path }}
-            # per-target 凭据是唯一的机器身份（enroll token 首拨换发 +
-            # WS 帧周期轮换，RUNNER-ENROLL-ONLY-2026-12-16）。
-            - name: GATEWAY_CREDENTIAL_ROTATION
-              value: {{ .Values.gateway.credentialRotation | default "24h" | quote }}
+            # exec Job 执行镜像（issue #38）：exec 是唯一执行通道（D-S5-1），缺镜像
+            # 即启动 Fatal（cmd/hub/main.go executor 装配段）。build/runner/build.sh 构建。
+            - name: EXEC_IMAGE
+              value: {{ required "execImage is required (exec is the only execution channel)" .Values.execImage | quote }}
             # 鉴权（OIDC，恒开 + fail-closed）：与 console chart 的 auth.* 同源（values.yaml 的 auth 段）。
             # 两键必填（required）：缺任一 helm install 即失败；issuer 须与 console 的一字不差。
             - name: KEYCLOAK_ISSUER
@@ -203,8 +201,7 @@ spec:
             # 置空回退旧行为（Job 用 ns default SA，无部署权限）。
             - name: SDP_JOB_SERVICE_ACCOUNT
               value: {{ .Values.jobServiceAccount | default "sdp-deploy" }}
-            # 版本矩阵（CM package-versions，模板 configmap-package-versions.yaml）：
-            # 供接入管理展示与 runner 安装/升级取值
+            # 版本矩阵（CM package-versions，模板 configmap-package-versions.yaml）：供接入管理展示
             - name: PACKAGE_VERSION_CONSOLE
               valueFrom:
                 configMapKeyRef:
@@ -215,11 +212,6 @@ spec:
                 configMapKeyRef:
                   name: package-versions
                   key: hub
-            - name: PACKAGE_VERSION_RUNNER
-              valueFrom:
-                configMapKeyRef:
-                  name: package-versions
-                  key: runner
             # 共享 PG 租约两级选主：coordination.enabled=true 时装配（见 values.yaml coordination 注释）。
             {{ if .Values.coordination.enabled }}
             - name: ENABLE_DUALCLUSTER

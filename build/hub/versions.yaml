@@ -1,7 +1,7 @@
 # 平台发布版本配套清单 —— package-versions ConfigMap 的事实源（唯一人工填写点）
 #
 # 版本号与交付包命名规范：docs 仓 shared/VERSIONING.md（权威）。
-#   - 三组件同车交付：三个键为**同一版本号**（SemVer 语法，如 26.12.0；
+#   - 组件同车交付：两键为**同一版本号**（SemVer 语法，如 26.12.0；
 #     MAJOR=年度代际、MINOR=月度批次、PATCH=同批修复）
 #   - v 前缀是 git tag 约定，不属于 SemVer 本体（写进 Chart.yaml 时会去掉）
 #
@@ -9,9 +9,9 @@
 #       发布 hub release 前，人工确认下面三个版本号即为本次要配套发布的一套。
 #
 # 校验：build/hub/build.sh 打包时会读本文件
-#       - 三键任一缺失/为空、或不是合法 SemVer → 构建失败
+#       - 任一键缺失/为空、或不是合法 SemVer → 构建失败
 #       - hub 一项与本 release tag 不一致 → 只告警（以 release tag 为准，tag 是发布动作的权威输入）
-#       - 另两仓以本文件取值为准
+#       - console 以本文件取值为准（runner 执行镜像随 execImage --set 注入）
 #
 # 消费链路：本文件 → build.sh 渲染 → hub chart 的 values.packageVersions
 #           → ConfigMap package-versions → hub 读取 → GET /package-versions → console 接入管理
@@ -19,4 +19,3 @@
 # 相关：docs 仓 shared/VERSIONING.md（版本号与命名权威）、docs/hub/DATA-MODEL.md §9.10（版本矩阵）
 console: 26.12.0
 hub: 26.12.0
-runner: 26.12.0

@@ -3,8 +3,7 @@
 # hub 不经 console nginx 反代（console 只服务前端 SPA，/api 由网关直连 hub）。
 #
 # 共用同一 Gateway（sdp-gateway）与同一对外主机 www.sdpworkflow.com；
-# 两条规则：/api（console/用户面 API）与 /gateway（runner 回流通道——集群外 runner
-# 经网关回连 hub，与 /api 同一 BackendTLSPolicy 后端）。
+# 单条规则：/api（console/用户面 API，与 BackendTLSPolicy 同一后端）。
 # Gateway（GatewayClass/EnvoyProxy/Gateway）由运行方持有（pytest 部署用例内嵌模板，
 # 不随仓分发），本 chart 按名字引用（gatewayRoute.name，可 --set 覆盖）——保持独立可装：
 # 没有网关时本路由只是 Pending，不影响 hub 自身运行。
@@ -31,17 +30,6 @@ spec:
       backendRefs:
         - name: {{ .Values.basic.component }}
           port: {{ .Values.service.externPort }}
-    # runner 回流通道（集群外 runner 经网关回连 hub；长 idle 超时由下方
-    # BackendTrafficPolicy 按本 rule name 精确声明，与 /api 共用同一后端与
-    # BackendTLSPolicy）。
-    - name: gateway
-      matches:
-        - path:
-            type: PathPrefix
-            value: /gateway
-      backendRefs:
-        - name: {{ .Values.basic.component }}
-          port: {{ .Values.service.externPort }}
 {{- end }}
 ---
 # hub 后端 BackendTLSPolicy：与 console 同构（Gateway API 正解替代 nginx backend-protocol）。
@@ -65,51 +53,4 @@ spec:
       - group: ""
         kind: Secret
         name: {{ .Values.gatewayRoute.caSecretName }}
-{{- end }}
----
-# O-42 G1：/gateway（runner 回流 WS 长连）的显式超时 Policy。只声明 streamIdleTimeout
-# （一条流允许的最大静默期，WS 升级后的关键超时；connectionIdleTimeout/requestTimeout
-# 等保持 EG 默认）。默认 1h，可 --set 覆盖。
-#
-# 字段面按 gatewayRoute.wsIdlePolicy 分模式：
-# - client（默认）：ClientTrafficPolicy 挂 Gateway（gatewayRoute.name），网关级生效。
-#   streamIdleTimeout 自 EG v1.0 起实现于 ClientTrafficPolicy timeout.http.*；
-#   而同一字段在 BackendTrafficPolicy 到 v1.7 为止始终未实现（Go 类型里声明了，
-#   但 EG 生成 CRD 时剥离未实现字段——实测 v1.6.1/v1.7.0 官方 CRD 均无此字段，
-#   apply 报 "field not declared in schema"）。网关级意味着 /api 也继承 1h 流空闲：
-#   流空闲只统计活跃流的无活动时长（普通请求秒级完成、SSE 按秒级推送），不构成风险。
-# - backend：EG v1.8 起 BackendTrafficPolicy timeout.http.streamIdleTimeout 已实现，
-#   可切回路由级精确挂 /gateway 规则（/api 完全不受影响）。EG 升级到 v1.8+ 后
-#   --set gatewayRoute.wsIdlePolicy=backend 即可。
-{{- if .Values.gatewayRoute.enabled }}
-{{- if eq .Values.gatewayRoute.wsIdlePolicy "backend" }}
-apiVersion: gateway.envoyproxy.io/v1alpha1
-kind: BackendTrafficPolicy
-metadata:
-  name: hub-gateway-ws-idle
-  namespace: {{ .Values.namespace }}
-spec:
-  targetRefs:
-    - group: gateway.networking.k8s.io
-      kind: HTTPRoute
-      name: hub
-      sectionName: gateway
-  timeout:
-    http:
-      streamIdleTimeout: {{ .Values.gatewayRoute.streamIdleTimeout }}
-{{- else }}
-apiVersion: gateway.envoyproxy.io/v1alpha1
-kind: ClientTrafficPolicy
-metadata:
-  name: hub-gateway-ws-idle
-  namespace: {{ .Values.namespace }}
-spec:
-  targetRefs:
-    - group: gateway.networking.k8s.io
-      kind: Gateway
-      name: {{ .Values.gatewayRoute.name }}
-  timeout:
-    http:
-      streamIdleTimeout: {{ .Values.gatewayRoute.streamIdleTimeout }}
-{{- end }}
 {{- end }}

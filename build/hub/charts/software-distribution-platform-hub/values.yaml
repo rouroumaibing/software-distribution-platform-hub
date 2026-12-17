@@ -4,7 +4,7 @@
 namespace: sdp-workflow
 
 basic:
-  # k8s 资源名统一用短名（与 deploy/manifests、console nginx 反代、runner gateway url 一致）；
+  # k8s 资源名统一用短名（与 deploy/manifests、console nginx 反代一致）；
   # 镜像名才是全名
   component: hub
   replicaCount: 2
@@ -28,9 +28,15 @@ image:
   # 打包时渲染进 imageAddr），同版本迭代重构建产出新 tag、引用唯一确定内容，
   # IfNotPresent 是正确契约（节点缓存不可能顶掉新内容）。
   pullPolicy: IfNotPresent
+
   # 私有 registry（SWR/正规 harbor）拉取凭据；CCE 集群预置 default-secret。
   # 留空则不渲染 imagePullSecrets（公开 registry 场景）。
   imagePullSecrets: default-secret
+# exec Job 执行镜像（issue #38）：hub executor 起一次性 task Job 用的镜像（EXEC_IMAGE），
+# 由本仓 build/runner/build.sh 构建（源码 internal/runnerexec + cmd/runner）。tag 用
+# 构建时渲染的不可变 tag（SemVer.stamp），部署方 --set 注入；与 image.imageAddr 不同，
+# 本值不在 hub 打包渲染链上（hub build.sh 不渲染它）。
+execImage: harbor.sdpworkflow.com/sdp/software-distribution-platform-runner:v0.0.1
 
 resources:
   resources_cpu_requests: 100m
@@ -52,17 +58,6 @@ credentialEncryptionKeyRef:
 # 对外网关基址（ADR-0002 join-bundle 的 URL 真源）：scheme://host:port，
 # 如 https://www.sdpworkflow.com:8443（本地 kind）/ 云上 443。置空 => join-bundle 端点 501。
 publicUrl: ""
-
-# gateway 配置须与 runner chart 成对修改。
-# token 同时是 ADR-0001 首连自注册的铸发凭据：持有它拨号且带 X-Target-Vendor/Region
-# 的 runner 可让 hub 自动创建未注册 target（GitLab-Runner 式注册）；置空（dev 全收模式）
-# 等于开放注册，生产必须设置以把门。
-gateway:
-  path: /gateway/ws
-  # 共享网关密钥已摘除（RUNNER-ENROLL-ONLY-2026-12-16）：runner 机器身份 =
-  # per-target 凭据（enroll token 首拨换发，WS 帧周期轮换，宽限列兜底）。
-  # hub 侧轮换周期由 env GATEWAY_CREDENTIAL_ROTATION 控制（chart 默认 24h）。
-  credentialRotation: 24h
 
 # 鉴权（hub 侧 OIDC 校验，恒开 + fail-closed）：键名与 console chart 的 auth.* 对齐 ——
 # 同一套值同时喂两端，避免 issuer 漂移。keycloakIssuerUrl / adminClientSecret 必填：
@@ -210,7 +205,6 @@ log:
 packageVersions:
   console: v0.0.1
   hub: v0.0.1
-  runner: v0.0.1
 
 # 对外路由（Envoy Gateway / Gateway API）：本 chart 带两条 HTTPRoute ——
 #   - templates/httproute.yaml：hub API 路由（PathPrefix /api -> hub svc:8080，ClusterIP 明文后端）；
@@ -224,14 +218,9 @@ gatewayRoute:
   # BackendTLSPolicy 校验 hub 后端证书用的 CA secret（与 console 同构：generic 三 key）。
   # 由 pytest 部署用例基于 cert-build 的 hub 证书创建；生产由运维手工创建。
   caSecretName: "hub-tls"
-  # /gateway 规则的 stream idle 超时（WS idle Policy，见 wsIdlePolicy）：runner 回流
-  # WS 长连允许的最大静默期，超过即被网关掐断。默认继承 listener 5m，显式拉长为 1h
-  # 消除长 idle 掐断（runner 重连对账自愈，但抖动 + 事件窗口可免则免）。
-  streamIdleTimeout: 3600s
   # WS idle Policy 落点：client = ClientTrafficPolicy 挂 Gateway（EG v1.0+ 全版本可用，
   # 网关级生效）；backend = BackendTrafficPolicy 挂 /gateway 路由规则（EG v1.8+ 才实现
   # 该字段，路由级精确生效）。EG <1.8 必须用 client，否则 helm apply 直接 schema 失败。
-  wsIdlePolicy: client
 
 # 平台配套告警规则（PrometheusRule，规则真源=hub 仓 scripts/alerting/sdp-alerts.yaml，
 # chart 经 files/alerting/ 副本渲染，一致性由 make alerts-check 校验）。
