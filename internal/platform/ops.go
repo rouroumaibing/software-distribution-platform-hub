@@ -9,6 +9,7 @@ import (
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
+	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
 
 // OpsHandler 是 §6.3 平台运维视图的只读聚合端点：
@@ -58,9 +59,8 @@ func (h *OpsHandler) GetRunners(c *gin.Context) {
 	}
 	online := 0
 	for i := range rows {
-		// 在线判定与 target 域一致口径：心跳 90s 内。
-		rows[i].Online = rows[i].LastHeartbeatAt != nil &&
-			time.Since(*rows[i].LastHeartbeatAt) < 90*time.Second
+		// 在线口径与调度门控一致：只认运维维护的 status 字段。
+		rows[i].Online = rows[i].Status == targetmodels.TargetStatusOnline
 		if rows[i].Online {
 			online++
 		}

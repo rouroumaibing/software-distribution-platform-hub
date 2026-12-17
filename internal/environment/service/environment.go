@@ -64,8 +64,23 @@ func validateType(e *models.Environment) error {
 	}
 }
 
+// validateAccess enforces the two live access channels. "agent" (the retired
+// runner outbound channel) is rejected like any other unknown value so an
+// omitted or legacy access never silently maps to a dead execution path.
+func validateAccess(e *models.Environment) error {
+	switch e.Access {
+	case models.EnvAccessKubeconfig, models.EnvAccessSSH:
+		return nil
+	default:
+		return common.ErrBadRequest.WithError(errors.New("access 仅支持 kubeconfig 或 ssh"))
+	}
+}
+
 func (s *EnvironmentService) Create(e *models.Environment) error {
 	if err := validateType(e); err != nil {
+		return err
+	}
+	if err := validateAccess(e); err != nil {
 		return err
 	}
 	e.Status = deriveStatus(e)
@@ -86,6 +101,9 @@ func (s *EnvironmentService) List(p common.Pagination) ([]models.Environment, in
 
 func (s *EnvironmentService) Update(id uuid.UUID, e *models.Environment) error {
 	if err := validateType(e); err != nil {
+		return err
+	}
+	if err := validateAccess(e); err != nil {
 		return err
 	}
 	e.ID = id
@@ -194,14 +212,6 @@ func (s *EnvironmentService) Test(id uuid.UUID) (*TestReport, error) {
 func buildTestReport(env *models.Environment, target *targetmodels.Target) *TestReport {
 	report := &TestReport{Access: env.Access, Items: []TestItem{}}
 	switch env.Access {
-	case models.EnvAccessAgent:
-		online := target != nil && target.Status == targetmodels.TargetStatusOnline && isFresh(target.LastHeartbeatAt)
-		report.Items = append(report.Items,
-			item("目标已注册", env.TargetID != uuid.Nil, "目标未选择"),
-			item("Runner Agent 在线（心跳新鲜度）", online, "目标离线或心跳过期，agent 通道需 Runner 在线"),
-			item("命名空间已声明", env.Namespace != "", "命名空间为空"),
-			skip("部署权限（dry-run create deployment）", "hub 无出站能力，由 Runner 侧执行"),
-		)
 	case models.EnvAccessKubeconfig:
 		hasCred := env.AccessConfig.KubeCredRef != ""
 		report.Items = append(report.Items,
@@ -251,16 +261,8 @@ func skip(name, detail string) TestItem {
 	return TestItem{Name: name, Status: "skip", Detail: detail}
 }
 
-func isFresh(t *time.Time) bool {
-	return t != nil && time.Since(*t) < 5*time.Minute
-}
-
 func deriveStatus(e *models.Environment) string {
 	switch e.Access {
-	case models.EnvAccessAgent:
-		if e.TargetID != uuid.Nil && e.Namespace != "" {
-			return models.EnvStatusConfiguredUnverified
-		}
 	case models.EnvAccessKubeconfig:
 		if e.AccessConfig.KubeCredRef != "" {
 			return models.EnvStatusConfiguredUnverified

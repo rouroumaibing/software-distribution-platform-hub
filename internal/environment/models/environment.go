@@ -26,9 +26,10 @@ type Environment struct {
 	// Namespace convention: {org}-{component}-{env}.
 	Namespace string `gorm:"size:128;not null" json:"namespace"`
 
-	// Access is the接入方式: agent (recommended, runner outbound) |
-	// kubeconfig (hub direct to apiserver) | ssh (non-container host).
-	Access string `gorm:"size:16;not null;default:agent" json:"access"`
+	// Access is the接入方式: kubeconfig (hub-launched Job connects to the
+	// target apiserver) | ssh (non-container host). Required — no default;
+	// the retired agent channel must not be re-derived by omission.
+	Access string `gorm:"size:16;not null" json:"access"`
 
 	// GroupID points at an environment_groups row. Nullable: "ungrouped" is
 	// a valid state (DATA-MODEL §8).
@@ -55,7 +56,10 @@ const (
 	TypeTest       = "test"
 	TypeProduction = "production"
 
-	EnvAccessAgent      = "agent"
+	// EnvAccess* enumerate the live target-access channels. The retired
+	// agent value is deliberately absent: existing rows carrying it are
+	// rejected at the service boundary (validateAccess), never silently
+	// re-interpreted.
 	EnvAccessKubeconfig = "kubeconfig"
 	EnvAccessSSH        = "ssh"
 

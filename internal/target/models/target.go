@@ -34,16 +34,15 @@ type Target struct {
 	EnrollTokenExpireAt *time.Time `json:"-"`
 
 	// AccessMode is how the hub/console manages this target (O-40, F2.1 统一
-	// 纳管面). agent = 经 Runner Agent 反向连接（默认，兼容既有通道）；
-	// kubeconfig / ssh = 经 credentialRef 引用的凭据直连，Agent 不在场。
-	// agent 路径对 AccessMode 透明：agent_op.go 只认 agent，不读该字段。
-	AccessMode string `gorm:"size:16;not null;default:agent" json:"accessMode"`
+	// 纳管面). kubeconfig / ssh = 经 credentialRef 引用的凭据直连，Agent 不在场。
+	// The retired agent channel must not be re-derived by omission: the column
+	// carries no default and the service boundary rejects it.
+	AccessMode string `gorm:"size:16;not null" json:"accessMode"`
 
-	// CredentialRef points at the external credential backing a non-agent
-	// target (kubeconfig/ssh). Agents leave it nil. It is an opaque reference
-	// (e.g. a credentials-service id); existence is validated upstream when
-	// the credential store lands — here we only require it non-empty for
-	// kubeconfig/ssh modes.
+	// CredentialRef points at the external credential backing the target
+	// (kubeconfig/ssh). It is an opaque reference (e.g. a credentials-service
+	// id); existence is validated upstream when the credential store lands —
+	// here we only require it non-empty.
 	CredentialRef *string `gorm:"size:255" json:"credentialRef,omitempty"`
 }
 
@@ -58,7 +57,6 @@ const (
 	EnvTypeVM         = "vm"
 
 	// AccessMode* enumerate the O-40 target management channels.
-	TargetAccessModeAgent      = "agent"
 	TargetAccessModeKubeconfig = "kubeconfig"
 	TargetAccessModeSSH        = "ssh"
 )

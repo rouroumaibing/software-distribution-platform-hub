@@ -1420,30 +1420,17 @@ func (s *PipelineRunService) StreamLogTail(runID uuid.UUID, since time.Time, lim
 	return s.logRepo.ListRunTail(runID, since, limit)
 }
 
-// targetFreshWindow bounds how stale an agent target's heartbeat may be for
-// it to accept dispatch: 60s = 4 missed heartbeats (the runner ticks every
-// 15s). The liveness sweep (target service) converges status offline on the
-// same evidence, but this check closes the drift window at the moment of
-// selection — a target whose status still says online while its heartbeat
-// went silent must not receive work (work routed there parks forever: the
-// pump has no connection to push to and the runner claim poll never claims
-// another target's jobs).
-const targetFreshWindow = 60 * time.Second
-
-// targetDispatchable reports whether a target may receive dispatch. An
-// agent target (WS heartbeat) must be online with a fresh heartbeat; a
-// target without any heartbeat (kubeconfig / ssh — no WS connection, the
-// operator sets status) is only gated on the status field.
+// targetDispatchable reports whether a target may receive dispatch. Liveness
+// is the operator-managed status field: hub-launched exec Jobs connect to the
+// target themselves, so there is no agent channel whose heartbeat could
+// second-guess it at selection time.
 func targetDispatchable(tg *targetmodels.Target) bool {
-	if tg.Status != targetmodels.TargetStatusOnline {
-		return false
-	}
-	return tg.LastHeartbeatAt == nil || time.Since(*tg.LastHeartbeatAt) <= targetFreshWindow
+	return tg.Status == targetmodels.TargetStatusOnline
 }
 
 // selectTarget resolves the destination target: an explicit targetId must be
-// dispatchable; otherwise the first dispatchable target is used. Errors if
-// no runner is currently connected.
+// online; otherwise the first online target is used. Errors if no target is
+// currently online.
 func (s *PipelineRunService) selectTarget(reqTargetID *uuid.UUID) (uuid.UUID, error) {
 	if reqTargetID != nil {
 		tg, err := s.targetSvc.Get(*reqTargetID)
@@ -1452,10 +1439,6 @@ func (s *PipelineRunService) selectTarget(reqTargetID *uuid.UUID) (uuid.UUID, er
 		}
 		if tg.Status != targetmodels.TargetStatusOnline {
 			return uuid.Nil, fmt.Errorf("target %q is not online", tg.Name)
-		}
-		if tg.LastHeartbeatAt != nil && time.Since(*tg.LastHeartbeatAt) > targetFreshWindow {
-			return uuid.Nil, fmt.Errorf("target %q heartbeat is stale (last seen %s ago, window %s) — runner likely disconnected",
-				tg.Name, time.Since(*tg.LastHeartbeatAt).Truncate(time.Second), targetFreshWindow)
 		}
 		return tg.ID, nil
 	}

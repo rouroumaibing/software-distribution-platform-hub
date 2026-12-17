@@ -2,7 +2,6 @@ package service
 
 import (
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -55,23 +54,17 @@ func (s *TargetService) Update(id uuid.UUID, tg *models.Target) error {
 	return s.repo.Update(tg)
 }
 
-// validateAccessMode enforces the O-40 access-mode contract: agent is the
-// default and needs no credential; kubeconfig / ssh must carry a non-empty
-// credentialRef (an opaque reference to the upstream credential store — its
-// existence is verified there, not here). agent targets ignore credentialRef.
-// Returns a coded 400 so the HTTP layer maps it without a generic 500.
+// validateAccessMode enforces the O-40 access-mode contract: accessMode is
+// required (kubeconfig | ssh) and must carry a non-empty credentialRef — an
+// opaque reference to the upstream credential store; its existence is
+// verified there, not here. Returns a coded 400 so the HTTP layer maps it
+// without a generic 500.
 func validateAccessMode(tg *models.Target) error {
-	if tg.AccessMode == "" {
-		tg.AccessMode = models.TargetAccessModeAgent
-	}
 	switch tg.AccessMode {
-	case models.TargetAccessModeAgent, models.TargetAccessModeKubeconfig, models.TargetAccessModeSSH:
+	case models.TargetAccessModeKubeconfig, models.TargetAccessModeSSH:
 	default:
 		return common.ErrBadRequest.WithError(
-			fmt.Errorf("invalid access_mode %q (want agent|kubeconfig|ssh)", tg.AccessMode))
-	}
-	if tg.AccessMode == models.TargetAccessModeAgent {
-		return nil
+			fmt.Errorf("invalid access_mode %q (want kubeconfig|ssh)", tg.AccessMode))
 	}
 	if tg.CredentialRef == nil || *tg.CredentialRef == "" {
 		return common.ErrBadRequest.WithError(
@@ -81,57 +74,8 @@ func validateAccessMode(tg *models.Target) error {
 }
 func (s *TargetService) Delete(id uuid.UUID) error { return s.repo.Delete(id) }
 
-// GetByName resolves a target by its unique Name. The gateway no longer maps
-// runners onto targets by self-reported name (per-target credentials are the
-// identity source, RUNNER-ENROLL-ONLY-2026-12-16); the lookup remains as a
+// GetByName resolves a target by its unique Name. The lookup remains as a
 // general-purpose query for name-based tooling.
 func (s *TargetService) GetByName(name string) (*models.Target, error) {
 	return s.repo.GetByName(name)
-}
-
-// Heartbeat is called by the gateway whenever a Runner Agent's connection
-// is (re)established, or on each periodic keepalive — not a user-facing
-// CRUD op, so it lives outside the standard Update() signature.
-func (s *TargetService) Heartbeat(id uuid.UUID, online bool) error {
-	tg, err := s.repo.GetByID(id)
-	if err != nil {
-		return err
-	}
-	if online {
-		tg.Status = models.TargetStatusOnline
-	} else {
-		tg.Status = models.TargetStatusOffline
-	}
-	now := time.Now()
-	tg.LastHeartbeatAt = &now
-	return s.repo.Update(tg)
-}
-
-// RecordAgentInfo persists the runner's self-reported identity
-// (RUNNER-REFLUX-SPEC §5): agent_version / os / arch / go_version from the WS
-// handshake frame plus last-seen. Not a user-facing CRUD op — gateway-only,
-// like Heartbeat. A version change on an upgrade is how the hub reconciles
-// the upgrade agent_ops row to its succeeded terminal state. os / arch /
-// goVersion are runtime facts probed by the runner binary; they are display
-// data, never user-editable, and only overwritten when reported non-empty.
-func (s *TargetService) RecordAgentInfo(id uuid.UUID, agentVersion, os, arch, goVersion string) error {
-	tg, err := s.repo.GetByID(id)
-	if err != nil {
-		return err
-	}
-	if agentVersion != "" {
-		tg.AgentVersion = agentVersion
-	}
-	if os != "" {
-		tg.AgentOS = os
-	}
-	if arch != "" {
-		tg.AgentArch = arch
-	}
-	if goVersion != "" {
-		tg.AgentGoVersion = goVersion
-	}
-	now := time.Now()
-	tg.LastHeartbeatAt = &now
-	return s.repo.Update(tg)
 }

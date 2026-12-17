@@ -2,7 +2,6 @@ package service
 
 import (
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -88,29 +87,30 @@ func (f *fakeCounter) CountByEnvironment(id uuid.UUID) (int64, error) {
 	return f.n, f.err
 }
 
-func agentEnv() *models.Environment {
+func testEnv() *models.Environment {
 	return &models.Environment{
-		ComponentID: uuid.New(),
-		Key:         "prod",
-		Name:        "prod",
-		TargetID:    uuid.New(),
-		Namespace:   "org-comp-prod",
-		Type:        models.TypeTest,
-		Access:      models.EnvAccessAgent,
-		Status:      models.EnvStatusVerified,
+		ComponentID:  uuid.New(),
+		Key:          "prod",
+		Name:         "prod",
+		TargetID:     uuid.New(),
+		Namespace:    "org-comp-prod",
+		Type:         models.TypeTest,
+		Access:       models.EnvAccessKubeconfig,
+		AccessConfig: models.EnvAccessConfig{KubeCredRef: "cred-1"},
+		Status:       models.EnvStatusVerified,
 	}
 }
 
 func TestTypeValidation_RejectsLooseValues(t *testing.T) {
 	svc := NewEnvironmentService(newFakeEnvStore(), &fakeTargetLookup{}, nil)
 
-	loose := agentEnv()
+	loose := testEnv()
 	loose.Type = "dev"
 	if err := svc.Create(loose); err == nil {
 		t.Fatal("Create with a legacy loose type value must be rejected")
 	}
 
-	stored := agentEnv()
+	stored := testEnv()
 	store := newFakeEnvStore(stored)
 	updateSvc := NewEnvironmentService(store, &fakeTargetLookup{}, nil)
 	next := cloneEnv(stored)
@@ -120,10 +120,31 @@ func TestTypeValidation_RejectsLooseValues(t *testing.T) {
 	}
 }
 
+func TestAccessValidation_RejectsAgentAndUnknown(t *testing.T) {
+	svc := NewEnvironmentService(newFakeEnvStore(), &fakeTargetLookup{}, nil)
+
+	for _, bad := range []string{"agent", "", "carrier-pigeon"} {
+		env := testEnv()
+		env.Access = bad
+		if err := svc.Create(env); err == nil {
+			t.Errorf("Create with access=%q must be rejected (agent channel is retired; access is required)", bad)
+		}
+	}
+
+	stored := testEnv()
+	store := newFakeEnvStore(stored)
+	updateSvc := NewEnvironmentService(store, &fakeTargetLookup{}, nil)
+	next := cloneEnv(stored)
+	next.Access = "agent"
+	if err := updateSvc.Update(stored.ID, next); err == nil {
+		t.Fatal("Update back to the retired agent access must be rejected")
+	}
+}
+
 // --- Delete: audit, never block (DELETE-CONTRACT §6.4 #8) ------------------
 
 func TestDelete_CountsOverridesButNeverBlocks(t *testing.T) {
-	env := agentEnv()
+	env := testEnv()
 	store := newFakeEnvStore(env)
 	counter := &fakeCounter{n: 3}
 	svc := NewEnvironmentService(store, &fakeTargetLookup{}, counter)
@@ -143,7 +164,7 @@ func TestDelete_CounterFailureStillDeletes(t *testing.T) {
 	// A failing count must not turn a permitted delete into an error: the
 	// counter exists to *warn*, so losing it degrades the warning, not the
 	// operation.
-	env := agentEnv()
+	env := testEnv()
 	store := newFakeEnvStore(env)
 	counter := &fakeCounter{err: errors.New("count query blew up")}
 	svc := NewEnvironmentService(store, &fakeTargetLookup{}, counter)
@@ -157,7 +178,7 @@ func TestDelete_CounterFailureStillDeletes(t *testing.T) {
 }
 
 func TestDelete_NilCounterIsSafe(t *testing.T) {
-	env := agentEnv()
+	env := testEnv()
 	store := newFakeEnvStore(env)
 	svc := NewEnvironmentService(store, &fakeTargetLookup{}, nil)
 
@@ -170,7 +191,7 @@ func TestDelete_NilCounterIsSafe(t *testing.T) {
 }
 
 func TestDelete_StoreFailureSurfaces(t *testing.T) {
-	store := newFakeEnvStore(agentEnv())
+	store := newFakeEnvStore(testEnv())
 	store.deleteErr = errors.New("fk violation")
 	svc := NewEnvironmentService(store, &fakeTargetLookup{}, &fakeCounter{})
 
@@ -185,30 +206,30 @@ func TestCreate_DerivesStatusFromAccess(t *testing.T) {
 	store := newFakeEnvStore()
 	svc := NewEnvironmentService(store, &fakeTargetLookup{}, nil)
 
-	configured := agentEnv()
+	configured := testEnv()
 	configured.ID = uuid.New()
 	configured.Status = models.EnvStatusVerified // must be overwritten
 	if err := svc.Create(configured); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	if configured.Status != models.EnvStatusConfiguredUnverified {
-		t.Errorf("status = %q, want configured_unverified for a complete agent env", configured.Status)
+		t.Errorf("status = %q, want configured_unverified for a complete kubeconfig env", configured.Status)
 	}
 
-	incomplete := agentEnv()
+	incomplete := testEnv()
 	incomplete.ID = uuid.New()
-	incomplete.Namespace = ""
+	incomplete.AccessConfig.KubeCredRef = ""
 	if err := svc.Create(incomplete); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	if incomplete.Status != models.EnvStatusUnconfigured {
-		t.Errorf("status = %q, want unconfigured when the namespace is missing", incomplete.Status)
+		t.Errorf("status = %q, want unconfigured when the kubeconfig credential ref is missing", incomplete.Status)
 	}
 }
 
 // cloneEnv copies an environment so a test can vary exactly one field while
 // keeping the identity fields (id / target / namespace) the key-field
-// comparison depends on. Building the "next" env with agentEnv() instead
+// comparison depends on. Building the "next" env with testEnv() instead
 // would randomize TargetID and make *every* update look like a key change —
 // which both false-failed one case and false-passed another.
 func cloneEnv(e *models.Environment) *models.Environment {
@@ -221,12 +242,12 @@ func TestUpdate_KeyFieldChangeDowngradesAndClearsTestResult(t *testing.T) {
 		"target":       func(e *models.Environment) { e.TargetID = uuid.New() },
 		"namespace":    func(e *models.Environment) { e.Namespace = "other-ns" },
 		"access":       func(e *models.Environment) { e.Access = models.EnvAccessSSH },
-		"kubeCredRef":  func(e *models.Environment) { e.AccessConfig.KubeCredRef = "cred-1" },
+		"kubeCredRef":  func(e *models.Environment) { e.AccessConfig.KubeCredRef = "cred-2" },
 		"sshSecretRef": func(e *models.Environment) { e.AccessConfig.SSHSecretRef = "cred-2" },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
-			stored := agentEnv()
+			stored := testEnv()
 			lastTest := time.Now().Add(-time.Hour)
 			stored.LastTestAt = &lastTest
 			stored.LastTestResult = `{"status":"verified"}`
@@ -253,7 +274,7 @@ func TestUpdate_KeyFieldChangeDowngradesAndClearsTestResult(t *testing.T) {
 }
 
 func TestUpdate_NonKeyChangeKeepsVerification(t *testing.T) {
-	stored := agentEnv()
+	stored := testEnv()
 	lastTest := time.Now().Add(-time.Hour)
 	stored.LastTestAt = &lastTest
 	stored.LastTestResult = `{"status":"verified"}`
@@ -277,7 +298,7 @@ func TestUpdate_NonKeyChangeKeepsVerification(t *testing.T) {
 func TestUpdate_PartialPayloadKeepsServerOwnedFields(t *testing.T) {
 	// Console sends only editable fields in PUT /environments/:id (no key/status/
 	// componentId). A plain gorm Save of that payload would silently zero them.
-	stored := agentEnv()
+	stored := testEnv()
 	stored.Status = models.EnvStatusVerified
 	stored.LastTestResult = `{"status":"pass"}`
 	store := newFakeEnvStore(stored)
@@ -315,7 +336,7 @@ func TestUpdate_UnknownIDFailsWithoutWrite(t *testing.T) {
 	store := newFakeEnvStore()
 	svc := NewEnvironmentService(store, &fakeTargetLookup{}, nil)
 
-	next := agentEnv()
+	next := testEnv()
 	next.Status = models.EnvStatusVerified
 	if err := svc.Update(uuid.New(), next); err == nil {
 		t.Fatal("Update on unknown id must fail, not fall through to a write")
@@ -327,92 +348,11 @@ func TestUpdate_UnknownIDFailsWithoutWrite(t *testing.T) {
 
 // --- connection checklist (§7.12.5) ---------------------------------------
 
-func TestTest_PersistsVerifiedStatusOnAgentWithFreshTarget(t *testing.T) {
-	env := agentEnv()
-	env.Status = models.EnvStatusUnconfigured
-	fresh := time.Now().Add(-time.Minute)
-	store := newFakeEnvStore(env)
-	lookup := &fakeTargetLookup{target: &targetmodels.Target{
-		Status:          targetmodels.TargetStatusOnline,
-		LastHeartbeatAt: &fresh,
-	}}
-	svc := NewEnvironmentService(store, lookup, nil)
-
-	report, err := svc.Test(env.ID)
-	if err != nil {
-		t.Fatalf("Test: %v", err)
-	}
-	if report.Status != models.EnvStatusVerified {
-		t.Errorf("report status = %q, want verified; items=%+v", report.Status, report.Items)
-	}
-	if report.Passed != 3 || report.Total != 3 {
-		t.Errorf("passed/total = %d/%d, want 3/3 (skipped connectivity items are excluded from total)",
-			report.Passed, report.Total)
-	}
-	if report.TestedAt == "" {
-		t.Error("testedAt must be filled in on the returned report")
-	}
-	if len(store.updated) != 1 {
-		t.Fatalf("updated %d rows, want the env persisted once", len(store.updated))
-	}
-	if store.updated[0].Status != models.EnvStatusVerified {
-		t.Errorf("persisted status = %q, want verified", store.updated[0].Status)
-	}
-	if store.updated[0].LastTestAt == nil {
-		t.Error("persisted lastTestAt must be set")
-	}
-	if !strings.Contains(store.updated[0].LastTestResult, `"items"`) {
-		t.Errorf("persisted lastTestResult = %q, want the serialized report", store.updated[0].LastTestResult)
-	}
-	// The archived snapshot must carry the verdict too, not just the item list:
-	// report.Status is serialized into last_test_result and returned by the
-	// API, so the console can render the verdict.
-	if !strings.Contains(store.updated[0].LastTestResult, `"status":"verified"`) {
-		t.Errorf("persisted lastTestResult = %q, want it to record the verdict", store.updated[0].LastTestResult)
-	}
-}
-
-func TestTest_MarksFailedWhenTargetIsOffline(t *testing.T) {
-	env := agentEnv()
-	store := newFakeEnvStore(env)
-	lookup := &fakeTargetLookup{target: &targetmodels.Target{Status: targetmodels.TargetStatusOffline}}
-	svc := NewEnvironmentService(store, lookup, nil)
-
-	report, err := svc.Test(env.ID)
-	if err != nil {
-		t.Fatalf("Test: %v", err)
-	}
-	if report.Status != models.EnvStatusFailed {
-		t.Errorf("report status = %q, want failed for an offline target", report.Status)
-	}
-	if report.Passed == report.Total {
-		t.Error("an offline target must produce at least one failing item")
-	}
-}
-
-func TestTest_StaleHeartbeatCountsAsOffline(t *testing.T) {
-	env := agentEnv()
-	store := newFakeEnvStore(env)
-	stale := time.Now().Add(-30 * time.Minute)
-	lookup := &fakeTargetLookup{target: &targetmodels.Target{
-		Status:          targetmodels.TargetStatusOnline,
-		LastHeartbeatAt: &stale,
-	}}
-	svc := NewEnvironmentService(store, lookup, nil)
-
-	report, err := svc.Test(env.ID)
-	if err != nil {
-		t.Fatalf("Test: %v", err)
-	}
-	if report.Status != models.EnvStatusFailed {
-		t.Errorf("report status = %q, want failed — 'online' with a 30-minute-old heartbeat is not online", report.Status)
-	}
-}
-
-func TestTest_TargetLookupFailureIsToleratedAsFailureNot500(t *testing.T) {
-	// The target row may be gone; the checklist should report that as a failed
-	// item, not blow the whole request up.
-	env := agentEnv()
+func TestTest_TargetLookupFailureIsToleratedNot500(t *testing.T) {
+	// The checklist evaluates configuration completeness only and never
+	// consumes the target row, so a failed target lookup must not surface as
+	// an error: the report is still produced and persisted.
+	env := testEnv()
 	store := newFakeEnvStore(env)
 	svc := NewEnvironmentService(store, &fakeTargetLookup{err: common.ErrResourceNotFound}, nil)
 
@@ -420,8 +360,11 @@ func TestTest_TargetLookupFailureIsToleratedAsFailureNot500(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Test: %v", err)
 	}
-	if report.Status != models.EnvStatusFailed {
-		t.Errorf("report status = %q, want failed", report.Status)
+	if report.Status != models.EnvStatusVerified {
+		t.Errorf("report status = %q, want verified", report.Status)
+	}
+	if env.LastTestResult == "" {
+		t.Error("lastTestResult must be persisted even when the target lookup fails")
 	}
 }
 
@@ -441,9 +384,6 @@ func TestDeriveStatus(t *testing.T) {
 		env  models.Environment
 		want string
 	}{
-		{"agent complete", models.Environment{Access: models.EnvAccessAgent, TargetID: uuid.New(), Namespace: "ns"}, models.EnvStatusConfiguredUnverified},
-		{"agent without namespace", models.Environment{Access: models.EnvAccessAgent, TargetID: uuid.New()}, models.EnvStatusUnconfigured},
-		{"agent with nil target", models.Environment{Access: models.EnvAccessAgent, Namespace: "ns"}, models.EnvStatusUnconfigured},
 		{"kubeconfig with cred", models.Environment{Access: models.EnvAccessKubeconfig, AccessConfig: models.EnvAccessConfig{KubeCredRef: "c"}}, models.EnvStatusConfiguredUnverified},
 		{"kubeconfig without cred", models.Environment{Access: models.EnvAccessKubeconfig}, models.EnvStatusUnconfigured},
 		{"ssh complete", models.Environment{Access: models.EnvAccessSSH, AccessConfig: models.EnvAccessConfig{SSHSecretRef: "s", SSHTargets: []models.SSHEntry{{Host: "h", User: "u"}}}}, models.EnvStatusConfiguredUnverified},
@@ -460,7 +400,7 @@ func TestDeriveStatus(t *testing.T) {
 }
 
 func TestKeyFieldChangedIgnoresDisplayFields(t *testing.T) {
-	base := agentEnv()
+	base := testEnv()
 	same := *base
 	same.Name = "another name"
 	same.Status = models.EnvStatusUnconfigured
