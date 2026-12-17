@@ -161,6 +161,35 @@ func (s *fakeDispatchStore) MarkDead(id uuid.UUID, lastErr string) error {
 	return nil
 }
 
+func (s *fakeDispatchStore) MarkCompleted(id uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j := s.jobs[id]; j != nil {
+		j.State = models.DispatchJobCompleted
+		j.NextRetryAt = nil
+	}
+	return nil
+}
+
+func (s *fakeDispatchStore) ListActiveApplyByRun(pipelineRunID uuid.UUID) ([]models.DispatchJob, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []models.DispatchJob
+	active := map[models.DispatchJobState]bool{
+		models.DispatchJobPending:     true,
+		models.DispatchJobHeld:        true,
+		models.DispatchJobDispatching: true,
+		models.DispatchJobDispatched:  true,
+	}
+	for _, id := range s.order {
+		j := s.jobs[id]
+		if j.PipelineRunID == pipelineRunID && j.Kind == models.DispatchKindApply && active[j.State] {
+			out = append(out, *j)
+		}
+	}
+	return out, nil
+}
+
 func (s *fakeDispatchStore) ListDueRetry(now time.Time) ([]models.DispatchJob, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

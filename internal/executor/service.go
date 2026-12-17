@@ -254,6 +254,37 @@ type RunJobLookup interface {
 	LatestByRun(pipelineRunID uuid.UUID) (*runmodels.DispatchJob, error)
 }
 
+// SegmentStore is the persistence surface needed to retire a finished segment.
+type SegmentStore interface {
+	GetByID(id uuid.UUID) (*runmodels.DispatchJob, error)
+	MarkCompletedIfActive(id uuid.UUID) (int64, error)
+}
+
+// CompleteSegment retires a finished segment row and deletes its base-cluster
+// Job/Secret. The returned bool is the cross-replica CAS verdict: only the
+// caller that won the segment state transition may advance the orchestrator
+// or delete the base Job. The reaper remains the cleanup backstop.
+func (e *Executor) CompleteSegment(ctx context.Context, store SegmentStore, jobID uuid.UUID) (bool, error) {
+	job, err := store.GetByID(jobID)
+	if err != nil {
+		return false, fmt.Errorf("segment lookup %s: %w", jobID, err)
+	}
+	n, err := store.MarkCompletedIfActive(jobID)
+	if err != nil {
+		return false, fmt.Errorf("segment retire %s: %w", jobID, err)
+	}
+	if n == 0 {
+		return false, nil // another replica already retired this segment
+	}
+	if job.ExecPodRef != "" {
+		ns, name := splitPodRef(job.ExecPodRef)
+		if err := e.driver.Terminate(ctx, PodRef{Namespace: ns, Name: name}); err != nil {
+			applog.Infof("executor: segment cleanup %s failed: %v", job.ExecPodRef, err)
+		}
+	}
+	return true, nil
+}
+
 func splitPodRef(ref string) (namespace, name string) {
 	for i := 0; i < len(ref); i++ {
 		if ref[i] == '/' {

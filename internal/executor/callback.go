@@ -1,5 +1,20 @@
 package executor
 
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+
+	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
+)
+
 // exec-callback: the HTTPS reflux endpoint execution Job containers call.
 // The container authenticates with its per-run token (sdp_run_ prefix,
 // runner-auth.md §3) — the same token that authorizes artifact uploads — so
@@ -14,21 +29,6 @@ package executor
 // pipelineRunName / pipelineRunNamespace) is overwritten from it before the
 // reflux sinks run. A container can only ever talk about its own run.
 
-import (
-	"context"
-	"errors"
-	"net/http"
-
-	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
-	"gorm.io/gorm"
-
-	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
-	runmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
-)
-
 // ExecCallbackPath is the machine route (registered on the api group and
 // allow-listed in RunTokenScopeGuard + RunnerFlowWhitelist).
 const ExecCallbackPath = "/api/v1/runs/:id/exec-callback"
@@ -36,32 +36,53 @@ const ExecCallbackPath = "/api/v1/runs/:id/exec-callback"
 // RefluxSink is the run-service surface the callback needs.
 type RefluxSink interface {
 	// Get returns the authenticated run row for the token's runID.
-	Get(id uuid.UUID) (*runmodels.PipelineRun, error)
+	Get(id uuid.UUID) (*models.PipelineRun, error)
 	// ApplyStatus / RecordLogChunk are the same sinks the gateway WS track
 	// uses — the executor callback is a transport, not a new state machine.
 	ApplyStatus(ctx context.Context, targetID uuid.UUID, payload *runnerapi.StatusUpdatePayload) error
 	RecordLogChunk(ctx context.Context, targetID uuid.UUID, payload *runnerapi.LogChunkPayload) error
+	// Advance re-enters the hub orchestrator after a segment completes.
+	Advance(ctx context.Context, runID uuid.UUID) error
 }
 
 // CallbackHandler serves POST /api/v1/runs/:id/exec-callback. Terminal frames
 // additionally fire onTerminal (wired to Executor.CleanupByRun) so the Job
 // and its task-scoped Secret are removed the moment the run ends (§6 资源闭环).
 type CallbackHandler struct {
-	sink       RefluxSink
-	onTerminal func(ctx context.Context, pipelineRunID uuid.UUID) error
+	sink          RefluxSink
+	onTerminal    func(ctx context.Context, pipelineRunID uuid.UUID) error
+	onSegmentDone func(ctx context.Context, pipelineRunID, dispatchJobID uuid.UUID) (bool, error)
 }
 
 func NewCallbackHandler(sink RefluxSink, onTerminal func(ctx context.Context, pipelineRunID uuid.UUID) error) *CallbackHandler {
 	return &CallbackHandler{sink: sink, onTerminal: onTerminal}
 }
 
+// SetSegmentDoneHook installs the segment terminal mark (dispatch row cleanup
+// + base Job deletion). Wired after construction to avoid changing every
+// existing callback fixture. The bool return says whether this caller won the
+// cross-replica CAS and is the only one allowed to advance the run.
+func (h *CallbackHandler) SetSegmentDoneHook(hook func(ctx context.Context, pipelineRunID, dispatchJobID uuid.UUID) (bool, error)) {
+	h.onSegmentDone = hook
+}
+
+// SegmentDoneFrame marks a runner segment Job as finished. The runner sends
+// it after its last per-task status frame; the hub then retires the dispatch
+// row and re-enters the orchestrator exactly once per segment.
+type SegmentDoneFrame struct {
+	DispatchJobID string `json:"dispatchJobId"`
+	Paused        bool   `json:"paused,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+}
+
 // callbackFrame is the single-endpoint envelope: one frame per call, kind
 // discriminates the payload. Both payload shapes reuse the runnerproto wire
 // types so the runner-side exec mode speaks the same dialect as the WS track.
 type callbackFrame struct {
-	Kind   string                         `json:"kind"` // "status" | "log"
-	Status *runnerapi.StatusUpdatePayload `json:"status,omitempty"`
-	Log    *runnerapi.LogChunkPayload     `json:"log,omitempty"`
+	Kind    string                         `json:"kind"` // "status" | "log" | "segment"
+	Status  *runnerapi.StatusUpdatePayload `json:"status,omitempty"`
+	Log     *runnerapi.LogChunkPayload     `json:"log,omitempty"`
+	Segment *SegmentDoneFrame              `json:"segment,omitempty"`
 }
 
 func (h *CallbackHandler) Handle(c *gin.Context) {
@@ -128,8 +149,34 @@ func (h *CallbackHandler) Handle(c *gin.Context) {
 			c.JSON(http.StatusBadGateway, gin.H{"error": "log store failed"})
 			return
 		}
+	case "segment":
+		if frame.Segment == nil || frame.Segment.DispatchJobID == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "segment frame requires dispatchJobId"})
+			return
+		}
+		jobID, perr := uuid.Parse(frame.Segment.DispatchJobID)
+		if perr != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid dispatchJobId"})
+			return
+		}
+		// Only the replica that wins the database CAS may advance. Without
+		// this, two pods handling duplicate frames would both enqueue a
+		// resume segment and double-execute downstream tasks.
+		advance := h.onSegmentDone == nil
+		if h.onSegmentDone != nil {
+			won, derr := h.onSegmentDone(c.Request.Context(), id, jobID)
+			if derr != nil {
+				applog.Warnf("executor: segment done hook failed for run %s job %s: %v", id, jobID, derr)
+			}
+			advance = won && derr == nil
+		}
+		if advance {
+			if aerr := h.sink.Advance(c.Request.Context(), id); aerr != nil {
+				applog.Infof("executor: advance after segment for run %s failed: %v", id, aerr)
+			}
+		}
 	default:
-		c.JSON(http.StatusBadRequest, gin.H{"error": "kind must be status or log"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "kind must be status, log or segment"})
 		return
 	}
 	c.Status(http.StatusNoContent)

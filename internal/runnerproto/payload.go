@@ -54,6 +54,11 @@ type ApplyPipelineRunPayload struct {
 	// ApplyHandler as a snapshot annotation so the exact stage/task
 	// definitions that produced this run are reconstructable later.
 	PublishVersion string `json:"publishVersion,omitempty"`
+	// ResumeFrom lists task names that already reached Succeeded in earlier
+	// segments (hub-owned state). The runner marks them done before walking
+	// the DAG and never re-executes them, so an approval resume or a retry
+	// has no duplicate side effects (PLANS #41 / HUB-CONTROL-PLANE §3.3).
+	ResumeFrom []string `json:"resumeFrom,omitempty"`
 }
 
 // ApproveTaskPayload is the Hub -> Runner envelope carried by

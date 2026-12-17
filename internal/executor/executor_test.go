@@ -234,3 +234,37 @@ func TestReapTimedOut_GateBlocksStandby(t *testing.T) {
 		t.Fatal("standby instance must not reap")
 	}
 }
+
+type segmentStore struct {
+	job *runmodels.DispatchJob
+	won bool
+}
+
+func (s *segmentStore) GetByID(uuid.UUID) (*runmodels.DispatchJob, error) { return s.job, nil }
+
+func (s *segmentStore) MarkCompletedIfActive(uuid.UUID) (int64, error) {
+	if !s.won {
+		return 0, nil
+	}
+	s.won = false
+	return 1, nil
+}
+
+func TestCompleteSegment_OnlyWinnerCleansAndAdvances(t *testing.T) {
+	job := execJob(func(j *runmodels.DispatchJob) { j.ExecPodRef = "ns/segment-job" })
+	store := &segmentStore{job: &job, won: true}
+	driver := &fakeDriver{}
+	e := testExecutor(nil, driver, &fakeResolver{})
+
+	won, err := e.CompleteSegment(context.Background(), store, job.ID)
+	if err != nil || !won {
+		t.Fatalf("first segment-done must win CAS: won=%v err=%v", won, err)
+	}
+	won, err = e.CompleteSegment(context.Background(), store, job.ID)
+	if err != nil || won {
+		t.Fatalf("duplicate segment-done must lose CAS: won=%v err=%v", won, err)
+	}
+	if len(driver.deleted) != 1 {
+		t.Fatalf("base Job must be deleted exactly once, deleted=%v", driver.deleted)
+	}
+}

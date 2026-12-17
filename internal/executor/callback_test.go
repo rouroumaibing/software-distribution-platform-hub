@@ -19,9 +19,10 @@ import (
 )
 
 type fakeSink struct {
-	run    *runmodels.PipelineRun
-	status []*runnerapi.StatusUpdatePayload
-	logs   []*runnerapi.LogChunkPayload
+	run      *runmodels.PipelineRun
+	status   []*runnerapi.StatusUpdatePayload
+	logs     []*runnerapi.LogChunkPayload
+	advances int
 }
 
 func (f *fakeSink) Get(id uuid.UUID) (*runmodels.PipelineRun, error) {
@@ -38,6 +39,11 @@ func (f *fakeSink) ApplyStatus(_ context.Context, _ uuid.UUID, p *runnerapi.Stat
 
 func (f *fakeSink) RecordLogChunk(_ context.Context, _ uuid.UUID, p *runnerapi.LogChunkPayload) error {
 	f.logs = append(f.logs, p)
+	return nil
+}
+
+func (f *fakeSink) Advance(_ context.Context, _ uuid.UUID) error {
+	f.advances++
 	return nil
 }
 
@@ -134,4 +140,26 @@ func TestCallback_BadKindRejected(t *testing.T) {
 	h := NewCallbackHandler(sink, nil)
 	w := postFrame(t, h, runID.String(), runID.String(), `{"kind":"meh"}`, nil)
 	require.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestCallback_DuplicateSegmentDoneAdvancesOnce(t *testing.T) {
+	runID := uuid.New()
+	dispatchID := uuid.New()
+	sink := &fakeSink{run: &runmodels.PipelineRun{ID: runID, TargetID: uuid.New()}}
+	// Two hub replicas each handle a duplicate frame; the shared database CAS
+	// lets only the first one retire the segment and advance the run.
+	won := true
+	hook := func(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
+		current := won
+		won = false
+		return current, nil
+	}
+	for i := 0; i < 2; i++ {
+		h := NewCallbackHandler(sink, nil)
+		h.SetSegmentDoneHook(hook)
+		body := `{"kind":"segment","segment":{"dispatchJobId":"` + dispatchID.String() + `","paused":false}}`
+		w := postFrame(t, h, runID.String(), runID.String(), body, nil)
+		require.Equal(t, http.StatusNoContent, w.Code)
+	}
+	require.Equal(t, 1, sink.advances, "duplicate segment frames must not enqueue two resume segments")
 }

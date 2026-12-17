@@ -776,6 +776,12 @@ func main() {
 	execCallback := executor.NewCallbackHandler(runSvc, func(ctx context.Context, runID uuid.UUID) error {
 		return execCleanup.CleanupByRun(ctx, dispatchJobRepo, runID)
 	})
+	// HUB-CONTROL-PLANE: each runner segment reports done separately so the
+	// hub retires exactly one dispatch row and re-enters the orchestrator
+	// without treating the whole run as terminal.
+	execCallback.SetSegmentDoneHook(func(ctx context.Context, _ uuid.UUID, dispatchJobID uuid.UUID) (bool, error) {
+		return execCleanup.CompleteSegment(ctx, dispatchJobRepo, dispatchJobID)
+	})
 	api.POST(executor.ExecCallbackPath, execCallback.Handle)
 	releaseHandler.RegisterRoutes(api)
 	roleHandler.RegisterRoutes(api)

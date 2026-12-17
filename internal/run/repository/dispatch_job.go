@@ -113,6 +113,49 @@ func (r *DispatchJobRepository) MarkDead(id uuid.UUID, lastErr string) error {
 		Error
 }
 
+// MarkCompleted is the terminal mark for an execution segment whose runner Job
+// reported segment-done. The pod ref is intentionally preserved so the
+// executor's cleanup path can still delete the base-cluster Job and Secret.
+func (r *DispatchJobRepository) MarkCompleted(id uuid.UUID) error {
+	return r.DB.Model(&models.DispatchJob{}).
+		Where("id = ?", id).
+		Updates(map[string]any{"state": models.DispatchJobCompleted, "last_error": "", "next_retry_at": nil}).
+		Error
+}
+
+// MarkCompletedIfActive retires a finished segment only when this caller is
+// the first to observe its segment-done frame. The state predicate is a
+// database CAS across hub replicas: duplicate frames can land on different
+// pods, and only the winner may re-enter the orchestrator. RowsAffected=0
+// means another replica already retired the segment (or it was cancelled).
+func (r *DispatchJobRepository) MarkCompletedIfActive(id uuid.UUID) (int64, error) {
+	res := r.DB.Model(&models.DispatchJob{}).
+		Where("id = ? AND state IN ?", id, []models.DispatchJobState{
+			models.DispatchJobPending,
+			models.DispatchJobHeld,
+			models.DispatchJobDispatching,
+			models.DispatchJobDispatched,
+		}).
+		Updates(map[string]any{"state": models.DispatchJobCompleted, "last_error": "", "next_retry_at": nil})
+	return res.RowsAffected, res.Error
+}
+
+// ListActiveApplyByRun returns apply rows that can still launch or are still
+// executing for a run. The orchestrator uses it as the active-segment guard:
+// one segment per run at a time, so duplicate status frames cannot enqueue a
+// second Job while the first is pending/launched.
+func (r *DispatchJobRepository) ListActiveApplyByRun(pipelineRunID uuid.UUID) ([]models.DispatchJob, error) {
+	var jobs []models.DispatchJob
+	err := r.DB.Where("pipeline_run_id = ? AND kind = 'apply' AND state IN ?", pipelineRunID,
+		[]models.DispatchJobState{
+			models.DispatchJobPending,
+			models.DispatchJobHeld,
+			models.DispatchJobDispatching,
+			models.DispatchJobDispatched,
+		}).Order("created_at asc").Find(&jobs).Error
+	return jobs, err
+}
+
 // ListDueRetry returns failed jobs whose backoff has elapsed, oldest-next due first.
 func (r *DispatchJobRepository) ListDueRetry(now time.Time) ([]models.DispatchJob, error) {
 	var jobs []models.DispatchJob

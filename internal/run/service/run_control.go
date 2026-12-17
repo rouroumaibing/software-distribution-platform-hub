@@ -109,6 +109,26 @@ func (s *PipelineRunService) CancelRun(ctx context.Context, runID uuid.UUID, ope
 		return ErrRunTerminal
 	}
 
+	// HUB-CONTROL-PLANE: the executor track has no runner to relay cancel to.
+	// Retire any active segment row so it cannot be re-launched/reaped, then
+	// make Cancelled the hub-owned terminal phase. Physical Job cleanup stays
+	// with the executor's terminal cleanup / TTL backstop.
+	if s.execEnabled {
+		active, err := s.dispatchRepo.ListActiveApplyByRun(runID)
+		if err != nil {
+			return fmt.Errorf("cancel: list active segments for run %s: %w", runID, err)
+		}
+		for i := range active {
+			if err := s.dispatchRepo.MarkDead(active[i].ID, "cancelled by "+operator); err != nil {
+				applog.Warnf("run: retire segment %s on cancel: %v", active[i].ID, err)
+			}
+		}
+		if err := s.setRunPhase(run, runnerapi.PipelineRunCancelled, "cancelled by "+operator); err != nil {
+			return err
+		}
+		return nil
+	}
+
 	payload := &runnerapi.CancelPipelineRunPayload{
 		PipelineRunName: run.CRName,
 		Namespace:       run.CRNamespace,
@@ -142,6 +162,54 @@ func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, tas
 	// precondition check ControlRollout does for release tasks).
 	if _, err := s.taskRepo.GetByRunAndTaskName(runID, taskName); err != nil {
 		return fmt.Errorf("task %q is not part of run %s: %w", taskName, runID, err)
+	}
+
+	// HUB-CONTROL-PLANE: the executor track reruns by resetting hub task rows
+	// and enqueueing one resume segment; no TaskRun CR is deleted/rebuilt.
+	if s.execEnabled {
+		apply, aerr := s.latestApply(runID)
+		if aerr != nil {
+			return aerr
+		}
+		blocked := rerunClosure(&apply.Spec, taskName)
+		rows, terr := s.taskRepo.ListByPipelineRunID(runID)
+		if terr != nil {
+			return fmt.Errorf("rerun: list task runs: %w", terr)
+		}
+		resume := make([]string, 0, len(rows))
+		for i := range rows {
+			row := &rows[i]
+			switch {
+			case blocked[row.TaskName]:
+				row.Phase = runnerapi.TaskRunPending
+				row.Message = "rerun requested by " + operator
+				if row.TaskName == taskName {
+					row.RetryCount++
+				}
+				if uerr := s.taskRepo.Upsert(row); uerr != nil {
+					return fmt.Errorf("rerun: reset task %s: %w", row.TaskName, uerr)
+				}
+			case row.Phase == runnerapi.TaskRunSucceeded:
+				resume = append(resume, row.TaskName)
+			}
+		}
+		active, lerr := s.dispatchRepo.ListActiveApplyByRun(runID)
+		if lerr != nil {
+			return fmt.Errorf("rerun: list active segments: %w", lerr)
+		}
+		for i := range active {
+			_ = s.dispatchRepo.MarkDead(active[i].ID, "superseded by rerun of "+taskName)
+		}
+		if perr := s.setRunPhase(run, runnerapi.PipelineRunRunning, "rerun requested by "+operator); perr != nil {
+			return perr
+		}
+		if eerr := s.enqueueSegment(run, apply, resume); eerr != nil {
+			return eerr
+		}
+		if s.generationStore != nil {
+			_ = s.generationStore.MarkAwaitingGeneration(runID, taskName, operator)
+		}
+		return nil
 	}
 
 	// D4: revive the terminal run so the rebuilt TaskRun's status frames are
@@ -201,6 +269,29 @@ func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, tas
 	}
 	applog.Infof("run: task rerun dispatched for run %s task %q by %s", runID, taskName, operator)
 	return nil
+}
+
+// rerunClosure returns the task and every transitive dependent in declared
+// spec order. Rerunning a node must also rewind its downstream because their
+// prior success was causally built on the old result.
+func rerunClosure(spec *runnerapi.PipelineRunSpec, taskName string) map[string]bool {
+	blocked := map[string]bool{taskName: true}
+	for changed := true; changed; {
+		changed = false
+		for _, t := range spec.Tasks {
+			if blocked[t.Name] {
+				continue
+			}
+			for _, dep := range t.DependsOn {
+				if blocked[dep] {
+					blocked[t.Name] = true
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	return blocked
 }
 
 // TaskAttempts returns the archived generations of one DAG node, oldest first.

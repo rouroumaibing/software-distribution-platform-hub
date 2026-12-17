@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -76,6 +77,12 @@ type DispatchJobStore interface {
 	// LatestByRun returns the most recently created dispatch job for a run,
 	// used by Redispatch to copy the last payload for a retry.
 	LatestByRun(pipelineRunID uuid.UUID) (*models.DispatchJob, error)
+	// MarkCompleted retires a finished execution segment while keeping its
+	// pod ref for cleanup.
+	MarkCompleted(id uuid.UUID) error
+	// ListActiveApplyByRun is the one-segment-per-run guard used by the
+	// orchestrator before enqueuing a resume segment.
+	ListActiveApplyByRun(pipelineRunID uuid.UUID) ([]models.DispatchJob, error)
 	// ReleaseHeld flips a held (O-41 queued) job back to pending so the
 	// sweeper/drain delivers it once the run is promoted. Returns rows affected.
 	ReleaseHeld(pipelineRunID uuid.UUID) (int64, error)
@@ -353,6 +360,11 @@ type PipelineRunService struct {
 
 	// policySummary is the effective policy captured at construction time.
 	policySummary string
+
+	// advanceMu serializes orchestrator advances on one hub instance. The
+	// active-segment guard in dispatch_jobs is the cross-instance lock; this
+	// mutex only collapses duplicate frames arriving in the same process.
+	advanceMu sync.Mutex
 }
 
 // RolloutSnapshotStore upserts a runner-reported RolloutStatusSummary onto
@@ -1144,6 +1156,24 @@ func (s *PipelineRunService) Approve(ctx context.Context, pipelineID, runID uuid
 		}
 	}
 
+	// HUB-CONTROL-PLANE: on the executor track the approval decision is a
+	// hub-local state transition — there is no runner to relay it to. Record
+	// the audit row, then let the orchestrator either mark the gate Succeeded
+	// and enqueue the resume segment, or fail the whole run on rejection
+	// (ruling A). No approve control job is created on this track.
+	if s.execEnabled {
+		if s.approvalRepo != nil {
+			if perr := s.recordApprovalDecision(s.approvalRepo, runID, tr.ID, taskName, approved, approver); perr != nil {
+				return perr
+			}
+		}
+		if aerr := s.advance(ctx, runID); aerr != nil {
+			return fmt.Errorf("advance after approval for run %s: %w", runID, aerr)
+		}
+		applog.Infof("run: approval decided hub-side for run %s task %q approved=%v by %s", runID, taskName, approved, approver)
+		return nil
+	}
+
 	payload := &runnerapi.ApproveTaskPayload{
 		PipelineRunName: run.CRName,
 		TaskName:        taskName,
@@ -1617,6 +1647,7 @@ func (s *PipelineRunService) enqueueDispatch(runID, targetID uuid.UUID, apply *r
 		PipelineRunID: runID,
 		TargetID:      targetID,
 		Payload:       payload,
+		Kind:          models.DispatchKindApply,
 		// O-41：PendingQueue run 的首个 dispatch job 落 held 态，SweepPending /
 		// DrainTarget 跳过它，直到 SweepQueued 唤醒 run 时释放为 pending。
 		State: s.dispatchStateForRun(runID),

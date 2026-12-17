@@ -21,6 +21,10 @@ const (
 	DispatchJobFailed DispatchJobState = "failed"
 	// DispatchJobDead means retries are exhausted; the job is retired.
 	DispatchJobDead DispatchJobState = "dead"
+	// DispatchJobCompleted means a segment's runner Job finished and reported
+	// its segment-done frame. Completed rows are terminal: they are not
+	// reaped and not re-launched, but keep ExecPodRef for cleanup.
+	DispatchJobCompleted DispatchJobState = "completed"
 	// DispatchJobHeld means the run is O-41 queued: the job is persisted (with
 	// its full payload) but must not be delivered until the run is promoted to
 	// Pending. The background sweep flips it back to pending on promotion.
