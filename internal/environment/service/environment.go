@@ -64,7 +64,22 @@ func NewEnvironmentService(repo EnvironmentStore, targetRepo TargetLookup, confi
 // error when it is not wired, instead of silently dropping the request.
 func (s *EnvironmentService) SetAgentOpStore(a AgentOpStore) { s.agentOps = a }
 
+// validateType enforces the platform-policy tier domain (test | production);
+// loose values historically accepted via binding (e.g. "dev") are rejected
+// at the boundary instead of being persisted.
+func validateType(e *models.Environment) error {
+	switch e.Type {
+	case models.TypeTest, models.TypeProduction:
+		return nil
+	default:
+		return common.ErrBadRequest.WithError(errors.New("type 仅支持 test 或 production"))
+	}
+}
+
 func (s *EnvironmentService) Create(e *models.Environment) error {
+	if err := validateType(e); err != nil {
+		return err
+	}
 	e.Status = deriveStatus(e)
 	return s.repo.Create(e)
 }
@@ -82,8 +97,11 @@ func (s *EnvironmentService) List(p common.Pagination) ([]models.Environment, in
 }
 
 func (s *EnvironmentService) Update(id uuid.UUID, e *models.Environment) error {
+	if err := validateType(e); err != nil {
+		return err
+	}
 	e.ID = id
-	// PUT payloads from the console carry only the editable fields (name / envType /
+	// PUT payloads from the console carry only the editable fields (name / type /
 	// target / namespace / access / groupId / accessConfig). Everything else is
 	// server-owned: copying a partial payload straight into a gorm Save would zero
 	// out key / status / lastTestResult on every save. Read-modify-write keeps the

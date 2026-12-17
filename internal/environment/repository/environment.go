@@ -41,7 +41,7 @@ func (r *EnvironmentRepository) ProductionTargets(targetIDs []uuid.UUID) ([]uuid
 	}
 	var out []uuid.UUID
 	err := r.DB.Model(&models.Environment{}).
-		Where("env_type = ?", models.EnvTypeProduction).
+		Where("type = ?", models.TypeProduction).
 		Where("target_id IN ?", targetIDs).
 		Distinct().
 		Pluck("target_id", &out).Error

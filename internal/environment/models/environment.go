@@ -18,10 +18,10 @@ type Environment struct {
 	Name        string    `gorm:"size:128;not null" json:"name"`
 	TargetID    uuid.UUID `gorm:"type:uuid;not null;index" json:"targetId"`
 
-	// EnvType is "test" or "production"; used for platform-level policy
-	// checks (e.g. mandatory approval before production deploys)
-	// independent of what the pipeline author configured.
-	EnvType string `gorm:"size:16;not null;default:test" json:"envType"`
+	// Type is the platform-policy tier ("test" or "production"); used for
+	// platform-level policy checks (e.g. mandatory approval before production
+	// deploys) independent of what the pipeline author configured.
+	Type string `gorm:"size:16;not null;default:test" json:"type"`
 
 	// Namespace convention: {org}-{component}-{env}.
 	Namespace string `gorm:"size:128;not null" json:"namespace"`
@@ -51,8 +51,9 @@ type Environment struct {
 func (Environment) TableName() string { return "environments" }
 
 const (
-	EnvTypeTest       = "test"
-	EnvTypeProduction = "production"
+	// Type* enumerate the platform-policy tiers (test | production).
+	TypeTest       = "test"
+	TypeProduction = "production"
 
 	EnvAccessAgent      = "agent"
 	EnvAccessKubeconfig = "kubeconfig"

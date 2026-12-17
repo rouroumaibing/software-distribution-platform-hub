@@ -95,8 +95,28 @@ func agentEnv() *models.Environment {
 		Name:        "prod",
 		TargetID:    uuid.New(),
 		Namespace:   "org-comp-prod",
+		Type:        models.TypeTest,
 		Access:      models.EnvAccessAgent,
 		Status:      models.EnvStatusVerified,
+	}
+}
+
+func TestTypeValidation_RejectsLooseValues(t *testing.T) {
+	svc := NewEnvironmentService(newFakeEnvStore(), &fakeTargetLookup{}, nil)
+
+	loose := agentEnv()
+	loose.Type = "dev"
+	if err := svc.Create(loose); err == nil {
+		t.Fatal("Create with a legacy loose type value must be rejected")
+	}
+
+	stored := agentEnv()
+	store := newFakeEnvStore(stored)
+	updateSvc := NewEnvironmentService(store, &fakeTargetLookup{}, nil)
+	next := cloneEnv(stored)
+	next.Type = "dev"
+	if err := updateSvc.Update(stored.ID, next); err == nil {
+		t.Fatal("Update with a legacy loose type value must be rejected")
 	}
 }
 
@@ -265,7 +285,7 @@ func TestUpdate_PartialPayloadKeepsServerOwnedFields(t *testing.T) {
 
 	partial := &models.Environment{
 		Name:         "renamed",
-		EnvType:      stored.EnvType,
+		Type:         stored.Type,
 		TargetID:     stored.TargetID,
 		Namespace:    stored.Namespace,
 		Access:       stored.Access,

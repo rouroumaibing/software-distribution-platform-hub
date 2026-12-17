@@ -8,14 +8,14 @@ import (
 
 // Target is an entry in the multi-vendor, multi-region target registry;
 // a matching runner Agent connects back to the hub for each row here.
-// TargetKind discriminates k8s clusters from non-container hosts (§9.5/§9.7).
+// EnvType discriminates kubernetes clusters from vm hosts (§9.5/§9.7).
 type Target struct {
 	common.BaseNoSoftDelete
-	Name       string `gorm:"size:128;not null;uniqueIndex" json:"name"`
-	Vendor     string `gorm:"size:64;not null" json:"vendor"`
-	Region     string `gorm:"size:64;not null" json:"region"`
-	TargetKind string `gorm:"size:16;not null;default:k8s" json:"targetKind"`
-	Status     string `gorm:"size:32;not null;default:offline" json:"status"`
+	Name    string `gorm:"size:128;not null;uniqueIndex" json:"name"`
+	Vendor  string `gorm:"size:64;not null" json:"vendor"`
+	Region  string `gorm:"size:64;not null" json:"region"`
+	EnvType string `gorm:"size:16;not null;default:kubernetes" json:"envType"`
+	Status  string `gorm:"size:32;not null;default:offline" json:"status"`
 
 	AgentVersion string `gorm:"size:32" json:"agentVersion,omitempty"`
 	// AgentOS / AgentArch / AgentGoVersion 是 runner 身份帧（agent_info）上报的
@@ -59,8 +59,9 @@ const (
 	TargetStatusOnline  = "online"
 	TargetStatusOffline = "offline"
 
-	TargetKindK8s  = "k8s"
-	TargetKindHost = "host"
+	// EnvType* enumerate the target environment kinds (kubernetes | vm).
+	EnvTypeKubernetes = "kubernetes"
+	EnvTypeVM         = "vm"
 
 	// AccessMode* enumerate the O-40 target management channels.
 	TargetAccessModeAgent      = "agent"

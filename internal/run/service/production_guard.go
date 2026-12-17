@@ -18,7 +18,7 @@ import (
 // 也让"拒 / 放"两条分支能脱离 Postgres 单测。
 type ProductionPolicy interface {
 	// ProductionTargets returns the subset of targetIDs that at least one
-	// environment marks EnvType=production.
+	// environment marks type=production.
 	ProductionTargets(targetIDs []uuid.UUID) ([]uuid.UUID, error)
 }
 
@@ -31,7 +31,7 @@ func (s *PipelineRunService) SetProductionPolicy(p ProductionPolicy) { s.product
 //
 // 规则（**平台级**，独立于流水线作者怎么配）：向生产环境触发的运行，其定义必须
 // 至少包含一个人工审核任务。理由是这类操作不可逆的代价最高，且不该由"作者忘了加
-// 审批"来决定有没有卡点 —— environment 模型的 EnvType 注释里写的就是这个用途。
+// 审批"来决定有没有卡点 —— environment 模型的 Type 注释里写的就是这个用途。
 //
 // 判定分两层：
 //   - 纯逻辑 `HasApprovalGate`（无 DB、可单测）决定"这份定义有没有卡点"；
@@ -59,7 +59,7 @@ func (s *PipelineRunService) enforceProductionApproval(spec *runnerapi.PipelineR
 	}
 	return common.DomainErrorWithReasons(common.KindPipeline, http.StatusConflict, 5,
 		"production deployments require an approval gate",
-		fmt.Sprintf("目标环境 %s 属于生产环境（envType=production），流水线必须包含至少一个人工审核阶段", fmt.Sprint(names)))
+		fmt.Sprintf("目标环境 %s 属于生产环境（type=production），流水线必须包含至少一个人工审核阶段", fmt.Sprint(names)))
 }
 
 // productionGuardTargets 收敛两种触发形态的 target 集合，让守卫只有一处调用点。
