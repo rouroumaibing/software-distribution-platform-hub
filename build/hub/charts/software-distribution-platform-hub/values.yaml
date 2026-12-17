@@ -51,9 +51,10 @@ execJob:
     limits:
       cpu: "1"
       memory: 1Gi
-  # 留空 = exec Job 用命名空间 default SA（hub 集群无 exec RBAC 时创建会 403，
-  # 需配合 execRbac.enabled=true 或集群管理员预置）。
-  serviceAccountName: sdp-executor
+  # exec Job pod 的 ServiceAccount（Pod 级）。exec 容器只读挂载的 Secret 并经
+  # https 回调，不需要访问本集群 API，默认留空用命名空间 default SA 即可。
+  # 注意：填了名字就必须确保该 SA 已存在（本 chart 不创建它），否则 Pod 无法调度。
+  serviceAccountName: ""
   # 私有 registry 拉取 exec 镜像的凭据；留空不渲染。
   imagePullSecrets: []
   nodeSelector: {}
