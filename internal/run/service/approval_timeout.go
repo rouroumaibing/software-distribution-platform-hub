@@ -160,6 +160,29 @@ func (s *PipelineRunService) SweepApprovalTimeouts(ctx context.Context, now time
 			}
 		}
 
+		// HUB-CONTROL-PLANE: on the executor track there is no runner to relay
+		// a rejection to. The claim above already stamped a non-Approved
+		// decision onto the approval row; advance() makes the hub orchestrator
+		// read ApprovalDecided && !Approved and terminate the whole run (ruling
+		// A). No control Job is created on this track — the hub IS the state
+		// machine. A failed advance releases the claim so the next sweep can
+		// retry (mirrors the legacy enqueue-failure release below).
+		if s.execEnabled {
+			if aerr := s.advance(ctx, run.ID); aerr != nil {
+				applog.Warnf("approval-timeout: hub advance failed for run %s task %q: %v", run.ID, taskName, aerr)
+				if canClaim {
+					if rerr := claim.ReleaseAutoClaim(pa.ID, AutoTimeoutApprover); rerr != nil {
+						applog.Warnf("approval-timeout: claim release failed for approval %s: %v", pa.ID, rerr)
+					}
+				}
+				continue
+			}
+			closed++
+			applog.Infof("approval-timeout: auto-rejected run %s task %q (timeout=%ds, age=%s) [hub-side]",
+				run.ID, taskName, timeoutSeconds, now.Sub(pa.CreatedAt).Truncate(time.Second))
+			continue
+		}
+
 		payload := &runnerapi.ApproveTaskPayload{
 			PipelineRunName: run.CRName,
 			TaskName:        taskName,
