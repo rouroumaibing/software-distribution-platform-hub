@@ -186,8 +186,9 @@ artifact:
     exportNetwork: "10.0.0.0/8"   # 允许挂载的网段（集群 Pod CIDR）
 
 
-# G-1（2026-09-26）：执行 Job 的 ServiceAccount 名（runner 侧幂等 ensure SA+RBAC）。
-# 置空字符串回退旧行为（Job 用运行命名空间的 default SA，无部署权限）。
+# 目标集群 task Job 的 ServiceAccount 名（注入 PipelineRunSpec.serviceAccountName）。
+# 该 SA 及其部署 Role/RoleBinding 须在目标集群预先存在，平台不再自动创建。
+# 置空字符串则 task Job 用目标命名空间的 default SA（无部署权限）。
 jobServiceAccount: sdp-deploy
 
 log:

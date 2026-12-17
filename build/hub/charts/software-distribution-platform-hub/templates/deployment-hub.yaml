@@ -196,9 +196,9 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.artifact.encKeySecret | default "hub-artifact-enc" }}
                   key: {{ .Values.artifact.encKeySecretKey | default "encKey" }}
-            # G-1（2026-09-26）：注入执行 Job 的 ServiceAccount 名，runner 会在
-            # 运行命名空间幂等 ensure 该 SA + 最小部署 Role/RoleBinding。
-            # 置空回退旧行为（Job 用 ns default SA，无部署权限）。
+            # 目标集群 task Job 的 ServiceAccount 名（注入 PipelineRunSpec.serviceAccountName，
+            # 由 exec 容器在目标集群建 task Job 时使用）。该 SA 及其部署 Role/RoleBinding
+            # 须在目标集群预先存在，平台不再自动创建。置空则 task Job 用目标命名空间的 default SA。
             - name: SDP_JOB_SERVICE_ACCOUNT
               value: {{ .Values.jobServiceAccount | default "sdp-deploy" }}
             # 版本矩阵（CM package-versions，模板 configmap-package-versions.yaml）：供接入管理展示

@@ -190,13 +190,12 @@ type Config struct {
 	// mtime is older than this. Zero uses the service default (24h).
 	ArtifactOrphanGrace time.Duration
 
-	// JobServiceAccount (G-1, env SDP_JOB_SERVICE_ACCOUNT) is the
-	// ServiceAccount name injected into every dispatched PipelineRunSpec so
-	// execution Jobs run with deploy permissions instead of the namespace's
-	// default SA (which cannot deploy). The runner side idempotently creates
-	// this SA + a least-privilege deploy Role/RoleBinding in the run
-	// namespace before creating Jobs. Empty disables injection (legacy
-	// behavior: Jobs run as the namespace default SA).
+	// JobServiceAccount (env SDP_JOB_SERVICE_ACCOUNT) is the ServiceAccount
+	// name injected into every dispatched PipelineRunSpec; the exec container
+	// uses it as the ServiceAccountName of the task Jobs it creates in the
+	// target cluster. The SA and its deploy Role/RoleBinding must already
+	// exist there — nothing in the platform creates them. Empty disables
+	// injection (task Jobs run as the target namespace's default SA).
 	JobServiceAccount string
 	// ArtifactGCBatch bounds how many expired rows one GC pass touches. Zero
 	// falls back to service.DefaultArtifactGCBatch. The bound matters because
