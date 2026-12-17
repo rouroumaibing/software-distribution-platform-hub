@@ -1302,9 +1302,14 @@ func (s *PipelineRunService) ControlRollout(ctx context.Context, runID uuid.UUID
 		return fmt.Errorf("task %q is not a release task (type=%s)", taskName, tr.Type)
 	}
 
-	// Exec track: hub poller owns the rollout — route the command locally.
-	// Legacy WS runs keep the durable control Job path below.
-	if s.execEnabled && s.rolloutDriver != nil {
+	// Exec track (the only channel): the hub poller owns the rollout — route
+	// the command locally. A missing driver is a wiring fault, NOT a reason to
+	// fall back to a legacy control Job (no consumer exists on this track);
+	// fail loudly so the operator sees the broken control instead of a no-op.
+	if s.execEnabled {
+		if s.rolloutDriver == nil {
+			return fmt.Errorf("rollout control %s for run %s task %q: rollout driver not wired", action, runID, taskName)
+		}
 		if err := s.rolloutDriver.ControlRollout(tr.ID, action); err != nil {
 			return fmt.Errorf("rollout control %s for run %s task %q: %w", action, runID, taskName, err)
 		}
