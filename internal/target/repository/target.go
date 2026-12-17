@@ -1,19 +1,11 @@
 package repository
 
 import (
-	"errors"
-
 	"gorm.io/gorm"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
-
-// ErrEnrollTokenInvalid reports an enroll token that cannot be consumed:
-// unknown, expired, or (when a name assertion was supplied) bound to a
-// differently named target. The gateway maps all of these to one 401 — no
-// oracle about which check failed.
-var ErrEnrollTokenInvalid = errors.New("enroll token invalid or already used")
 
 type TargetRepository struct {
 	*common.Repository[models.Target]
