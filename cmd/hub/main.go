@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -762,7 +763,7 @@ func main() {
 	execCallback.SetSegmentDoneHook(func(ctx context.Context, _ uuid.UUID, dispatchJobID uuid.UUID) (bool, error) {
 		return execCleanup.CompleteSegment(ctx, dispatchJobRepo, dispatchJobID)
 	})
-	api.POST(executor.ExecCallbackPath, execCallback.Handle)
+	api.POST(strings.TrimPrefix(executor.ExecCallbackPath, "/api/v1"), execCallback.Handle)
 	releaseHandler.RegisterRoutes(api)
 	roleHandler.RegisterRoutes(api)
 	componentRoleHandler.RegisterRoutes(api)
