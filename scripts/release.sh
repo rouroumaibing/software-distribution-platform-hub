@@ -1,22 +1,23 @@
 #!/bin/bash
 # 平台大版本发布打包（hub 仓 scripts/ 发布入口）：
-#   下载/更新三仓代码（hub / runner / console）→ 逐仓调用 build/<comp>/build.sh（小脚本）
+#   下载/更新组件代码（hub / console；runner 执行镜像住 hub 仓）→ 逐组件调用 build/<comp>/build.sh
 #   → 收集三组件交付包 → 合成大版本聚合包 sdp_<version>_<arch>_<北京时间秒级时间戳>.tar.gz
 # 版本号与交付包命名规范：docs 仓 software-distribution-platform-docs shared/VERSIONING.md（权威）
 # 依赖：git / go / pnpm / docker|nerdctl（至少其一）；工具链版本要求见 docs 仓 shared/BUILD-TOOLCHAIN.md
 # 用法: ./release.sh <version> [--amd64|--arm64] [--ref <git-ref>] [--workdir <dir>] [--repos-dir <dir>]
 #   version    大版本号（SemVer 语法，如 26.12.0；v 前缀兼容、进包名前剥掉）
-#   --ref      三仓 checkout 的 git ref（tag 或分支），默认 main；正式发布应指向 release tag（如 v26.12.0）
+#   --ref      各仓 checkout 的 git ref（tag 或分支），默认 main；正式发布应指向 release tag（如 v26.12.0）
 #   --workdir  代码与产物工作目录，默认 <脚本目录>/output；代码副本落 output/repos/，产物直接落 output/
 #   --repos-dir 使用已有本地仓（不 fetch / 不 checkout，ref 由使用者自行管理；用于本地迭代出包）
 set -ex
 
 SCRIPT_DIR=$(cd "$(dirname "${0}")"; pwd)
 REPO_BASE="https://github.com/rouroumaibing"
-# 仓全名:build.sh 短名（短名同时是交付包名前缀，见 shared/VERSIONING.md）
+# 仓全名:build.sh 短名（短名同时是交付包名前缀，见 shared/VERSIONING.md）。
+# runner 执行镜像的构建资产住 hub 仓 build/runner/（issue #38），repo 列 hub。
 COMPONENTS=(
     "software-distribution-platform-hub:hub"
-    "software-distribution-platform-runner:runner"
+    "software-distribution-platform-hub:runner"
     "software-distribution-platform-console:console"
 )
 
