@@ -285,12 +285,10 @@ type Config struct {
 	// --- package version matrix (§9.10) -----------------------------------
 	// Read from the package-versions ConfigMap (hub chart renders it from
 	// build/hub/versions.yaml). Surfaced by GET /package-versions so the
-	// console can show the deployed component versions and the runner
-	// install/upgrade flow can pick a target version. Dev mode (no CM) falls
-	// back to "dev".
+	// console can show the deployed component versions. Dev mode (no CM)
+	// falls back to "dev".
 	PackageVersionConsole string
 	PackageVersionHub     string
-	PackageVersionRunner  string
 
 	// parseIssues records env values that failed strict parsing. Validate
 	// surfaces them so a typo fails startup instead of silently degrading.
@@ -491,7 +489,6 @@ func Load() *Config {
 		// deployed hub always gets these from the package-versions ConfigMap.
 		PackageVersionConsole: getenv("PACKAGE_VERSION_CONSOLE", "dev"),
 		PackageVersionHub:     getenv("PACKAGE_VERSION_HUB", "dev"),
-		PackageVersionRunner:  getenv("PACKAGE_VERSION_RUNNER", "dev"),
 
 		parseIssues: issues,
 	}

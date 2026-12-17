@@ -1,5 +1,7 @@
 // Command protocol-contract checks that the hub-side runnerproto snapshot is
-// a faithful projection of the runner repository's api/v1alpha1 wire types.
+// a faithful projection of the in-repo exec wire types
+// (internal/runnerexec/api/v1alpha1, migrated from the runner repo in
+// issue #38).
 //
 // Source of truth: runner api/v1alpha1. The hub replica intentionally carries
 // only wire-facing types; types present only in the runner (CRDs, status
@@ -14,18 +16,13 @@
 // auditable. New divergences must be justified here or mirrored into the
 // snapshot.
 //
-// Version pin: the hub snapshot declares the runner commit it was projected
-// from in runner.pin (submodule-style). -expect-commit cross-checks the runner
-// checkout HEAD against that pin so a stale or wrong checkout fails closed;
-// CI reads the pin to select the runner ref instead of following main.
+// Version pin: retired with the cross-repo setup (issue #38). Both the
+// snapshot and the wire-type source live in this repo, so the check is
+// intra-repo and compile/test-locked — no pin or checkout coordination.
 //
 // Usage:
 //
-//	go run ./hack/protocol-contract -runner <path-to-runner-repo>
-//
-// The runner path defaults to the sibling checkout
-// ../software-distribution-platform-runner, which is also the layout used by
-// CI (both repos are checked out side by side).
+//	go run ./hack/protocol-contract
 package main
 
 import (
@@ -37,7 +34,6 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -202,55 +198,13 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-// runnerHead reports the commit a runner checkout is currently at. Empty when
-// the path is not a git worktree (fail-closed is handled by the caller).
-func runnerHead(repo string) string {
-	out, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
-}
-
 func main() {
-	runner := flag.String("runner", "../software-distribution-platform-runner", "path to runner repository checkout")
-	pin := flag.String("pin", "hack/protocol-contract/runner.pin", "path to the runner commit pin file")
+	// issue #38: 协议真源已迁入本仓（internal/runnerexec/api/v1alpha1，exec 闭包迁移），
+	// 对账由跨仓降级为仓内 —— 不再有 pin / checkout 时序窗口。
+	runnerDir := flag.String("truth", "internal/runnerexec/api/v1alpha1", "in-repo wire-type source dir")
 	flag.Parse()
 
-	// Fail closed: the runner checkout must be exactly the commit the hub
-	// snapshot declares. This makes the cross-repo check reproducible instead
-	// of depending on whichever ref the runner checkout happens to be at.
-	want, err := os.ReadFile(*pin)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "protocol pin: cannot read", *pin, "-", err)
-		os.Exit(1)
-	}
-	wantSHA := ""
-	for _, line := range strings.Split(string(want), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		wantSHA = line
-		break
-	}
-	if wantSHA == "" {
-		fmt.Fprintln(os.Stderr, "protocol pin: no commit found in", *pin)
-		os.Exit(1)
-	}
-	gotSHA := runnerHead(*runner)
-	if gotSHA == "" {
-		fmt.Fprintln(os.Stderr, "protocol pin: cannot read HEAD of runner checkout at", *runner)
-		os.Exit(1)
-	}
-	if gotSHA != wantSHA {
-		fmt.Fprintf(os.Stderr, "protocol pin FAIL: runner checkout HEAD %s != pinned %s\n", gotSHA, wantSHA)
-		fmt.Fprintln(os.Stderr, "CI must check out runner at the pinned commit; local runs must match runner.pin")
-		os.Exit(1)
-	}
-
 	hubDir := "internal/runnerproto"
-	runnerDir := filepath.Join(*runner, "api", "v1alpha1")
 
 	skip := func(name string) bool {
 		return strings.HasSuffix(name, "_test.go") || strings.HasPrefix(name, "zz_generated")
@@ -260,7 +214,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "hub parse:", err)
 		os.Exit(1)
 	}
-	runnerTypes, err := parseTypes(runnerDir, skip)
+	runnerTypes, err := parseTypes(*runnerDir, skip)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "runner parse:", err)
 		os.Exit(1)

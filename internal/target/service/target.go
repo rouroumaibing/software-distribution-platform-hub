@@ -1,8 +1,6 @@
 package service
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"time"
 
@@ -15,15 +13,11 @@ import (
 
 // TargetService satisfies common.CRUDService[models.Target].
 type TargetService struct {
-	repo      *repository.TargetRepository
-	instances *repository.RunnerInstanceRepository
+	repo *repository.TargetRepository
 }
 
 func NewTargetService(repo *repository.TargetRepository) *TargetService {
-	return &TargetService{
-		repo:      repo,
-		instances: repository.NewRunnerInstanceRepository(repo.DB),
-	}
+	return &TargetService{repo: repo}
 }
 
 func (s *TargetService) Create(tg *models.Target) error {
@@ -42,11 +36,11 @@ func (s *TargetService) Update(id uuid.UUID, tg *models.Target) error {
 		return err
 	}
 	tg.ID = id
-	// Gateway/agent-owned columns are outside the console's edit contract: a
-	// PUT payload never carries them, so the row-wide save below would write
-	// their zero values over the stored ones — wiping the runner credential
-	// (runner WS re-enroll), the enroll token and every heartbeat fact.
-	// Restoring them from the stored row keeps the whole save server-authoritative.
+	// Server-owned columns are outside the console's edit contract: a PUT
+	// payload never carries them, so the row-wide save below would write their
+	// zero values over the stored ones — wiping the stored liveness facts and
+	// legacy agent columns. Restoring them from the stored row keeps the whole
+	// save server-authoritative.
 	tg.Status = existing.Status
 	tg.AgentVersion = existing.AgentVersion
 	tg.AgentOS = existing.AgentOS
@@ -140,29 +134,4 @@ func (s *TargetService) RecordAgentInfo(id uuid.UUID, agentVersion, os, arch, go
 	now := time.Now()
 	tg.LastHeartbeatAt = &now
 	return s.repo.Update(tg)
-}
-
-// GenerateEnrollToken issues a one-time bootstrap token for a target (§9.9):
-// the console registers a target, then exchanges this token to enroll a Runner
-// Agent. The plaintext token is returned exactly once; only its hash-equivalent
-// reference is stored (here: the token itself, since it is single-use and
-// short-lived).
-func (s *TargetService) GenerateEnrollToken(id uuid.UUID) (string, error) {
-	tg, err := s.repo.GetByID(id)
-	if err != nil {
-		return "", err
-	}
-	buf := make([]byte, 24)
-	if _, err := rand.Read(buf); err != nil {
-		return "", common.ErrInternal.WithError(err)
-	}
-	token := hex.EncodeToString(buf)
-	now := time.Now()
-	expire := now.Add(24 * time.Hour)
-	tg.EnrollToken = &token
-	tg.EnrollTokenExpireAt = &expire
-	if err := s.repo.Update(tg); err != nil {
-		return "", err
-	}
-	return token, nil
 }

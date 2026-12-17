@@ -33,7 +33,6 @@ func (r *TargetRepository) GetByName(name string) (*models.Target, error) {
 	return &tg, nil
 }
 
-// Per-target runner credentials moved to runner_instances (RUNNER-IDENTITY-1N-
-// 2026-12-16 §2): enroll consumption, credential lookup and rotation live in
-// RunnerInstanceRepository. The target row keeps only the group-level enroll
-// token columns.
+// Legacy agent-era columns (group-level enroll token) remain on the row for
+// schema stability (AutoMigrate is add-only); no writer remains since the
+// enroll flow retired with the outbound-reflux channel (issue #38).

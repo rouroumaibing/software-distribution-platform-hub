@@ -1,11 +1,10 @@
 // Package packageversion surfaces the platform's deployed component version
 // matrix (§9.10) via GET /package-versions.
 //
-// The three versions (console / hub / runner) are rendered by the hub chart
-// from build/hub/versions.yaml into the package-versions ConfigMap and injected
+// The versions (console / hub) are rendered by the hub chart from
+// build/hub/versions.yaml into the package-versions ConfigMap and injected
 // into the hub pod as PACKAGE_VERSION_*. The console reads this endpoint to
-// show what is deployed; the runner install/upgrade flow (§9.9) reads it to
-// pick a target version. Dev mode (no CM mounted) reports "dev".
+// show what is deployed. Dev mode (no CM mounted) reports "dev".
 package packageversion
 
 import (
@@ -30,7 +29,6 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 type Versions struct {
 	Console string `json:"console"`
 	Hub     string `json:"hub"`
-	Runner  string `json:"runner"`
 }
 
 // Get returns the deployed component versions.
@@ -38,6 +36,5 @@ func (h *Handler) Get(c *gin.Context) {
 	common.OK(c, Versions{
 		Console: h.cfg.PackageVersionConsole,
 		Hub:     h.cfg.PackageVersionHub,
-		Runner:  h.cfg.PackageVersionRunner,
 	})
 }

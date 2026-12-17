@@ -27,17 +27,11 @@ type Target struct {
 	AgentGoVersion  string     `gorm:"size:32" json:"agentGoVersion,omitempty"`
 	LastHeartbeatAt *time.Time `json:"lastHeartbeatAt,omitempty"`
 
-	// EnrollToken is the group-level bootstrap token returned by
-	// POST /targets/:id/enroll-token (RUNNER-IDENTITY-1N-2026-12-16 §3):
-	// consumable repeatedly within its TTL window, each consumption enrolling
-	// one runner instance (targets.runner_instances). It is never serialized
-	// to the client and is revocable via the console revoke endpoint.
+	// EnrollToken is a legacy agent-era column (retired enroll flow, issue
+	// #38). No writer remains; the column is kept for schema stability. It is
+	// never serialized to the client.
 	EnrollToken         *string    `gorm:"size:128" json:"-"`
 	EnrollTokenExpireAt *time.Time `json:"-"`
-
-	// Runner credentials moved to runner_instances (1:N): each enrolled
-	// instance owns its per-instance credential + rotation grace column there.
-	// A target row no longer carries a credential of its own.
 
 	// AccessMode is how the hub/console manages this target (O-40, F2.1 统一
 	// 纳管面). agent = 经 Runner Agent 反向连接（默认，兼容既有通道）；

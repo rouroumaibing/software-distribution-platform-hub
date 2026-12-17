@@ -18,7 +18,6 @@ func TestGet(t *testing.T) {
 	cfg := &config.Config{
 		PackageVersionConsole: "v1.2.3",
 		PackageVersionHub:     "v1.2.4",
-		PackageVersionRunner:  "v1.2.5",
 	}
 	h := NewHandler(cfg)
 
@@ -36,7 +35,6 @@ func TestGet(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	assert.Equal(t, "v1.2.3", body.Data.Console)
 	assert.Equal(t, "v1.2.4", body.Data.Hub)
-	assert.Equal(t, "v1.2.5", body.Data.Runner)
 }
 
 func TestGetDevDefaults(t *testing.T) {
@@ -44,7 +42,6 @@ func TestGetDevDefaults(t *testing.T) {
 	// "dev" is Load()'s fallback when the CM is not mounted (env unset).
 	t.Setenv("PACKAGE_VERSION_CONSOLE", "")
 	t.Setenv("PACKAGE_VERSION_HUB", "")
-	t.Setenv("PACKAGE_VERSION_RUNNER", "")
 	cfg := config.Load()
 	h := NewHandler(cfg)
 
@@ -62,5 +59,4 @@ func TestGetDevDefaults(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	assert.Equal(t, "dev", body.Data.Console)
 	assert.Equal(t, "dev", body.Data.Hub)
-	assert.Equal(t, "dev", body.Data.Runner)
 }
