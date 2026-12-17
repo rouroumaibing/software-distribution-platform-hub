@@ -7,6 +7,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -18,6 +19,9 @@ type K8sClient interface {
 	CreateSecret(ctx context.Context, ns string, secret *corev1.Secret) error
 	CreateJob(ctx context.Context, ns string, job *batchv1.Job) error
 	DeleteJobAndSecret(ctx context.Context, ns, name string) error
+	// GetConfigMap returns the ConfigMap data of the named ConfigMap in the
+	// hub namespace. A missing ConfigMap returns (nil, nil).
+	GetConfigMap(ctx context.Context, ns, name string) (map[string]string, error)
 }
 
 // resourceLabel identifies executor-owned cluster resources: the delete path
@@ -27,6 +31,10 @@ const resourceLabel = "sdp.io/executor-job"
 // K8sDriver launches execution Jobs on the hub's own cluster via in-cluster
 // credentials. Target connection material rides a task-scoped Secret mounted
 // into the Job; the Secret shares the Job's name and lifetime.
+//
+// The Job's pod shape comes from the operator-editable template ConfigMap
+// (JobTemplateName) when present; otherwise the built-in default is used.
+// Identity and contract fields are always rewritten by the executor.
 type K8sDriver struct {
 	client    K8sClient
 	namespace string
@@ -62,6 +70,17 @@ func (c *inClusterClient) CreateJob(ctx context.Context, ns string, job *batchv1
 	return err
 }
 
+func (c *inClusterClient) GetConfigMap(ctx context.Context, ns, name string) (map[string]string, error) {
+	cm, err := c.cs.CoreV1().ConfigMaps(ns).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return cm.Data, nil
+}
+
 func (c *inClusterClient) DeleteJobAndSecret(ctx context.Context, ns, name string) error {
 	if err := c.cs.BatchV1().Jobs(ns).Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
 		return fmt.Errorf("delete job: %w", err)
@@ -72,25 +91,57 @@ func (c *inClusterClient) DeleteJobAndSecret(ctx context.Context, ns, name strin
 	return nil
 }
 
-// Launch creates the task-scoped Secret and the runner-image Job. Job and
-// Secret share one name so the cleanup path is a single delete pair; the
+// Launch creates the task-scoped Secret and the exec Job. Job and Secret
+// share one name so the cleanup path is a single delete pair; the
 // ttlSecondsAfterFinished is a backstop only — the executor removes both
 // explicitly on terminal callback or reap.
+//
+// The Job is rendered from the operator template ConfigMap when that ConfigMap
+// exists and parses; a missing ConfigMap yields the built-in default shape.
+// A template that exists but is invalid fails the launch loudly (the row
+// goes to failed with the parse error) rather than silently ignoring the
+// operator's configuration.
 func (d *K8sDriver) Launch(ctx context.Context, job ExecutableJob) (PodRef, error) {
 	name := execResourceName(job.JobID)
 	secret, err := d.buildSecret(name, job)
 	if err != nil {
 		return PodRef{}, fmt.Errorf("executor: build secret: %w", err)
 	}
+	raw, err := d.template(ctx)
+	if err != nil {
+		return PodRef{}, fmt.Errorf("executor: read job template: %w", err)
+	}
+	built, err := buildJobFromTemplate(raw, name, d.namespace, job)
+	if err != nil {
+		return PodRef{}, err
+	}
 	if err := d.client.CreateSecret(ctx, d.namespace, secret); err != nil {
 		return PodRef{}, fmt.Errorf("executor: create secret: %w", err)
 	}
-	if err := d.client.CreateJob(ctx, d.namespace, d.buildJob(name, job)); err != nil {
+	if err := d.client.CreateJob(ctx, d.namespace, built); err != nil {
 		// Roll the secret back so a failed launch leaves nothing behind.
 		_ = d.client.DeleteJobAndSecret(ctx, d.namespace, name)
 		return PodRef{}, fmt.Errorf("executor: create job: %w", err)
 	}
 	return PodRef{Namespace: d.namespace, Name: name}, nil
+}
+
+// template reads the Job template ConfigMap. A missing ConfigMap returns
+// (nil, nil) so the driver uses the built-in default; any other read error
+// is surfaced (never silently ignored — a RBAC regression would otherwise
+// mask as "no template").
+func (d *K8sDriver) template(ctx context.Context) ([]byte, error) {
+	data, err := d.client.GetConfigMap(ctx, d.namespace, JobTemplateName)
+	if err != nil {
+		return nil, err
+	}
+	if data == nil {
+		return nil, nil
+	}
+	if raw, ok := data[TemplateConfigMapKey]; ok {
+		return []byte(raw), nil
+	}
+	return nil, fmt.Errorf("configmap %s has no %q key", JobTemplateName, TemplateConfigMapKey)
 }
 
 // Terminate deletes the Job and its task-scoped Secret.
@@ -152,58 +203,6 @@ func (d *K8sDriver) buildSecret(name string, job ExecutableJob) (*corev1.Secret,
 		StringData: nil,
 		Data:       data,
 	}, nil
-}
-
-func (d *K8sDriver) buildJob(name string, job ExecutableJob) *batchv1.Job {
-	labels := map[string]string{resourceLabel: name}
-	env := []corev1.EnvVar{
-		{Name: "SDP_CALLBACK_BASE", Value: job.CallbackBase},
-		// runner-auth.md §3 naming: the per-run token doubles as the callback
-		// credential and the artifact-upload identity (same verification chain).
-		{Name: "SDP_RUN_TOKEN", Value: job.Token},
-		{Name: "SDP_RUN_ID", Value: job.PipelineRunID.String()},
-		{Name: "SDP_DISPATCH_JOB_ID", Value: job.JobID.String()},
-		{Name: "SDP_TARGET_ID", Value: job.TargetID.String()},
-		{Name: "SDP_ENV_TYPE", Value: string(job.ExecKind)},
-	}
-	var mode int32 = 0o400
-	return &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: d.namespace,
-			Labels:    labels,
-		},
-		Spec: batchv1.JobSpec{
-			BackoffLimit:            new(int32),
-			TTLSecondsAfterFinished: ptrInt32(3600),
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: labels},
-				Spec: corev1.PodSpec{
-					RestartPolicy: corev1.RestartPolicyNever,
-					Containers: []corev1.Container{{
-						Name:            "executor",
-						Image:           job.Image,
-						ImagePullPolicy: corev1.PullIfNotPresent,
-						Env:             env,
-						VolumeMounts: []corev1.VolumeMount{{
-							Name:      "conn",
-							MountPath: "/var/run/sdp/conn",
-							ReadOnly:  true,
-						}},
-					}},
-					Volumes: []corev1.Volume{{
-						Name: "conn",
-						VolumeSource: corev1.VolumeSource{
-							Secret: &corev1.SecretVolumeSource{
-								SecretName:  name,
-								DefaultMode: &mode,
-							},
-						},
-					}},
-				},
-			},
-		},
-	}
 }
 
 func ptrInt32(v int32) *int32 { return &v }

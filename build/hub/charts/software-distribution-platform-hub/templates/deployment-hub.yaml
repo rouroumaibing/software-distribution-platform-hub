@@ -20,6 +20,11 @@ spec:
         app: {{ .Values.basic.component }}
         version: v1
     spec:
+      {{- if .Values.execRbac.enabled }}
+      # hub 自身访问本集群 API 的身份（拉起 exec Job / 删 Secret / 读模板）；
+      # Role/RoleBinding 见 rbac-exec.yaml。
+      serviceAccountName: {{ .Values.execRbac.hubServiceAccount }}
+      {{- end }}
       {{- if .Values.image.imagePullSecrets }}
       imagePullSecrets:
         - name: {{ .Values.image.imagePullSecrets }}

@@ -1345,8 +1345,9 @@ func (s *PipelineRunService) buildSpec(pipelineID uuid.UUID, req *models.Trigger
 		// pipeline_runs.timeout_seconds，SweepRunTimeouts 据此清扫）。
 		TimeoutSeconds: req.TimeoutSeconds,
 	}
-	// G-1：执行 Job 必须带部署权限的 SA。runner 侧会在运行命名空间幂等
-	// ensure 该 SA + 最小部署 Role/RoleBinding（见 runner ensureRunRBAC）。
+	// 目标集群 task Job 的 ServiceAccount：注入 PipelineRunSpec.serviceAccountName，
+	// 由 exec 容器在目标集群建 task Job 时使用。该 SA 及其部署 Role/RoleBinding
+	// 须在目标集群预先存在，平台不再自动创建；留空则 task Job 用目标 ns 的 default SA。
 	if s.jobServiceAccount != "" {
 		spec.ServiceAccountName = s.jobServiceAccount
 	}

@@ -38,6 +38,38 @@ image:
 # 本值不在 hub 打包渲染链上（hub build.sh 不渲染它）。
 execImage: harbor.sdpworkflow.com/sdp/software-distribution-platform-runner:v0.0.1
 
+# exec Job 模板（ConfigMap sdp-exec-job-template）：hub executor 起一次性 exec Job
+# 时读取该 ConfigMap，在模板基础上只改写执行契约字段后提交。下列值只影响模板
+# 里 operator 可调的 pod 形态；契约字段（name/labels/backoffLimit/SDP_* env/
+# conn 卷等）始终由 executor 接管，模板写了冲突值即拒绝 launch。
+# 进阶：templateOverride 非空时整体替换模板（完整 Job 清单，需自含 containers[0]）。
+execJob:
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  # 留空 = exec Job 用命名空间 default SA（hub 集群无 exec RBAC 时创建会 403，
+  # 需配合 execRbac.enabled=true 或集群管理员预置）。
+  serviceAccountName: sdp-executor
+  # 私有 registry 拉取 exec 镜像的凭据；留空不渲染。
+  imagePullSecrets: []
+  nodeSelector: {}
+  tolerations: []
+  templateOverride: ""
+
+# exec RBAC（hub 集群，命名空间级）：hub ServiceAccount 需要 jobs/secrets 的
+# 创建删除权限与 exec Job 模板 ConfigMap 的读权限，才能拉起 exec Job。
+# 全部权限限定在 .Values.namespace 内（create 时刻资源尚不存在，无法用
+# resourceNames 收窄；executor 创建的资源均带 sdp.io/executor-job 标签便于审计）。
+execRbac:
+  enabled: true
+  # hub Deployment 使用的 ServiceAccount（与 execJob.serviceAccountName 独立：
+  # 前者是 hub 自身访问本集群 API 的身份，后者是 exec Job pod 的身份）。
+  hubServiceAccount: hub
+
 resources:
   resources_cpu_requests: 100m
   resources_cpu_limits: 500m

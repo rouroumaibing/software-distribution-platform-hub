@@ -464,8 +464,8 @@ func Load() *Config {
 
 		AlertWebhookToken: getenv("HUB_ALERT_WEBHOOK_TOKEN", ""),
 
-		// G-1：注入执行 Job 的 SA 名；runner 会在运行命名空间幂等 ensure
-		// 该 SA + 最小部署 Role/RoleBinding。置空则回到旧行为（default SA）。
+		// 目标集群 task Job 的 SA 名（注入 PipelineRunSpec）；该 SA 及其 RBAC
+		// 须在目标集群预先存在，平台不再自动创建。置空则用目标 ns 的 default SA。
 		JobServiceAccount: getenv("SDP_JOB_SERVICE_ACCOUNT", "sdp-deploy"),
 
 		// Package version matrix (§9.10): defaults to "dev" when the CM is not
