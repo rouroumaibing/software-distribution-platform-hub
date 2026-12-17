@@ -1,7 +1,6 @@
 // Command hub is the control plane for the software distribution platform:
-// a Gin HTTP API plus a WebSocket gateway that Runners dial into. It wires
-// the DB, all domain services/handlers, OIDC auth (optional in dev), and the
-// gateway, then serves /api/v1 and the gateway path.
+// a Gin HTTP API. It wires the DB, all domain services/handlers, OIDC auth
+// (optional in dev), and the in-hub executor, then serves /api/v1.
 package main
 
 import (
@@ -33,7 +32,6 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/platform"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/platform/objectstore"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/realmsettings"
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runtoken"
 
 	artifacthandler "github.com/rouroumaibing/software-distribution-platform-hub/internal/artifact/handler"
@@ -61,7 +59,6 @@ import (
 	envgrouprepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/environmentgroup/repository"
 	envgroupsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/environmentgroup/service"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/executor"
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/gateway"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/k8srbac"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/keycloak"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
@@ -99,9 +96,18 @@ var (
 	buildDate    = "dev"
 )
 
+// noOpDispatcher satisfies the run service's optional WS-notify hook when exec
+// is the only channel. HasLocalConn=false makes every legacy notify path a
+// silent no-op; the in-hub executor consumes dispatch_jobs directly via CAS,
+// so no "work waiting" signal has any consumer here (D-S5-1).
+type noOpDispatcher struct{}
+
+func (noOpDispatcher) NotifyJobs(context.Context, uuid.UUID) error { return nil }
+func (noOpDispatcher) HasLocalConn(uuid.UUID) bool                 { return false }
+
 // @title           Software Distribution Platform Hub API
 // @version         1.0
-// @description     Control plane API for the K8s software distribution platform: orgs, catalogs, components, pipelines, runs, targets and permissions, plus a Runner WebSocket gateway.
+// @description     Control plane API for the K8s software distribution platform: orgs, catalogs, components, pipelines, runs, targets and permissions.
 // @termsOfService  http://swagger.io/terms/
 // @contact.name    Platform Team
 // @host            localhost:8080
@@ -312,18 +318,10 @@ func main() {
 	// --- 数据生命周期 GC（O-37）：审计日志 / 运行日志 / 制品版本保留与滚删 --------
 	wireRetentionGC(ctx, cfg, gdb)
 
-	// --- gateway (Hub side of the Runner long connection) -------------------
-	gw := gateway.NewWithIdentityMode(targetSvc, gateway.WSIdentityAuto)
-	// Per-target credential rotation sweep (RUNNER-ENROLL-ONLY-2026-12-16 §1):
-	// interval <= 0 disables it (dev / local); the grace column keeps a missed
-	// frame recoverable, so the sweep is safe against any live connection.
-	if rot := cfg.GatewayCredentialRotation; rot > 0 {
-		go gw.RunCredentialRotation(ctx, rot)
-	}
-
-	// run service needs the gateway to dispatch work; the gateway calls back
-	// into the run service when Runner status arrives (run defines a Dispatcher
-	// interface, gateway implements it).
+	// HUB-CONTROL-PLANE / D-S5-1: exec is the only execution channel. The
+	// gateway WS / claim / enroll / rotation / heartbeat channel is retired;
+	// the run service's Dispatcher is a no-op (the in-hub executor consumes
+	// dispatch_jobs directly, no WS "work waiting" signal needed).
 	approvalRepo := runrepo.NewPipelineApprovalRepository(gdb)
 	// componentMetaResolver lets the run service denormalize org_id /
 	// component_id onto hub-side PipelineApproval rows (DATA-MODEL §7.4).
@@ -402,7 +400,7 @@ func main() {
 		stageRepo:        stageRepo,
 		taskTemplateRepo: taskTemplateRepo,
 		targetSvc:        targetSvc,
-		dispatcher:       gw,
+		dispatcher:       noOpDispatcher{},
 		sweepGate:        coordGate(coord),
 		dispatchRepo:     dispatchJobRepo,
 		logRepo:          taskRunLogRepo,
@@ -425,109 +423,71 @@ func main() {
 		triggerRepo:    pipelinerepo.NewTriggerRepository(gdb),
 	})
 	// --- in-hub executor (RUNNER-INHUB-EXECUTOR-2026-12-17 §5) --------------
-	// execCleanup doubles as the terminal-callback cleanup handle (route
-	// section below); nil executor = the legacy WS agent track keeps serving
-	// apply dispatch (EXEC_ENABLED=false or a non-cluster dev host).
-	var execCleanup *executor.Executor
-	if cfg.ExecEnabled {
-		if cfg.ExecImage == "" {
-			applog.Warnf("hub: EXEC_ENABLED without EXEC_IMAGE — executor loop not started, apply dispatch stays on the agent track")
-		} else if driver, derr := executor.NewK8sDriver(cfg.ExecNamespace); derr != nil {
-			applog.Warnf("hub: executor disabled (no in-cluster identity: %v) — apply dispatch stays on the agent track", derr)
-		} else {
-			execCfg := executor.Config{
-				Namespace:   cfg.ExecNamespace,
-				Image:       cfg.ExecImage,
-				Batch:       25,
-				Concurrency: cfg.ExecConcurrency,
-				ExecTimeout: cfg.ExecTimeout,
-				Tick:        cfg.ExecTick,
-			}
-			execCfg.CallbackBase = cfg.ExecCallbackBase
-			if execCfg.CallbackBase == "" {
-				execCfg.CallbackBase = cfg.PublicURL
-			}
-			execCleanup = executor.NewExecutor(dispatchJobRepo, newExecConnResolver(cfg, targetSvc, envRepo, credRepo, pipelineRunRepo), driver,
-				func(ctx context.Context, job runmodels.DispatchJob) (string, error) {
-					return runTokenMinter.Mint(job.PipelineRunID, time.Now())
-				}, execCfg)
-			execCleanup.SetSweepGate(coordGate(coord))
-			runSvc.SetExecEnabled(true)
-			go execCleanup.Run(ctx)
-			applog.Infof("hub: in-hub executor started (namespace=%s image=%s callback=%s)", execCfg.Namespace, execCfg.Image, execCfg.CallbackBase)
-
-			// S3: hub-owned progressive-delivery poller. The target client is
-			// built from the target's kubeconfig credential at Start time
-			// (D-S3-1: user release task deploys the canary workloads; the hub
-			// only observes and patches weight). Master-gated like the sweep.
-			rolloutFactory := func(targetID uuid.UUID) (rollout.TargetClient, error) {
-				tg, gerr := targetSvc.Get(targetID)
-				if gerr != nil {
-					return nil, fmt.Errorf("rollout target %s: %w", targetID, gerr)
-				}
-				if tg.CredentialRef == nil || *tg.CredentialRef == "" {
-					return nil, fmt.Errorf("rollout target %s has no kubeconfig credentialRef", targetID)
-				}
-				credID, perr := uuid.Parse(*tg.CredentialRef)
-				if perr != nil {
-					return nil, fmt.Errorf("rollout target %s bad credentialRef: %w", targetID, perr)
-				}
-				cred, cerr := credSvc.Get(credID)
-				if cerr != nil || cred.Value == "" {
-					return nil, fmt.Errorf("rollout target %s credential: %v", targetID, cerr)
-				}
-				return rollout.NewKubeTargetClient([]byte(cred.Value))
-			}
-			rolloutCoord := runsvc.NewRolloutCoordinator(rolloutFactory, rolloutRunRepo,
-				runSvc.FinishRolloutTask, 5*time.Second, coordGate(coord))
-			runSvc.SetRolloutDriver(rolloutCoord)
-			go rolloutCoord.Run(ctx)
-			applog.Infof("hub: rollout poller started (master-gated)")
-		}
+	// D-S5-1: exec is the ONLY execution channel — no WS agent fallback. A
+	// missing EXEC_IMAGE or in-cluster identity is a fatal misconfiguration
+	// (never a silent fall-through that strands dispatch rows with no consumer).
+	if cfg.ExecImage == "" {
+		applog.Fatalf("hub: EXEC_IMAGE is required (exec is the only execution channel)")
 	}
+	driver, derr := executor.NewK8sDriver(cfg.ExecNamespace)
+	if derr != nil {
+		applog.Fatalf("hub: in-cluster identity required for the executor: %v", derr)
+	}
+	execCfg := executor.Config{
+		Namespace:   cfg.ExecNamespace,
+		Image:       cfg.ExecImage,
+		Batch:       25,
+		Concurrency: cfg.ExecConcurrency,
+		ExecTimeout: cfg.ExecTimeout,
+		Tick:        cfg.ExecTick,
+	}
+	execCfg.CallbackBase = cfg.ExecCallbackBase
+	if execCfg.CallbackBase == "" {
+		execCfg.CallbackBase = cfg.PublicURL
+	}
+	execCleanup := executor.NewExecutor(dispatchJobRepo, newExecConnResolver(cfg, targetSvc, envRepo, credRepo, pipelineRunRepo), driver,
+		func(ctx context.Context, job runmodels.DispatchJob) (string, error) {
+			return runTokenMinter.Mint(job.PipelineRunID, time.Now())
+		}, execCfg)
+	execCleanup.SetSweepGate(coordGate(coord))
+	runSvc.SetExecEnabled(true)
+	go execCleanup.Run(ctx)
+	applog.Infof("hub: in-hub executor started (namespace=%s image=%s callback=%s)", execCfg.Namespace, execCfg.Image, execCfg.CallbackBase)
+
+	// S3: hub-owned progressive-delivery poller. The target client is
+	// built from the target's kubeconfig credential at Start time
+	// (D-S3-1: user release task deploys the canary workloads; the hub
+	// only observes and patches weight). Master-gated like the sweep.
+	rolloutFactory := func(targetID uuid.UUID) (rollout.TargetClient, error) {
+		tg, gerr := targetSvc.Get(targetID)
+		if gerr != nil {
+			return nil, fmt.Errorf("rollout target %s: %w", targetID, gerr)
+		}
+		if tg.CredentialRef == nil || *tg.CredentialRef == "" {
+			return nil, fmt.Errorf("rollout target %s has no kubeconfig credentialRef", targetID)
+		}
+		credID, perr := uuid.Parse(*tg.CredentialRef)
+		if perr != nil {
+			return nil, fmt.Errorf("rollout target %s bad credentialRef: %w", targetID, perr)
+		}
+		cred, cerr := credSvc.Get(credID)
+		if cerr != nil || cred.Value == "" {
+			return nil, fmt.Errorf("rollout target %s credential: %v", targetID, cerr)
+		}
+		return rollout.NewKubeTargetClient([]byte(cred.Value))
+	}
+	rolloutCoord := runsvc.NewRolloutCoordinator(rolloutFactory, rolloutRunRepo,
+		runSvc.FinishRolloutTask, 5*time.Second, coordGate(coord))
+	runSvc.SetRolloutDriver(rolloutCoord)
+	go rolloutCoord.Run(ctx)
+	applog.Infof("hub: rollout poller started (master-gated)")
 	// runner-auth.md §4 (#29-D)：签发端点仅装配 run 作用域校验面（窄接口
 	// 适配器，DeclaredKeysForRun 对齐 RunKeyScope）。全局声明集桥已移除，
 	// 无 run 身份的签发一律 403；artifact 域不 import run 栈。
 	artifactSvc.SetKeyScope(runKeyScopeAdapter{runSvc})
-	// HTTP pull-claim 回调（§2.6 目标态）：gateway 不依赖 run/service 与
-	// target/service，经闭包把两类可领取工作（dispatch jobs + agent ops）统一
-	// 转换为 ClaimedJob 形态；agent op 以 Kind="agent_op" 进同一响应。
-	gw.SetClaimHandler(func(ctx context.Context, targetID uuid.UUID) ([]gateway.ClaimedJob, error) {
-		jobs, err := runSvc.ClaimForTarget(ctx, targetID)
-		if err != nil {
-			return nil, err
-		}
-		out := make([]gateway.ClaimedJob, 0, len(jobs))
-		for _, j := range jobs {
-			out = append(out, gateway.ClaimedJob{JobID: j.JobID, PipelineRunID: j.PipelineRunID, Kind: j.Kind, Payload: j.Payload})
-		}
-		return out, nil
-	})
-	gw.SetStatusHandler(func(ctx context.Context, targetID uuid.UUID, payload *runnerapi.StatusUpdatePayload) {
-		_ = runSvc.ApplyStatus(ctx, targetID, payload)
-	})
-	gw.SetLogHandler(func(ctx context.Context, targetID uuid.UUID, payload *runnerapi.LogChunkPayload) {
-		// Attribution uses the authenticated connection identity; the
-		// payload's TargetID is a name string the runner fills in for
-		// diagnostics only and is deliberately not parsed here.
-		// Persist the chunk so the console's G2 log-read endpoint can replay
-		// it even after the Runner Pod is gone. A failure here is logged but
-		// does not break the gateway read loop.
-		if err := runSvc.RecordLogChunk(ctx, targetID, payload); err != nil {
-			applog.Infof("gateway: persist log chunk failed for run %s: %v", payload.PipelineRunName, err)
-		}
-	})
-	// When a Runner (re)connects, redeliver any dispatch jobs enqueued while
-	// it was offline so those runs are not lost. Agent ops are NOT drained
-	// here: their delivery rides the claim track, which the Runner's claim
-	// poller / notify handler reaches without a push (§2.6). install 对账
-	// （INSTALL-UPGRADE-EXECUTOR-DESIGN §2.2）：runner 首连 = 安装成功，该目标
-	// queued 的 install op 推进到 succeeded。
-	gw.SetConnectHandler(func(ctx context.Context, targetID uuid.UUID) {
-		if err := runSvc.DrainTarget(ctx, targetID); err != nil {
-			applog.Infof("gateway: drain failed for target %s: %v", targetID, err)
-		}
-	})
+	// D-S5-1: status / log reflux now arrives exclusively through the HTTPS
+	// exec-callback endpoint (executor.ExecCallbackPath), wired below. The WS
+	// gateway status / log / claim / connect handlers are retired.
 
 	// Background reaper physically deletes expired role bindings (§7.4).
 	go reaper.Run(ctx, cfg.BindingReapInterval)
@@ -547,12 +507,6 @@ func main() {
 	configVersionHandler := componenthandler.NewConfigVersionHandler(configSnapshotSvc)
 	variableGroupHandler := componenthandler.NewVariableGroupHandler(variableGroupSvc)
 	targetHandler := targethandler.NewTargetHandler(targetSvc)
-	// Target liveness convergence: flips online targets whose WS heartbeat
-	// went silent offline. Clean disconnects already flip via Heartbeat(false)
-	// in the gateway teardown; this loop covers half-open connections, runner
-	// crashes and partitions where nobody calls Heartbeat. 60s = 4 missed
-	// heartbeats (runner ticks every 15s).
-	go targetsvc.RunTargetLiveness(ctx, targetRepo, 30*time.Second, 60*time.Second)
 	envHandler := envhandler.NewEnvironmentHandler(envSvc)
 	credHandler := credhandler.NewCredentialHandler(credSvc)
 	envGroupHandler := envgrouphandler.NewEnvironmentGroupHandler(envGroupSvc)
@@ -739,15 +693,12 @@ func main() {
 		{Method: http.MethodPost, Path: "/api/v1/releases", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
 		{Method: http.MethodPut, Path: "/api/v1/releases/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
 		{Method: http.MethodDelete, Path: "/api/v1/releases/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		// —— 接入域（ops:ops:manage）：目标管理（enroll-token / join-bundle 为 runner 机器流，留观）
+		// —— 接入域（ops:ops:manage）：目标管理
 		{Method: http.MethodPost, Path: "/api/v1/targets", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
 		{Method: http.MethodPut, Path: "/api/v1/targets/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
 		{Method: http.MethodDelete, Path: "/api/v1/targets/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
 		{Method: http.MethodPost, Path: "/api/v1/targets/:id/install", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
 		{Method: http.MethodPost, Path: "/api/v1/targets/:id/upgrade", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
-		// enroll-token 显式失效（RUNNER-IDENTITY-1N-2026-12-16 §3）：运维面
-		// 写操作，与 install/upgrade 同权限点；已注册实例的凭据不受影响。
-		{Method: http.MethodPost, Path: "/api/v1/targets/:id/enroll-token/revoke", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
 		// —— 组件域（两段式 ownership + RBAC）：组件 / 流水线 / 阶段 / 任务
 		{Method: http.MethodPut, Path: "/api/v1/components/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionComponentUpdate, Resource: middleware.ResourceComponent, Param: "id"},
 		{Method: http.MethodDelete, Path: "/api/v1/components/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionComponentDelete, Resource: middleware.ResourceComponent, Param: "id"},
@@ -1016,12 +967,8 @@ func main() {
 	scoped.GET("/components/:id/variable-group-bindings", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigRead, variableGroupHandler.ListBindings)...)
 	scoped.POST("/components/:id/variable-group-bindings", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigUpdate, variableGroupHandler.Bind)...)
 
-	// Runner gateway WebSocket endpoint.
-	r.GET(cfg.GatewayPath, gw.ServeWS)
-
-	// Runner HTTP pull-claim endpoint (coordination-design §2.6 目标态):
-	// 与 WS 推送双轨并存，MarkDispatching 占坑互斥；经网关任意实例可服务。
-	r.POST(cfg.GatewayPath+"/claims", gw.ServeClaim)
+	// D-S5-1: no WS / claim routes — execution is dispatched exclusively by
+	// the in-hub executor and refluxes through the HTTPS exec-callback below.
 
 	// Webhook 触发器（ui-12 §4.3）：挂根引擎、 bearer 之外 —— X-Webhook-Token
 	// 即鉴权（与 G5 本地制品下载同一「token 即凭证」模式）。
@@ -1155,13 +1102,13 @@ func main() {
 
 	go func() {
 		if cfg.TLSCertFile != "" && cfg.TLSKeyFile != "" {
-			applog.Infof("hub: listening on %s (TLS, gateway %s)", cfg.Addr, cfg.GatewayPath)
+			applog.Infof("hub: listening on %s (TLS)", cfg.Addr)
 			if err := srv.ListenAndServeTLS(cfg.TLSCertFile, cfg.TLSKeyFile); err != nil && err != http.ErrServerClosed {
 				applog.Fatalf("hub: server exited: %v", err)
 			}
 			return
 		}
-		applog.Infof("hub: listening on %s (gateway %s)", cfg.Addr, cfg.GatewayPath)
+		applog.Infof("hub: listening on %s", cfg.Addr)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			applog.Fatalf("hub: server exited: %v", err)
 		}

@@ -39,22 +39,10 @@ type Config struct {
 	// port, e.g. https://www.sdpworkflow.com:8443). It anchors the runner
 	// join-bundle (ADR-0002); empty disables that endpoint (501).
 	PublicURL string
-	// GatewayPath is the WebSocket route Runners dial into, e.g. /gateway/ws.
-	GatewayPath string
-	// GatewayCredentialRotation is the per-target credential rotation sweep
-	// interval (RUNNER-ENROLL-ONLY-2026-12-16 §1). Zero or negative disables
-	// the sweep — dev / local only; production deployments should keep it on.
-	GatewayCredentialRotation time.Duration
 
 	// --- in-hub executor (RUNNER-INHUB-EXECUTOR-2026-12-17 §5) -------------
-	// ExecEnabled switches apply-run dispatch from the WS agent track to the
-	// in-hub executor: apply dispatch jobs are stamped exec_kind and claimed
-	// by the executor's CAS loop, which launches one runner-image Job per row.
-	// Off (default) = legacy behavior; the flip is per-deployment so the
-	// runner-side exec mode can lag.
-	ExecEnabled bool
-	// ExecImage is the runner image execution Jobs run (required when
-	// ExecEnabled; startup skips the executor loop with a warning otherwise).
+	// D-S5-1: exec is the ONLY execution channel; there is no WS agent track
+	// and no enable switch. ExecImage is required at startup (missing = fatal).
 	ExecImage string
 	// ExecNamespace is the hub namespace Jobs are created in; empty falls
 	// back to the pod's own namespace (KUBERNETES_NAMESPACE) then "default".
@@ -397,9 +385,6 @@ func Load() *Config {
 		TLSKeyFile:                os.Getenv("HUB_TLS_KEY_FILE"),
 		TLSCAFile:                 os.Getenv("HUB_TLS_CA_FILE"),
 		PublicURL:                 os.Getenv("HUB_PUBLIC_URL"),
-		GatewayPath:               getenv("GATEWAY_PATH", "/gateway/ws"),
-		GatewayCredentialRotation: getenvDuration("GATEWAY_CREDENTIAL_ROTATION", 24*time.Hour),
-		ExecEnabled:               getenvBool("EXEC_ENABLED", false),
 		ExecImage:                 os.Getenv("EXEC_IMAGE"),
 		ExecNamespace:             getenv("EXEC_NAMESPACE", getenv("KUBERNETES_NAMESPACE", "")),
 		ExecCallbackBase:          os.Getenv("EXEC_CALLBACK_BASE"),
