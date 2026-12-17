@@ -1,11 +1,11 @@
-// Package execmode is the runner's execution Job entrypoint (RUNNER-INHUB-
-// EXECUTOR-2026-12-17 §3.4): the hub's executor launches this image into a
-// short-lived Job instead of deploying runners into target environments. The
-// container reads its dispatch payload and connection material from the
-// task-scoped Secret (mounted at /var/run/sdp/conn), executes the pipeline
-// DAG against the target (kubernetes: CRs into the target cluster; vm: ssh
-// script execution), and reports back over the HTTPS exec-callback endpoint
-// using the per-run token — the same reflux shapes as the WS track.
+// Package execmode is the runner's execution Job entrypoint: the hub's
+// executor launches this image into a short-lived Job instead of deploying
+// runners into target environments. The container reads its dispatch payload
+// and connection material from the task-scoped Secret (mounted at
+// /var/run/sdp/conn), executes the pipeline DAG against the target
+// (kubernetes: one-shot task Jobs in the target cluster, no platform CRs;
+// vm: ssh script execution), and reports back over the HTTPS exec-callback
+// endpoint using the per-run token.
 package execmode
 
 import (
