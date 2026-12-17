@@ -255,8 +255,7 @@ info:
   contact:
     name: Platform Team
   description: 'Control plane API for the K8s software distribution platform: orgs,
-    catalogs, components, pipelines, runs, targets and permissions, plus a Runner
-    WebSocket gateway.'
+    catalogs, components, pipelines, runs, targets and permissions.'
   termsOfService: http://swagger.io/terms/
   title: Software Distribution Platform Hub API
   version: "1.0"

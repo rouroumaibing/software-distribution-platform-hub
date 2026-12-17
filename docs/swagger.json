@@ -1,7 +1,7 @@
 {
     "swagger": "2.0",
     "info": {
-        "description": "Control plane API for the K8s software distribution platform: orgs, catalogs, components, pipelines, runs, targets and permissions, plus a Runner WebSocket gateway.",
+        "description": "Control plane API for the K8s software distribution platform: orgs, catalogs, components, pipelines, runs, targets and permissions.",
         "title": "Software Distribution Platform Hub API",
         "termsOfService": "http://swagger.io/terms/",
         "contact": {

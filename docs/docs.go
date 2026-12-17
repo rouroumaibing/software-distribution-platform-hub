@@ -1949,7 +1949,7 @@ var SwaggerInfo = &swag.Spec{
 	BasePath:         "/api/v1",
 	Schemes:          []string{},
 	Title:            "Software Distribution Platform Hub API",
-	Description:      "Control plane API for the K8s software distribution platform: orgs, catalogs, components, pipelines, runs, targets and permissions, plus a Runner WebSocket gateway.",
+	Description:      "Control plane API for the K8s software distribution platform: orgs, catalogs, components, pipelines, runs, targets and permissions.",
 	InfoInstanceName: "swagger",
 	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",
