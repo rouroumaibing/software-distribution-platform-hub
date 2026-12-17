@@ -55,36 +55,12 @@ func TestContractCancelPipelineRunPayload(t *testing.T) {
 	roundTrip(t, "cancel_pipeline_run_payload.json", &CancelPipelineRunPayload{})
 }
 
-func TestContractAgentOpDispatchPayload(t *testing.T) {
-	roundTrip(t, "agent_op_dispatch_payload.json", &AgentOpDispatchPayload{})
-}
-
 func TestContractStatusUpdatePayload(t *testing.T) {
 	roundTrip(t, "status_update_payload.json", &StatusUpdatePayload{})
 }
 
 func TestContractLogChunkPayload(t *testing.T) {
 	roundTrip(t, "log_chunk_payload.json", &LogChunkPayload{})
-}
-
-func TestContractAgentOpStatusPayload(t *testing.T) {
-	roundTrip(t, "agent_op_status_payload.json", &AgentOpStatusPayload{})
-}
-
-func TestContractAgentOpLogPayload(t *testing.T) {
-	roundTrip(t, "agent_op_log_payload.json", &AgentOpLogPayload{})
-}
-
-func TestContractAgentInfoPayload(t *testing.T) {
-	roundTrip(t, "agent_info_payload.json", &AgentInfoPayload{})
-}
-
-func TestContractCredentialRotatePayload(t *testing.T) {
-	roundTrip(t, "credential_rotate_payload.json", &CredentialRotatePayload{})
-}
-
-func TestContractCredentialAckPayload(t *testing.T) {
-	roundTrip(t, "credential_ack_payload.json", &CredentialAckPayload{})
 }
 
 func TestContractRolloutSpec(t *testing.T) {

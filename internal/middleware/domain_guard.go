@@ -78,7 +78,6 @@ type DomainRule struct {
 // would break the agent bootstrap and artifact transfer flows. Closing them
 // needs a machine-identity decision (runner-auth design), tracked separately.
 //
-//	enroll-token / join-bundle  — runner bootstrap (runner cmd + cloud-init)
 //	artifacts/upload-url        — archive task push；已自守收口（#28，
 //	                              runner-auth.md §4）：key ∈ run 声明集 +
 //	                              per-run token，仍留清单因豁免的是用户
@@ -92,8 +91,6 @@ type DomainRule struct {
 //	notifications/read-mark     — 用户自态游标（无需组件归属）
 //	notifications/subscription  — 用户自态订阅
 var RunnerFlowWhitelist = []string{
-	"/api/v1/targets/:id/enroll-token",
-	"/api/v1/targets/:id/join-bundle",
 	"/api/v1/artifacts/upload-url",
 	"/api/v1/artifacts/storage-url",
 	"/api/v1/runs/:id/exec-callback",

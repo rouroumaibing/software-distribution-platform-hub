@@ -187,11 +187,6 @@ definitions:
       sessionToken:
         type: string
     type: object
-  platform.AgentOpApprovalTimeout:
-    properties:
-      timeoutSeconds:
-        type: integer
-    type: object
   platform.ChangeWindow:
     properties:
       enabled:
@@ -235,13 +230,6 @@ definitions:
       version:
         type: string
     type: object
-  service.ExecRequest:
-    properties:
-      command:
-        type: string
-      script:
-        type: string
-    type: object
   service.ScanResultInput:
     properties:
       sbomSummary:
@@ -273,129 +261,6 @@ info:
   title: Software Distribution Platform Hub API
   version: "1.0"
 paths:
-  /agent-ops:
-    get:
-      description: Platform-level ledger listing; optional `status` filter (e.g. pending_approval
-        for the approval center). Newest first, paged.
-      parameters:
-      - description: lifecycle status filter
-        in: query
-        name: status
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/common.Envelope'
-      summary: List agent ops across all targets (platform scope)
-      tags:
-      - agent-ops
-  /agent-ops/{id}:
-    get:
-      description: Returns the ledger row (id, opType, status, detail, message) —
-        the polling fallback for environments where SSE is impractical.
-      parameters:
-      - description: Agent op ID (UUID)
-        in: path
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/common.Envelope'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/common.Envelope'
-      summary: Get one agent op
-      tags:
-      - agent-ops
-  /agent-ops/{id}/stream:
-    get:
-      description: Replays persisted log chunks, then pushes live status/log events;
-        closes after a terminal status (succeeded|failed).
-      parameters:
-      - description: Agent op ID (UUID)
-        in: path
-        name: id
-        required: true
-        type: string
-      produces:
-      - text/event-stream
-      responses:
-        "200":
-          description: text/event-stream
-          schema:
-            type: string
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/common.Envelope'
-      summary: Stream one agent op's output and status (SSE)
-      tags:
-      - agent-ops
-  /agent-ops/{opId}/approve:
-    post:
-      description: Releases a pending_approval upgrade op → queued → dispatched to
-        the live Runner. Requires ops:manage.
-      parameters:
-      - description: Agent op ID (UUID)
-        in: path
-        name: opId
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/common.Envelope'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/common.Envelope'
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/common.Envelope'
-      summary: Approve a gated upgrade op (platform ops role)
-      tags:
-      - agent-ops
-  /agent-ops/{opId}/reject:
-    post:
-      description: Closes a pending_approval upgrade op without dispatching it. Optional
-        JSON body {reason}. Requires ops:manage.
-      parameters:
-      - description: Agent op ID (UUID)
-        in: path
-        name: opId
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/common.Envelope'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/common.Envelope'
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/common.Envelope'
-      summary: Reject a gated upgrade op (platform ops role)
-      tags:
-      - agent-ops
   /alerts/webhook:
     post:
       consumes:
@@ -568,43 +433,6 @@ paths:
       summary: 列出组件可部署版本
       tags:
       - components
-  /environments/{id}/exec:
-    post:
-      consumes:
-      - application/json
-      description: Validates the request and records an agent_ops entry (queued);
-        execution is performed by the Runner / direct-connect executor, not the hub
-        (no client-go).
-      parameters:
-      - description: Environment ID (UUID)
-        in: path
-        name: id
-        required: true
-        type: string
-      - description: command or script (at least one)
-        in: body
-        name: body
-        required: true
-        schema:
-          $ref: '#/definitions/service.ExecRequest'
-      produces:
-      - application/json
-      responses:
-        "202":
-          description: Accepted
-          schema:
-            $ref: '#/definitions/common.Envelope'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/common.Envelope'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/common.Envelope'
-      summary: Queue a direct-exec operation on the environment's target
-      tags:
-      - environments
   /me/tokens:
     get:
       produces:
@@ -995,44 +823,6 @@ paths:
       summary: Submit an approval decision for a paused Approval task
       tags:
       - runs
-  /platform/settings/agent-op-approval-timeout:
-    get:
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            allOf:
-            - $ref: '#/definitions/common.Envelope'
-            - properties:
-                data:
-                  $ref: '#/definitions/platform.AgentOpApprovalTimeout'
-              type: object
-      summary: 读取 agent-op 升级审批超时窗口
-    put:
-      consumes:
-      - application/json
-      parameters:
-      - description: 秒数，界 [60, 2592000]
-        in: body
-        name: body
-        required: true
-        schema:
-          $ref: '#/definitions/platform.AgentOpApprovalTimeout'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            allOf:
-            - $ref: '#/definitions/common.Envelope'
-            - properties:
-                data:
-                  $ref: '#/definitions/platform.AgentOpApprovalTimeout'
-              type: object
-      summary: 保存 agent-op 升级审批超时窗口（下个 sweep tick 生效，无需重启）
   /platform/settings/change-window:
     get:
       produces:
@@ -1494,116 +1284,6 @@ paths:
       summary: Send a pause/promote/rollback command to a Release task's Rollout
       tags:
       - runs
-  /targets/{id}/agent-ops:
-    get:
-      description: Paged ledger listing (newest first) — the console's per-target
-        operation history.
-      parameters:
-      - description: Target ID (UUID)
-        in: path
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/common.Envelope'
-      summary: List agent ops of a target
-      tags:
-      - agent-ops
-  /targets/{id}/install:
-    post:
-      description: Records an agent_ops entry (queued) carrying the runner version
-        from the package-versions matrix; execution is the Runner's job (§9.9).
-      parameters:
-      - description: Target ID (UUID)
-        in: path
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "202":
-          description: Accepted
-          schema:
-            $ref: '#/definitions/common.Envelope'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/common.Envelope'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/common.Envelope'
-      summary: Queue a runner install on the target
-      tags:
-      - targets
-  /targets/{id}/join-bundle:
-    post:
-      description: Returns gatewayUrl / apiBaseUrl / caPem / caFingerprint (RFC7469
-        SPKI SHA256) / per-target one-time enrollToken (ADR-0002). Consumed on a trusted
-        channel (operator session or provisioning pipeline), never by the target itself.
-        501 when the hub lacks HUB_PUBLIC_URL or a readable TLS CA.
-      parameters:
-      - description: Target ID (UUID)
-        in: path
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/common.Envelope'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/common.Envelope'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/common.Envelope'
-        "501":
-          description: Not Implemented
-          schema:
-            $ref: '#/definitions/common.Envelope'
-      summary: Issue a runner install bundle for the target
-      tags:
-      - targets
-  /targets/{id}/upgrade:
-    post:
-      description: Records an agent_ops entry (queued) carrying the runner version
-        from the package-versions matrix; execution is the Runner's job (§9.9).
-      parameters:
-      - description: Target ID (UUID)
-        in: path
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "202":
-          description: Accepted
-          schema:
-            $ref: '#/definitions/common.Envelope'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/common.Envelope'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/common.Envelope'
-      summary: Queue a runner upgrade on the target
-      tags:
-      - targets
 securityDefinitions:
   BearerAuth:
     in: header

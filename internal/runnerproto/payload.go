@@ -122,68 +122,18 @@ type CancelPipelineRunPayload struct {
 	Operator string `json:"operator,omitempty"`
 }
 
-// AgentOpDispatchPayload is the Hub -> Runner envelope carried by
-// MessageAgentOp. OpID identifies the hub-side agent_ops ledger row the
-// Runner's status/log reports must reference. Detail carries the op argument
-// verbatim (the command or script for exec). Kubeconfig is set only for
-// kubeconfig-access environments.
-type AgentOpDispatchPayload struct {
-	OpID       string `json:"opID"`
-	TargetID   string `json:"targetID"`
-	EnvID      string `json:"envID,omitempty"`
-	OpType     string `json:"opType"` // exec (install/upgrade dispatch is deferred to the bootstrap flow)
-	Detail     string `json:"detail"`
-	Namespace  string `json:"namespace,omitempty"` // where the op's Job runs; hub supplies the environment namespace
-	Kubeconfig []byte `json:"kubeconfig,omitempty"`
-}
-
-// AgentOpStatusPayload is the Runner -> Hub envelope carried by
-// MessageAgentOpStatus: one lifecycle transition of a dispatched op.
-type AgentOpStatusPayload struct {
-	OpID    string `json:"opID"`
-	Status  string `json:"status"` // running | succeeded | failed
-	Message string `json:"message,omitempty"`
-}
-
-// AgentInfoPayload is the Runner -> Hub envelope carried by MessageAgentInfo:
-// a one-shot self-identification frame sent immediately after every successful
-// (re)connect. The hub uses it to persist targets.agent_version / last_seen_at
-// and to reconcile a pending upgrade op.
-type AgentInfoPayload struct {
-	AgentVersion string   `json:"agentVersion"`
-	OS           string   `json:"os"`
-	Arch         string   `json:"arch"`
-	Capabilities []string `json:"capabilities,omitempty"`
-	TargetName   string   `json:"targetName,omitempty"`
-	GoVersion    string   `json:"goVersion,omitempty"`
-}
-
-// AgentOpLogPayload is the Runner -> Hub envelope carried by MessageAgentOpLog:
-// one streamed output chunk of a running op.
-type AgentOpLogPayload struct {
-	OpID   string `json:"opID"`
-	Stream string `json:"stream,omitempty"` // stdout | stderr
-	Chunk  string `json:"chunk"`
-}
-
 // CredentialRotatePayload is the Hub -> Runner envelope carried by
-// MessageCredentialRotate. Credential is the plaintext replacement for the
-// runner's per-target gateway credential — same trust model as
-// ApplyPipelineRunPayload.RunToken: the frame rides a TLS-authenticated WS
-// session, and the hub has already swapped the value into the targets row
-// (previous value parked in credential_prev as the grace column).
+// MessageCredentialRotate (WS-track infrastructure, RUNNER-INHUB ruling-2
+// follow-up). Credential is the plaintext replacement; Fingerprint is the
+// sha256 prefix the ack echoes back.
 type CredentialRotatePayload struct {
-	Credential string `json:"credential"`
-	// Fingerprint is the sha256 hex prefix (16 chars) of Credential. The
-	// Runner echoes it back in CredentialAckPayload; the hub clears the
-	// grace column only when the echo matches the value it sent last.
+	Credential  string `json:"credential"`
 	Fingerprint string `json:"fingerprint"`
 }
 
 // CredentialAckPayload is the Runner -> Hub envelope carried by
 // MessageCredentialAck: confirmation that the newest rotated credential was
-// persisted to the runner's credential file. Fingerprint must match the
-// hub's last-sent rotation for that target; a mismatched ack is ignored.
+// persisted, letting the hub clear the grace column.
 type CredentialAckPayload struct {
 	Fingerprint string `json:"fingerprint"`
 }

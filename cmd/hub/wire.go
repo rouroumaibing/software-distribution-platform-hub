@@ -20,8 +20,6 @@ import (
 	runrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/repository"
 	runsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/service"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runtoken"
-	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
-	targetsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/service"
 
 	artifactsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/artifact/service"
 	artifactstorage "github.com/rouroumaibing/software-distribution-platform-hub/internal/artifact/storage"
@@ -326,80 +324,13 @@ func wireRetentionGC(ctx context.Context, cfg *config.Config, gdb *gorm.DB) *ret
 	return gc
 }
 
-// dispatchHandoffTimeout bounds how long an op may stay in `dispatched`
 // (claimed, payload handed to the pull track) without the Runner's running
 // report. The Runner reports running within ~1s of a claim, so only a lost
 // claim response or a Runner dying mid-handoff lands here; the op fails
 // visibly instead of hanging forever.
-const dispatchHandoffTimeout = 5 * time.Minute
-
-// queuedClaimTimeout bounds how long a claimable op may stay queued while its
-// target is online. A live runner claims within one claim poll, so a
-// still-queued op past this window means the runner never claims (old runner
-// without the agent_op claim route) — the queued sweep fails it explicitly
-// instead of letting it hang forever. Offline targets never reach this sweep:
-// their ops wait for the reconnect drain by design.
-const queuedClaimTimeout = 10 * time.Minute
-
 // targetHeartbeatFreshness is the online-probe freshness bound; mirrors the
 // environment test report's heartbeat freshness semantics.
 const targetHeartbeatFreshness = 5 * time.Minute
-
-// agentOpApprovalWindow resolves the approval-timeout sweep window from the
-// platform settings KV on every call — a UI change takes effect within one
-// sweep tick without a restart. Fail-open: any read failure falls back to the
-// 24h default instead of stalling the sweep (窗口挡的是审批停滞，不是不可逆
-// 事故；与 changeWindowGuard 的 fail-open 同型).
-func agentOpApprovalWindow(store platform.SettingStore) time.Duration {
-	d, err := platform.LoadAgentOpApprovalTimeout(store)
-	if err != nil {
-		applog.Infof("agentop: approval timeout setting read failed, using default: %v", err)
-		return platform.DefaultAgentOpApprovalTimeout
-	}
-	return d
-}
-
-// wireAgentOpReconciliation runs the best-effort timeout sweeps for the agent
-// operation ledger: queued (claim never taken on an online target), claim
-// handoff (dispatched), upgrade (running), approval (pending_approval).
-func wireAgentOpReconciliation(ctx context.Context, agentOpSvc *targetsvc.AgentOpService, targetSvc *targetsvc.TargetService, settingStore platform.SettingStore, sweepGate func() bool) {
-	probe := func(targetID uuid.UUID) (bool, string) {
-		tg, err := targetSvc.Get(targetID)
-		if err != nil || tg == nil {
-			return false, ""
-		}
-		online := tg.Status == targetmodels.TargetStatusOnline &&
-			tg.LastHeartbeatAt != nil && time.Since(*tg.LastHeartbeatAt) < targetHeartbeatFreshness
-		return online, tg.AgentVersion
-	}
-	agentOpSvc.SetOnlineProbe(probe)
-	go func() {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if sweepGate != nil && !sweepGate() {
-					continue // standby 实例静默跳过，接管后自动恢复
-				}
-				if err := agentOpSvc.SweepQueuedTimeouts(ctx, queuedClaimTimeout); err != nil {
-					applog.Infof("agentop: queued timeout sweep: %v", err)
-				}
-				if err := agentOpSvc.SweepDispatchTimeouts(ctx, dispatchHandoffTimeout); err != nil {
-					applog.Infof("agentop: dispatch timeout sweep: %v", err)
-				}
-				if err := agentOpSvc.SweepUpgradeTimeouts(ctx, 15*time.Minute); err != nil {
-					applog.Infof("agentop: upgrade timeout sweep: %v", err)
-				}
-				if err := agentOpSvc.SweepApprovalTimeouts(ctx, agentOpApprovalWindow(settingStore)); err != nil {
-					applog.Infof("agentop: approval timeout sweep: %v", err)
-				}
-			}
-		}
-	}()
-}
 
 // changeWindowGuard reads platform settings on every trigger so a window
 // change takes effect without a restart. A read failure is fail-open: this

@@ -280,11 +280,7 @@ func main() {
 	variableGroupRepo := componentrepo.NewVariableGroupRepository(gdb)
 	variableGroupSvc := componentsvc.NewVariableGroupService(variableGroupRepo)
 	targetSvc := targetsvc.NewTargetService(targetRepo)
-	// §9.9 / §9.5 agent operation ledger（exec / install / upgrade）：hub 负责
-	// 校验 + 记账 + 出 202 句柄，执行归 Runner（hub 无 client-go）。
-	agentOpSvc := targetsvc.NewAgentOpService(targetrepo.NewAgentOpRepository(gdb))
 	envSvc := envsvc.NewEnvironmentService(envRepo, targetRepo, componentConfigRepo)
-	envSvc.SetAgentOpStore(agentOpSvc)
 	credSvc := credsvc.NewCredentialService(credRepo)
 	envGroupSvc := envgroupsvc.NewEnvironmentGroupService(envGroupRepo)
 	// versionSvc 是流水线定义历史的**唯一写者**：pipelines.version 的自增与
@@ -323,36 +319,6 @@ func main() {
 	if rot := cfg.GatewayCredentialRotation; rot > 0 {
 		go gw.RunCredentialRotation(ctx, rot)
 	}
-
-	// --- agent op 全链路（§9.5 / §9.9，UNIMPLEMENTED-MODULES-PLAN §16.5）------
-	// 派发器把 queued 的 exec op 组装成 wire payload 推到目标 runner 连接上
-	// （kubeconfig-access 环境在这里解密凭据随 payload 下发）；install/upgrade
-	// 留守 queued（bootstrap 流程属独立特性，见 dispatcher 文件头裁定）。
-	// opStream 是 SSE 扇出源：状态/日志事件由下方两个 gateway 回调驱动。
-	opStream := targetsvc.NewOpStream()
-	agentOpSvc.SetNotifier(gw)
-	agentOpSvc.SetPayloadAssembler(&agentOpPayloadAssembler{envRepo: envRepo, credRepo: credRepo})
-	agentOpSvc.SetStream(opStream)
-	gw.SetAgentOpStatusHandler(func(ctx context.Context, targetID uuid.UUID, payload *runnerapi.AgentOpStatusPayload) {
-		opID, err := uuid.Parse(payload.OpID)
-		if err != nil {
-			applog.Infof("gateway: agent op status bad op id %q: %v", payload.OpID, err)
-			return
-		}
-		if _, err := agentOpSvc.ApplyStatus(ctx, opID, payload.Status, payload.Message); err != nil {
-			applog.Infof("gateway: agent op status apply failed (op %s → %s): %v", payload.OpID, payload.Status, err)
-		}
-	})
-	gw.SetAgentOpLogHandler(func(ctx context.Context, targetID uuid.UUID, payload *runnerapi.AgentOpLogPayload) {
-		opID, err := uuid.Parse(payload.OpID)
-		if err != nil {
-			applog.Infof("gateway: agent op log bad op id %q: %v", payload.OpID, err)
-			return
-		}
-		if _, err := agentOpSvc.AppendLog(ctx, opID, payload.Stream, payload.Chunk); err != nil {
-			applog.Infof("gateway: agent op log append failed (op %s): %v", payload.OpID, err)
-		}
-	})
 
 	// run service needs the gateway to dispatch work; the gateway calls back
 	// into the run service when Runner status arrives (run defines a Dispatcher
@@ -506,35 +472,7 @@ func main() {
 		for _, j := range jobs {
 			out = append(out, gateway.ClaimedJob{JobID: j.JobID, PipelineRunID: j.PipelineRunID, Kind: j.Kind, Payload: j.Payload})
 		}
-		ops, err := agentOpSvc.ClaimForTarget(ctx, targetID)
-		if err != nil {
-			return out, nil // agent-op claim 失败不拖垮 job claim；下轮重灌再领
-		}
-		for _, op := range ops {
-			out = append(out, gateway.ClaimedJob{JobID: op.OpID, Kind: gateway.ClaimKindAgentOp, Payload: op.Payload})
-		}
 		return out, nil
-	})
-	// 身份帧（RUNNER-REFLUX-SPEC §5 / STATUS #2）：写 targets.agent_version；
-	// 若该目标存在 running 的 upgrade op 且上报版本与目标一致 → 对账到 succeeded
-	// （INSTALL-UPGRADE-EXECUTOR-DESIGN §2.2，WS 中断是升级的预期行为，对账在 hub）。
-	gw.SetAgentInfoHandler(func(ctx context.Context, targetID uuid.UUID, payload *runnerapi.AgentInfoPayload) {
-		if payload.TargetName != "" {
-			tg, err := targetSvc.Get(targetID)
-			if err == nil && tg.Name != payload.TargetName {
-				applog.Infof("gateway: agent info target mismatch (conn=%s payload=%s) — frame ignored", tg.Name, payload.TargetName)
-				return
-			}
-		}
-		if err := targetSvc.RecordAgentInfo(targetID, payload.AgentVersion, payload.OS, payload.Arch, payload.GoVersion); err != nil {
-			applog.Infof("gateway: agent info persist failed for target %s: %v", targetID, err)
-			return
-		}
-		if payload.AgentVersion != "" {
-			if err := agentOpSvc.ReconcileUpgrade(targetID, payload.AgentVersion); err != nil {
-				applog.Infof("gateway: upgrade reconcile failed for target %s (version %s): %v", targetID, payload.AgentVersion, err)
-			}
-		}
 	})
 	gw.SetStatusHandler(func(ctx context.Context, targetID uuid.UUID, payload *runnerapi.StatusUpdatePayload) {
 		_ = runSvc.ApplyStatus(ctx, targetID, payload)
@@ -560,12 +498,7 @@ func main() {
 		if err := runSvc.DrainTarget(ctx, targetID); err != nil {
 			applog.Infof("gateway: drain failed for target %s: %v", targetID, err)
 		}
-		if err := agentOpSvc.ReconcileInstall(targetID); err != nil {
-			applog.Infof("gateway: install reconcile failed for target %s: %v", targetID, err)
-		}
 	})
-	// upgrade/install/approval timeout sweeps for the agent-op ledger.
-	wireAgentOpReconciliation(ctx, agentOpSvc, targetSvc, settingStore, coordGate(coord))
 
 	// Background reaper physically deletes expired role bindings (§7.4).
 	go reaper.Run(ctx, cfg.BindingReapInterval)
@@ -585,22 +518,12 @@ func main() {
 	configVersionHandler := componenthandler.NewConfigVersionHandler(configSnapshotSvc)
 	variableGroupHandler := componenthandler.NewVariableGroupHandler(variableGroupSvc)
 	targetHandler := targethandler.NewTargetHandler(targetSvc)
-	// 接入编排（§9.9）：install/upgrade 取版本矩阵里的 runner 版本。
-	targetHandler.SetAgentOps(agentOpSvc, cfg.PackageVersionRunner)
 	// Target liveness convergence: flips online targets whose WS heartbeat
 	// went silent offline. Clean disconnects already flip via Heartbeat(false)
 	// in the gateway teardown; this loop covers half-open connections, runner
 	// crashes and partitions where nobody calls Heartbeat. 60s = 4 missed
 	// heartbeats (runner ticks every 15s).
 	go targetsvc.RunTargetLiveness(ctx, targetRepo, 30*time.Second, 60*time.Second)
-	// 安装引导（ADR-0002）：配置了对外地址才启用 join-bundle，否则端点 501。
-	if cfg.PublicURL != "" {
-		targetHandler.SetJoinBundle(targetsvc.NewJoinBundleIssuer(
-			targetSvc, cfg.PublicURL, cfg.TLSCAFile, cfg.TLSCertFile, cfg.PackageVersionRunner))
-		applog.Infof("hub: join-bundle endpoint enabled (public URL %s)", cfg.PublicURL)
-	}
-	// agent op 台账读侧：轮询 / 列表 / SSE 流式（§16.5）。
-	agentOpHandler := targethandler.NewAgentOpHandler(agentOpSvc)
 	envHandler := envhandler.NewEnvironmentHandler(envSvc)
 	credHandler := credhandler.NewCredentialHandler(credSvc)
 	envGroupHandler := envgrouphandler.NewEnvironmentGroupHandler(envGroupSvc)
@@ -772,7 +695,6 @@ func main() {
 		{Method: http.MethodPut, Path: "/api/v1/environments/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
 		{Method: http.MethodDelete, Path: "/api/v1/environments/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
 		{Method: http.MethodPost, Path: "/api/v1/environments/:id/test", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodPost, Path: "/api/v1/environments/:id/exec", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
 		{Method: http.MethodPost, Path: "/api/v1/credentials", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
 		{Method: http.MethodPut, Path: "/api/v1/credentials/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
 		{Method: http.MethodDelete, Path: "/api/v1/credentials/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
@@ -837,7 +759,6 @@ func main() {
 	// permission check in this M1 wiring.
 	orgHandler.RegisterRoutes(api)
 	targetHandler.RegisterRoutes(api)
-	agentOpHandler.RegisterRoutes(api)
 	catalogHandler.RegisterRoutes(api)
 	componentHandler.RegisterRoutes(api)
 	variableGroupHandler.RegisterRoutes(api)
@@ -878,8 +799,6 @@ func main() {
 	platformHandler := platform.NewHandler(platformSettingStore)
 	platformGroup.GET("/platform/settings/change-window", platformHandler.GetChangeWindow)
 	platformGroup.PUT("/platform/settings/change-window", platformHandler.PutChangeWindow)
-	platformGroup.GET("/platform/settings/agent-op-approval-timeout", platformHandler.GetAgentOpApprovalTimeout)
-	platformGroup.PUT("/platform/settings/agent-op-approval-timeout", platformHandler.PutAgentOpApprovalTimeout)
 	platformGroup.GET("/platform/settings/object-storage", objectStoreHandler.Get)
 	platformGroup.PUT("/platform/settings/object-storage", objectStoreHandler.Put)
 	platformGroup.POST("/platform/settings/object-storage/test", objectStoreHandler.Test)
@@ -935,13 +854,6 @@ func main() {
 	auditGroup := api.Group("/")
 	auditGroup.Use(middleware.RequireAuditAccess(bindingSvc, bindingSvc))
 	permhandler.NewAuditLogHandler(auditRepo).RegisterRoutes(auditGroup)
-	// B4 平台自升级审批流：upgrade op 入审批闸，
-	// 审批/拒绝是平台级运维动作，要求持有 ops:manage（种子 admin 已含）。
-	// 读侧（GET /agent-ops 列表、GET /targets/:id/agent-ops、台账 SSE）挂在
-	// 裸 api（与既有 agentOpHandler.RegisterRoutes 一致）；写侧审批动作挂本组。
-	agentOpApprovalGroup := api.Group("/")
-	agentOpApprovalGroup.Use(middleware.RequirePlatformPermission(bindingSvc, permmodels.ActionOpsManage))
-	agentOpHandler.RegisterApprovalRoutes(agentOpApprovalGroup)
 	userInfoHandler.RegisterRoutes(api)
 	searchHandler.RegisterRoutes(api)
 	// §9.10 版本矩阵（CM package-versions → env → 只读端点）。
@@ -1103,7 +1015,7 @@ func main() {
 		applog.Infof("hub: swagger UI enabled at %s/swagger/index.html", cfg.Addr)
 	}
 
-	// 守卫组（scoped / platformGroup / auditGroup / agentOpApprovalGroup）的
+	// 守卫组（scoped / platformGroup / auditGroup）的
 	// 全部非安全方法路由模板——各组自带权限中间件（wrap 两段链 /
 	// RequirePlatformPermission / RequireAuditAccess / ops:manage），不经
 	// DomainWriteGuard 规则表。census 反向断言保证每个条目真实存在于引擎，
@@ -1134,7 +1046,6 @@ func main() {
 		{Method: http.MethodPost, Path: "/api/v1/components/:id/variable-group-bindings"},
 		// —— platformGroup：平台设置 / 权限管理面（RequirePlatformPermission user:manage）
 		{Method: http.MethodPut, Path: "/api/v1/platform/settings/change-window"},
-		{Method: http.MethodPut, Path: "/api/v1/platform/settings/agent-op-approval-timeout"},
 		{Method: http.MethodPut, Path: "/api/v1/platform/settings/object-storage"},
 		{Method: http.MethodPost, Path: "/api/v1/platform/settings/object-storage/test"},
 		{Method: http.MethodPost, Path: "/api/v1/components/:id/role-bindings"},
@@ -1180,9 +1091,6 @@ func main() {
 		{Method: http.MethodDelete, Path: "/api/v1/cluster-permissions/:id"},
 		// coordination drain 条件挂载（coord 未启用时引擎上无此路由，登记也须
 		// 条件化——census 双向断言会抓无条件登记造成的 dangling），见下方 append。
-		// —— agentOpApprovalGroup：自升级审批（RequirePlatformPermission ops:manage）
-		{Method: http.MethodPost, Path: "/api/v1/agent-ops/:id/approve"},
-		{Method: http.MethodPost, Path: "/api/v1/agent-ops/:id/reject"},
 	}
 	if coord != nil {
 		// 与上方 `if coord != nil` 的 AdminHandler 挂载点保持同一条件。

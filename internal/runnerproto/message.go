@@ -25,16 +25,9 @@ const (
 	// are pulled via POST {gateway path}/claims — this frame carries no data
 	// and is safe to lose (the claim poller bounds the resulting delay).
 	MessageNotifyJobs MessageType = "notify_jobs"
-	// MessageAgentOp dispatches one agent operation to the Runner.
-	MessageAgentOp MessageType = "agent_op"
 	// MessageCredentialRotate is the per-target gateway credential rotation
-	// frame: the hub mints a fresh credential, swaps it into the targets row
-	// (previous value parked in credential_prev as the grace column) and
-	// pushes it over this already-authenticated frame. The Runner persists it
-	// and answers with MessageCredentialAck; the hub clears the grace column
-	// only on a matching fingerprint. Losing the frame is recoverable — the
-	// next reconnect authenticates against the grace column and the rotation
-	// repeats (RUNNER-ENROLL-ONLY-2026-12-16 §1).
+	// push (WS-track infrastructure; retired with the gateway in the
+	// RUNNER-INHUB ruling-2 follow-up).
 	MessageCredentialRotate MessageType = "credential_rotate"
 
 	// Runner -> Hub
@@ -42,16 +35,8 @@ const (
 	MessageLogChunk     MessageType = "log_chunk"
 	MessageHeartbeat    MessageType = "heartbeat"
 	// MessageCredentialAck confirms the Runner persisted the newest rotated
-	// credential; Fingerprint echoes the hash prefix of the applied value so
-	// a stale/late ack can never clear the wrong grace column entry.
+	// credential (echoes the fingerprint). WS-track infrastructure.
 	MessageCredentialAck MessageType = "credential_ack"
-	// MessageAgentOpStatus reports a lifecycle transition of a dispatched op.
-	MessageAgentOpStatus MessageType = "agent_op_status"
-	// MessageAgentOpLog streams one output chunk produced by an agent op.
-	MessageAgentOpLog MessageType = "agent_op_log"
-	// MessageAgentInfo is the one-shot identity frame the Runner sends on
-	// every (re)connect.
-	MessageAgentInfo MessageType = "agent_info"
 )
 
 // Message is the envelope for every frame on the connection: a typed

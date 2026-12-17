@@ -41,23 +41,10 @@ type StatusHandler func(ctx context.Context, targetID uuid.UUID, payload *runner
 // self-reported TargetID (which carries the target name and is advisory).
 type LogHandler func(ctx context.Context, targetID uuid.UUID, payload *runnerapi.LogChunkPayload)
 
-// AgentOpStatusHandler is invoked for every agent_op_status relayed from a
-// Runner (§9.5 / §9.9 op lifecycle reports).
-type AgentOpStatusHandler func(ctx context.Context, targetID uuid.UUID, payload *runnerapi.AgentOpStatusPayload)
-
-// AgentOpLogHandler is invoked for every agent_op_log relayed from a Runner.
-type AgentOpLogHandler func(ctx context.Context, targetID uuid.UUID, payload *runnerapi.AgentOpLogPayload)
-
 // ConnectHandler is invoked once a Runner has registered and been marked
 // online, so the caller can redeliver any work enqueued while the target was
 // offline (e.g. pending dispatch jobs).
 type ConnectHandler func(ctx context.Context, targetID uuid.UUID)
-
-// AgentInfoHandler is invoked for the one-shot agent_info identity frame the
-// Runner sends right after every (re)connect (RUNNER-REFLUX-SPEC §5).
-// targetID is the connection-resolved UUID — authoritative; a payload
-// TargetName mismatch is audited and the frame ignored (anti-spoofing).
-type AgentInfoHandler func(ctx context.Context, targetID uuid.UUID, payload *runnerapi.AgentInfoPayload)
 
 // WSIdentityMode selects how ServeWS resolves the Runner identity from the
 // Bearer header. Auto keeps the detection order for compatibility (enroll
@@ -91,10 +78,7 @@ type HubServer struct {
 	claimH   ClaimHandler
 	connectH ConnectHandler
 	// agent op lifecycle reports (§9.5 / §9.9, UNIMPLEMENTED-MODULES-PLAN §16.5)
-	opStatusH AgentOpStatusHandler
-	opLogH    AgentOpLogHandler
 	// identity frame (RUNNER-REFLUX-SPEC §5)
-	agentInfoH AgentInfoHandler
 	// targetNames tracks each connection's resolved target name so the
 	// per-target connection gauge can be cleared on disconnect.
 	targetNames map[uuid.UUID]string
@@ -144,16 +128,6 @@ func (h *HubServer) SetLogHandler(fn LogHandler) { h.logH = fn }
 
 // SetConnectHandler registers the callback invoked when a Runner connects.
 func (h *HubServer) SetConnectHandler(fn ConnectHandler) { h.connectH = fn }
-
-// SetAgentOpStatusHandler registers the callback for Runner op status reports.
-func (h *HubServer) SetAgentOpStatusHandler(fn AgentOpStatusHandler) { h.opStatusH = fn }
-
-// SetAgentOpLogHandler registers the callback for Runner op log chunks.
-func (h *HubServer) SetAgentOpLogHandler(fn AgentOpLogHandler) { h.opLogH = fn }
-
-// SetAgentInfoHandler registers the callback for the runner identity frame
-// (RUNNER-REFLUX-SPEC §5: agent_version → targets table + upgrade 对账).
-func (h *HubServer) SetAgentInfoHandler(fn AgentInfoHandler) { h.agentInfoH = fn }
 
 // ServeWS is the gin handler mounted at the gateway path. It authenticates
 // the Runner, registers the connection, marks the target online, then reads
@@ -395,45 +369,6 @@ func (h *HubServer) readLoop(ctx context.Context, targetID, instanceID uuid.UUID
 		case runnerapi.MessageHeartbeat:
 			_ = h.targetSvc.Heartbeat(targetID, true)
 			_ = h.targetSvc.TouchInstanceHeartbeat(instanceID)
-		case runnerapi.MessageAgentOpStatus:
-			var p runnerapi.AgentOpStatusPayload
-			if err := json.Unmarshal(msg.Payload, &p); err != nil {
-				applog.Infof("gateway: agent op status decode failed: %v", err)
-				continue
-			}
-			if h.opStatusH != nil {
-				h.opStatusH(ctx, targetID, &p)
-			}
-		case runnerapi.MessageAgentOpLog:
-			var p runnerapi.AgentOpLogPayload
-			if err := json.Unmarshal(msg.Payload, &p); err != nil {
-				applog.Infof("gateway: agent op log decode failed: %v", err)
-				continue
-			}
-			if h.opLogH != nil {
-				h.opLogH(ctx, targetID, &p)
-			}
-		case runnerapi.MessageAgentInfo:
-			var p runnerapi.AgentInfoPayload
-			if err := json.Unmarshal(msg.Payload, &p); err != nil {
-				applog.Infof("gateway: agent info decode failed: %v", err)
-				continue
-			}
-			if h.agentInfoH != nil {
-				h.agentInfoH(ctx, targetID, &p)
-			}
-		case runnerapi.MessageCredentialAck:
-			var p runnerapi.CredentialAckPayload
-			if err := json.Unmarshal(msg.Payload, &p); err != nil {
-				applog.Infof("gateway: credential ack decode failed: %v", err)
-				continue
-			}
-			// ClearPrevInstanceCredential pairs the ack fingerprint against
-			// the parked grace value itself, so a stale ack for an older
-			// rotation is a no-op rather than a premature grace-window close.
-			if err := h.targetSvc.ClearPrevInstanceCredential(instanceID, p.Fingerprint); err != nil {
-				applog.Infof("gateway: clear credential grace for instance %s failed: %v", instanceID, err)
-			}
 		default:
 			applog.Infof("gateway: target %s unhandled message type %q", targetID, msg.Type)
 		}
