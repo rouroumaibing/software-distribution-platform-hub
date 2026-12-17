@@ -109,41 +109,24 @@ func (s *PipelineRunService) CancelRun(ctx context.Context, runID uuid.UUID, ope
 		return ErrRunTerminal
 	}
 
-	// HUB-CONTROL-PLANE: the executor track has no runner to relay cancel to.
-	// Retire any active segment row so it cannot be re-launched/reaped, then
-	// make Cancelled the hub-owned terminal phase. Physical Job cleanup stays
-	// with the executor's terminal cleanup / TTL backstop.
-	if s.execEnabled {
-		// Stop any in-progress canary polling for this run.
-		s.StopRollouts(runID)
-		active, err := s.dispatchRepo.ListActiveApplyByRun(runID)
-		if err != nil {
-			return fmt.Errorf("cancel: list active segments for run %s: %w", runID, err)
-		}
-		for i := range active {
-			if err := s.dispatchRepo.MarkDead(active[i].ID, "cancelled by "+operator); err != nil {
-				applog.Warnf("run: retire segment %s on cancel: %v", active[i].ID, err)
-			}
-		}
-		if err := s.setRunPhase(run, runnerapi.PipelineRunCancelled, "cancelled by "+operator); err != nil {
-			return err
-		}
-		return nil
+	// The executor track has no runner to relay cancel to. Retire any active
+	// segment row so it cannot be re-launched/reaped, then make Cancelled the
+	// hub-owned terminal phase. Physical Job cleanup stays with the executor's
+	// terminal cleanup / TTL backstop.
+	// Stop any in-progress canary polling for this run.
+	s.StopRollouts(runID)
+	active, err := s.dispatchRepo.ListActiveApplyByRun(runID)
+	if err != nil {
+		return fmt.Errorf("cancel: list active segments for run %s: %w", runID, err)
 	}
-
-	payload := &runnerapi.CancelPipelineRunPayload{
-		PipelineRunName: run.CRName,
-		Namespace:       run.CRNamespace,
-		Operator:        operator,
+	for i := range active {
+		if err := s.dispatchRepo.MarkDead(active[i].ID, "cancelled by "+operator); err != nil {
+			applog.Warnf("run: retire segment %s on cancel: %v", active[i].ID, err)
+		}
 	}
-	// Durable queue: the cancel intent survives this replica not holding the
-	// target's WebSocket; the connection-owning replica's pump delivers it.
-	// The cancel annotation on the PipelineRun CR is idempotent, so even a
-	// re-delivered cancel is a harmless rewrite.
-	if err := s.enqueueControlJob(ctx, run, models.DispatchKindCancel, payload); err != nil {
+	if err := s.setRunPhase(run, runnerapi.PipelineRunCancelled, "cancelled by "+operator); err != nil {
 		return err
 	}
-	applog.Infof("run: cancel dispatched for run %s by %s", runID, operator)
 	return nil
 }
 
@@ -166,113 +149,53 @@ func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, tas
 		return fmt.Errorf("task %q is not part of run %s: %w", taskName, runID, err)
 	}
 
-	// HUB-CONTROL-PLANE: the executor track reruns by resetting hub task rows
-	// and enqueueing one resume segment; no TaskRun CR is deleted/rebuilt.
-	if s.execEnabled {
-		// A rerun rebuilds task rows; retire any rollout pollers from the old
-		// generation so a stale canary cannot write onto revived tasks.
-		s.StopRollouts(runID)
-		apply, aerr := s.latestApply(runID)
-		if aerr != nil {
-			return aerr
-		}
-		blocked := rerunClosure(&apply.Spec, taskName)
-		rows, terr := s.taskRepo.ListByPipelineRunID(runID)
-		if terr != nil {
-			return fmt.Errorf("rerun: list task runs: %w", terr)
-		}
-		resume := make([]string, 0, len(rows))
-		for i := range rows {
-			row := &rows[i]
-			switch {
-			case blocked[row.TaskName]:
-				row.Phase = runnerapi.TaskRunPending
-				row.Message = "rerun requested by " + operator
-				if row.TaskName == taskName {
-					row.RetryCount++
-				}
-				if uerr := s.taskRepo.Upsert(row); uerr != nil {
-					return fmt.Errorf("rerun: reset task %s: %w", row.TaskName, uerr)
-				}
-			case row.Phase == runnerapi.TaskRunSucceeded:
-				resume = append(resume, row.TaskName)
+	// The executor track reruns by resetting hub task rows and enqueueing one
+	// resume segment; no TaskRun CR is deleted/rebuilt.
+	// A rerun rebuilds task rows; retire any rollout pollers from the old
+	// generation so a stale canary cannot write onto revived tasks.
+	s.StopRollouts(runID)
+	apply, aerr := s.latestApply(runID)
+	if aerr != nil {
+		return aerr
+	}
+	blocked := rerunClosure(&apply.Spec, taskName)
+	rows, terr := s.taskRepo.ListByPipelineRunID(runID)
+	if terr != nil {
+		return fmt.Errorf("rerun: list task runs: %w", terr)
+	}
+	resume := make([]string, 0, len(rows))
+	for i := range rows {
+		row := &rows[i]
+		switch {
+		case blocked[row.TaskName]:
+			row.Phase = runnerapi.TaskRunPending
+			row.Message = "rerun requested by " + operator
+			if row.TaskName == taskName {
+				row.RetryCount++
 			}
-		}
-		active, lerr := s.dispatchRepo.ListActiveApplyByRun(runID)
-		if lerr != nil {
-			return fmt.Errorf("rerun: list active segments: %w", lerr)
-		}
-		for i := range active {
-			_ = s.dispatchRepo.MarkDead(active[i].ID, "superseded by rerun of "+taskName)
-		}
-		if perr := s.setRunPhase(run, runnerapi.PipelineRunRunning, "rerun requested by "+operator); perr != nil {
-			return perr
-		}
-		if eerr := s.enqueueSegment(run, apply, resume); eerr != nil {
-			return eerr
-		}
-		if s.generationStore != nil {
-			_ = s.generationStore.MarkAwaitingGeneration(runID, taskName, operator)
-		}
-		return nil
-	}
-
-	// D4: revive the terminal run so the rebuilt TaskRun's status frames are
-	// no longer absorbed by the terminal-state guard (ApplyStatusFrame n==0
-	// skips the whole Tasks loop). CAS on the terminal phases mirrors the
-	// runner's applyRerunReviveIntent (Failed/Succeeded → Running); rows:0 means
-	// a concurrent rerun/Cancel already moved the run — surface a 409 rather
-	// than dispatching a rerun whose frames would be dropped.
-	if cas, ok := s.repo.(phaseCASStore); ok {
-		n, uerr := cas.TransitionPhase(runID,
-			[]string{string(runnerapi.PipelineRunFailed), string(runnerapi.PipelineRunSucceeded)},
-			runnerapi.PipelineRunRunning, "rerun requested by "+operator, nil)
-		if uerr != nil {
-			return fmt.Errorf("revive run %s for rerun: %w", runID, uerr)
-		}
-		if n == 0 {
-			return common.DomainErrorWithReasons(common.KindRun, http.StatusConflict, 5,
-				"run phase changed concurrently; retry the rerun")
+			if uerr := s.taskRepo.Upsert(row); uerr != nil {
+				return fmt.Errorf("rerun: reset task %s: %w", row.TaskName, uerr)
+			}
+		case row.Phase == runnerapi.TaskRunSucceeded:
+			resume = append(resume, row.TaskName)
 		}
 	}
-
-	// D4 generation boundary: archive the outgoing generation of the target
-	// task (with operator attribution) and flag the row as awaiting a fresh
-	// CR UID. The ApplyStatus gate uses this to discard stale tail frames.
-	// Best-effort: if archiving fails, the rerun still proceeds; reflux falls
-	// back to UID-diff archiving in SaveStatus.
+	active, lerr := s.dispatchRepo.ListActiveApplyByRun(runID)
+	if lerr != nil {
+		return fmt.Errorf("rerun: list active segments: %w", lerr)
+	}
+	for i := range active {
+		_ = s.dispatchRepo.MarkDead(active[i].ID, "superseded by rerun of "+taskName)
+	}
+	if perr := s.setRunPhase(run, runnerapi.PipelineRunRunning, "rerun requested by "+operator); perr != nil {
+		return perr
+	}
+	if eerr := s.enqueueSegment(run, apply, resume); eerr != nil {
+		return eerr
+	}
 	if s.generationStore != nil {
-		if err := s.generationStore.MarkAwaitingGeneration(runID, taskName, operator); err != nil {
-			applog.Warnf("run: mark awaiting generation failed for run %s task %s: %v", runID, taskName, err)
-		}
+		_ = s.generationStore.MarkAwaitingGeneration(runID, taskName, operator)
 	}
-
-	payload := &runnerapi.RerunTaskPayload{
-		PipelineRunName: run.CRName,
-		TaskName:        taskName,
-		Operator:        operator,
-	}
-	// D6: mint a fresh per-run token so the rebuilt TaskRun does not inherit
-	// the first generation's dead/expiring token. A mint failure fails the
-	// rerun outright — no legacy fallback to the old token (there is no
-	// released runner to stay compatible with). A nil minter means "not wired"
-	// (unit-test fakes) and simply leaves the token empty.
-	if s.runTokenMinter != nil {
-		tok, err := s.runTokenMinter.Mint(runID, time.Now())
-		if err != nil {
-			return fmt.Errorf("rerun %s: mint run token: %w", runID, err)
-		}
-		payload.RunToken = tok
-	}
-	// Durable queue: rerun survives replica/connection mismatches. The
-	// runner's rerun is a single atomic delete+recreate of the target
-	// TaskRun, and re-delivery after the recreated TaskRun reports in would
-	// re-run it — the stale-dispatching reaper window makes this possible but
-	// astronomically rare; accepted (same trade-off as the apply path).
-	if err := s.enqueueControlJob(ctx, run, models.DispatchKindRerun, payload); err != nil {
-		return err
-	}
-	applog.Infof("run: task rerun dispatched for run %s task %q by %s", runID, taskName, operator)
 	return nil
 }
 

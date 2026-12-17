@@ -28,26 +28,6 @@ import (
 // reachable to accept the dispatched work.
 var ErrNoOnlineTarget = errors.New("no online target available to run this pipeline")
 
-// Dispatcher is the narrow interface the run service needs to signal work to
-// a Runner (§2.6 target state). The gateway implements it; declaring it here
-// keeps the service decoupled from the gateway package. Since the notify/claim
-// switch it carries NO payload: job specs are pulled by the Runner over HTTP
-// from the shared dispatch_jobs table, and this interface only emits the
-// best-effort "work is waiting" signal.
-type Dispatcher interface {
-	// NotifyJobs pings the Runner owning the target that dispatch jobs are
-	// waiting. Best-effort by design: ErrNoRunner / a lost frame costs only
-	// latency (the Runner's claim poller recovers), never correctness.
-	NotifyJobs(ctx context.Context, targetID uuid.UUID) error
-	// HasLocalConn reports whether the dispatcher holds a live connection for
-	// the target on THIS instance. The gateway's connection registry is
-	// per-pod state; the pending-delivery pump consults it so only the
-	// connection-owning replica emits the notify signal, and replicas
-	// without the connection skip without any database writes. Gates latency
-	// only — delivery correctness rides the HTTP claim path (§2.6).
-	HasLocalConn(targetID uuid.UUID) bool
-}
-
 // DispatchJobStore is the narrow persistence surface the run service needs for
 // the durable dispatch queue. Declared as an interface (rather than depending
 // on the concrete *repository.DispatchJobRepository) so callers and tests can
@@ -55,25 +35,9 @@ type Dispatcher interface {
 type DispatchJobStore interface {
 	Create(*models.DispatchJob) error
 	GetByID(id uuid.UUID) (*models.DispatchJob, error)
-	ListPendingByTarget(targetID uuid.UUID) ([]models.DispatchJob, error)
 	MarkDispatching(id uuid.UUID) (int64, error)
-	MarkDispatched(id uuid.UUID) error
-	// MarkPending releases a claimed job back to pending without consuming
-	// the retry budget — used when delivery failed only because the target
-	// was offline (ErrNoRunner); the reconnect drain redelivers it.
-	MarkPending(id uuid.UUID) error
 	MarkFailed(id uuid.UUID, lastErr string, nextRetryAt time.Time) error
 	MarkDead(id uuid.UUID, lastErr string) error
-	ListDueRetry(now time.Time) ([]models.DispatchJob, error)
-	// ListStaleDispatching / ListStaleDispatched feed the lost-delivery reaper:
-	// post-CAS states whose outcome is unknown (hub restart between CAS win and
-	// the terminal mark, claim response lost in transit, WS write into a dead
-	// peer). Nothing else re-examines these states; see sweepOnce.
-	ListStaleDispatching(cutoff time.Time) ([]models.DispatchJob, error)
-	ListStaleDispatched(cutoff time.Time) ([]models.DispatchJob, error)
-	// ListPending returns offline-released jobs waiting for a delivery route,
-	// oldest-first, capped at limit. Feeds the pending-delivery pump.
-	ListPending(limit int) ([]models.DispatchJob, error)
 	// LatestByRun returns the most recently created dispatch job for a run,
 	// used by Redispatch to copy the last payload for a retry.
 	LatestByRun(pipelineRunID uuid.UUID) (*models.DispatchJob, error)
@@ -273,20 +237,6 @@ type PipelineRunOptions struct {
 	RunConcurrencyLimit int
 	// SweepInterval <= 0 uses the 15s default.
 	SweepInterval time.Duration
-	// PendingDeliveryInterval is the cadence of the per-instance pending
-	// dispatch delivery pump: pending (offline-released) jobs whose target
-	// connection is held by THIS instance are delivered promptly instead of
-	// waiting for the Runner's claim poll. Needed because the gateway
-	// connection registry is per-pod state and the hub runs multi-replica:
-	// a trigger landing on a replica without the connection releases the job
-	// to pending, and only the connection-owning replica can push it.
-	// <= 0 uses the 1s default.
-	PendingDeliveryInterval time.Duration
-	// DeliveryLostTimeout bounds how long a job may sit in a post-CAS state
-	// (dispatching/dispatched) before the sweeper reclaims it as lost. 0 uses
-	// the 5m default. Runner-side apply is idempotent, so reaping and
-	// redelivering a round whose outcome was never confirmed is safe.
-	DeliveryLostTimeout time.Duration
 }
 
 // Summary renders the effective policy for the startup log.
@@ -317,7 +267,6 @@ type PipelineRunService struct {
 	stageRepo        StageStore
 	taskTemplateRepo TaskTemplateStore
 	targetSvc        TargetStore
-	dispatcher       Dispatcher
 	dispatchRepo     DispatchJobStore
 	logRepo          LogStore
 	approvalRepo     PipelineApprovalStore
@@ -334,8 +283,6 @@ type PipelineRunService struct {
 	artifactRegistry    ArtifactRegistry
 	jobServiceAccount   string
 	sweepInterval       time.Duration
-	pendingDeliverIntvl time.Duration
-	deliveryLostTimeout time.Duration
 	rolloutStore        RolloutSnapshotStore
 	// approveTx 为 nil 时（单测/未装配形态）Approve 保持旧的两段顺序写；
 	// 生产装配注入 GormApproveTxCoordinator 后，双写同事务（#4 收口）。
@@ -349,14 +296,6 @@ type PipelineRunService struct {
 	// 启用协调框架时由装配方注入 Role()==master 判断：扫描是唯一执行者
 	// 后台工作，standby 静默跳过，接管后自动恢复。
 	sweepGate func() bool
-
-	// execEnabled flips apply dispatch to the in-hub executor track
-	// (RUNNER-INHUB-EXECUTOR-2026-12-17 §3.4): enqueueDispatch stamps
-	// exec_kind on new apply jobs so the executor CAS loop claims them.
-	// False (default) keeps the legacy WS agent row shape. The wiring only
-	// sets this when the executor actually runs (cluster + image present),
-	// so a half-configured deployment never strands rows in pending.
-	execEnabled bool
 
 	// policySummary is the effective policy captured at construction time.
 	policySummary string
@@ -422,7 +361,6 @@ func NewPipelineRunServiceWithOptions(
 	stageRepo StageStore,
 	taskTemplateRepo TaskTemplateStore,
 	targetSvc TargetStore,
-	dispatcher Dispatcher,
 	dispatchRepo DispatchJobStore,
 	logRepo LogStore,
 	approvalRepo PipelineApprovalStore,
@@ -466,14 +404,6 @@ func NewPipelineRunServiceWithOptions(
 	if sweepInterval <= 0 {
 		sweepInterval = 15 * time.Second
 	}
-	pendingDeliverIntvl := opts.PendingDeliveryInterval
-	if pendingDeliverIntvl <= 0 {
-		pendingDeliverIntvl = time.Second
-	}
-	deliveryLostTimeout := opts.DeliveryLostTimeout
-	if deliveryLostTimeout <= 0 {
-		deliveryLostTimeout = 5 * time.Minute
-	}
 	s := &PipelineRunService{
 		repo:                repo,
 		taskRepo:            taskRepo,
@@ -481,14 +411,11 @@ func NewPipelineRunServiceWithOptions(
 		stageRepo:           stageRepo,
 		taskTemplateRepo:    taskTemplateRepo,
 		targetSvc:           targetSvc,
-		dispatcher:          dispatcher,
 		dispatchRepo:        dispatchRepo,
 		logRepo:             logRepo,
 		approvalRepo:        approvalRepo,
 		componentMeta:       componentMeta,
 		sweepInterval:       sweepInterval,
-		pendingDeliverIntvl: pendingDeliverIntvl,
-		deliveryLostTimeout: deliveryLostTimeout,
 		jobServiceAccount:   opts.JobServiceAccount,
 		runConcurrencyLimit: opts.RunConcurrencyLimit,
 		policySummary:       opts.Summary(),
@@ -539,14 +466,13 @@ func NewPipelineRunService(
 	stageRepo StageStore,
 	taskTemplateRepo TaskTemplateStore,
 	targetSvc TargetStore,
-	dispatcher Dispatcher,
 	dispatchRepo DispatchJobStore,
 	logRepo LogStore,
 	approvalRepo PipelineApprovalStore,
 	componentMeta ComponentMetaStore,
 ) *PipelineRunService {
 	s, err := NewPipelineRunServiceWithOptions(repo, taskRepo, pipelineRepo, stageRepo,
-		taskTemplateRepo, targetSvc, dispatcher, dispatchRepo, logRepo, approvalRepo,
+		taskTemplateRepo, targetSvc, dispatchRepo, logRepo, approvalRepo,
 		componentMeta, PipelineRunOptions{})
 	if err != nil {
 		panic(err) // unreachable: zero options enables nothing
@@ -665,9 +591,9 @@ func firstNonEmpty(vals ...string) string {
 }
 
 // createRun persists one PipelineRun + its seeded TaskRun rows, then enqueues a
-// durable dispatch job. A failed delivery (Runner offline) does NOT fail the
-// run — it stays Pending and the job is redelivered later by DrainTarget /
-// SweepPending. Only a failure to persist the run/job itself is fatal.
+// durable execution row. Only a failure to persist the run/row itself is fatal:
+// the executor claims the row on its own cadence, so run creation is decoupled
+// from cluster availability.
 func (s *PipelineRunService) createRun(pipelineID, targetID uuid.UUID, spec *runnerapi.PipelineRunSpec, ns string, paramsJSON []byte, version int, req *models.TriggerRequest) (*models.PipelineRun, error) {
 	policy, err := s.concurrencyPolicyOf(pipelineID)
 	if err != nil {
@@ -758,11 +684,10 @@ func (s *PipelineRunService) createRun(pipelineID, targetID uuid.UUID, spec *run
 		// 任务脚本经 SDP_RUN_ID 调 run 作用域上传端点，归属由本行解析。
 		RunID: run.ID.String(),
 	}
-	// Enqueue a durable dispatch job instead of dispatching inline. This
-	// decouples run creation from Runner connectivity: if the Runner is
-	// momentarily unreachable (or reconnects later), the pending job is
-	// redelivered by DrainTarget (on reconnect) and SweepPending (on
-	// backoff), and the run stays Pending rather than failing the trigger.
+	// Enqueue a durable execution row instead of launching inline. This
+	// decouples run creation from cluster availability: the executor claims the
+	// row on its own cadence (with backoff after a failed launch), and the run
+	// stays Pending rather than failing the trigger.
 	if err := s.enqueueDispatch(run.ID, targetID, apply); err != nil {
 		msg := "failed to enqueue dispatch: " + err.Error()
 		if cas, ok := s.repo.(phaseCASStore); ok {
@@ -1167,75 +1092,19 @@ func (s *PipelineRunService) Approve(ctx context.Context, pipelineID, runID uuid
 		}
 	}
 
-	// HUB-CONTROL-PLANE: on the executor track the approval decision is a
-	// hub-local state transition — there is no runner to relay it to. Record
-	// the audit row, then let the orchestrator either mark the gate Succeeded
-	// and enqueue the resume segment, or fail the whole run on rejection
-	// (ruling A). No approve control job is created on this track.
-	if s.execEnabled {
-		if s.approvalRepo != nil {
-			if perr := s.recordApprovalDecision(s.approvalRepo, runID, tr.ID, taskName, approved, approver); perr != nil {
-				return perr
-			}
-		}
-		if aerr := s.advance(ctx, runID); aerr != nil {
-			return fmt.Errorf("advance after approval for run %s: %w", runID, aerr)
-		}
-		applog.Infof("run: approval decided hub-side for run %s task %q approved=%v by %s", runID, taskName, approved, approver)
-		return nil
-	}
-
-	payload := &runnerapi.ApproveTaskPayload{
-		PipelineRunName: run.CRName,
-		TaskName:        taskName,
-		Approver:        approver,
-		Rejected:        !approved,
-	}
-	// The decision rides the durable dispatch queue: enqueueing IS the
-	// acceptance point. A command landing on a connection-less replica waits
-	// in Postgres and the connection-owning replica's pump delivers it, so
-	// there is no ErrRunnerOffline path left to lose a decision to.
-	raw, merr := json.Marshal(payload)
-	if merr != nil {
-		return fmt.Errorf("marshal approve payload: %w", merr)
-	}
-	job := &models.DispatchJob{
-		PipelineRunID: run.ID,
-		TargetID:      run.TargetID,
-		Payload:       datatypes.JSON(raw),
-		State:         models.DispatchJobPending,
-		Kind:          models.DispatchKindApprove,
-	}
-
-	// 双写事务化（#4 收口）：job 入队 + 审批记录置终态在同一事务内提交。
-	// 事务提交后才做本副本持连时的立即投递（best-effort，失败由 pump 兜底）——
-	// 投递在事务外，回滚不会留下"已投递但无 job"的孤儿命令。
-	if s.approveTx != nil {
-		if err := s.approveTx.WithinApprovalTx(func(jobs DispatchJobStore, approvals PipelineApprovalStore) error {
-			if err := jobs.Create(job); err != nil {
-				return fmt.Errorf("enqueue approve job: %w", err)
-			}
-			return s.recordApprovalDecision(approvals, runID, tr.ID, taskName, approved, approver)
-		}); err != nil {
-			return err
-		}
-	} else {
-		// 未装配协调器（单测 / 降级形态）：保持旧的两段顺序写。
-		if err := s.dispatchRepo.Create(job); err != nil {
-			return fmt.Errorf("enqueue approve job: %w", err)
-		}
-		if s.approvalRepo != nil {
-			if err := s.recordApprovalDecision(s.approvalRepo, runID, tr.ID, taskName, approved, approver); err != nil {
-				applog.Warnf("approval: audit write after relay failed for run %s task %q: %v", runID, taskName, err)
-			}
+	// The approval decision is a hub-local state transition — there is no runner
+	// to relay it to. Record the audit row, then let the orchestrator either mark
+	// the gate Succeeded and enqueue the resume segment, or fail the whole run on
+	// rejection (ruling A). No approve control job is created.
+	if s.approvalRepo != nil {
+		if perr := s.recordApprovalDecision(s.approvalRepo, runID, tr.ID, taskName, approved, approver); perr != nil {
+			return perr
 		}
 	}
-	if s.dispatcher.HasLocalConn(run.TargetID) {
-		if derr := s.tryDeliver(ctx, job.ID); derr != nil {
-			applog.Infof("run: immediate approve delivery for run %s deferred (pump/drain will retry): %v", runID, derr)
-		}
+	if aerr := s.advance(ctx, runID); aerr != nil {
+		return fmt.Errorf("advance after approval for run %s: %w", runID, aerr)
 	}
-	applog.Infof("run: approval decision dispatched for run %s task %q approved=%v by %s", runID, taskName, approved, approver)
+	applog.Infof("run: approval decided hub-side for run %s task %q approved=%v by %s", runID, taskName, approved, approver)
 	return nil
 }
 
@@ -1290,10 +1159,6 @@ func (s *PipelineRunService) ControlRollout(ctx context.Context, runID uuid.UUID
 	default:
 		return fmt.Errorf("unknown rollout action %q (want pause|promote|rollback)", action)
 	}
-	run, err := s.repo.GetByID(runID)
-	if err != nil {
-		return fmt.Errorf("run %s not found: %w", runID, err)
-	}
 	tr, err := s.taskRepo.GetByRunAndTaskName(runID, taskName)
 	if err != nil {
 		return fmt.Errorf("task %q is not part of run %s: %w", taskName, runID, err)
@@ -1302,34 +1167,17 @@ func (s *PipelineRunService) ControlRollout(ctx context.Context, runID uuid.UUID
 		return fmt.Errorf("task %q is not a release task (type=%s)", taskName, tr.Type)
 	}
 
-	// Exec track (the only channel): the hub poller owns the rollout — route
-	// the command locally. A missing driver is a wiring fault, NOT a reason to
-	// fall back to a legacy control Job (no consumer exists on this track);
-	// fail loudly so the operator sees the broken control instead of a no-op.
-	if s.execEnabled {
-		if s.rolloutDriver == nil {
-			return fmt.Errorf("rollout control %s for run %s task %q: rollout driver not wired", action, runID, taskName)
-		}
-		if err := s.rolloutDriver.ControlRollout(tr.ID, action); err != nil {
-			return fmt.Errorf("rollout control %s for run %s task %q: %w", action, runID, taskName, err)
-		}
-		applog.Infof("run: rollout control %s applied on hub for run %s task %q by %s", action, runID, taskName, operator)
-		return nil
+	// The hub poller owns the rollout — route the command locally. A missing
+	// driver is a wiring fault, NOT a reason to fall back to a control Job (no
+	// consumer exists); fail loudly so the operator sees the broken control
+	// instead of a no-op.
+	if s.rolloutDriver == nil {
+		return fmt.Errorf("rollout control %s for run %s task %q: rollout driver not wired", action, runID, taskName)
 	}
-
-	payload := &runnerapi.RolloutControlPayload{
-		PipelineRunName: run.CRName,
-		TaskName:        taskName,
-		Action:          action,
-		Operator:        operator,
+	if err := s.rolloutDriver.ControlRollout(tr.ID, action); err != nil {
+		return fmt.Errorf("rollout control %s for run %s task %q: %w", action, runID, taskName, err)
 	}
-	// Durable queue: the connection-owning replica delivers the command even
-	// when this replica does not hold the target's WebSocket. DesiredAction
-	// is a spec field, so a redelivery rewrites the same value harmlessly.
-	if err := s.enqueueControlJob(ctx, run, models.DispatchKindRollout, payload); err != nil {
-		return err
-	}
-	applog.Infof("run: rollout control %s dispatched for run %s task %q by %s", action, runID, taskName, operator)
+	applog.Infof("run: rollout control %s applied on hub for run %s task %q by %s", action, runID, taskName, operator)
 	return nil
 }
 
@@ -1632,21 +1480,21 @@ func templateToTaskSpec(tpl *pipelinemodels.PipelineTaskTemplate, params map[str
 	return task, nil
 }
 
-// enqueueDispatch persists a pending DispatchJob carrying the exact payload,
-// then attempts immediate delivery. A delivery failure (e.g. Runner briefly
-// offline) is NOT surfaced as a trigger error: the run stays Pending and the
-// job is redelivered later. Only a failure to persist the job itself is fatal.
+// enqueueDispatch persists a pending DispatchJob carrying the exact payload.
+// The in-hub executor claims it via CAS; nothing is pushed at enqueue time.
+// A mint failure, an unresolvable execution kind or a persist failure is fatal:
+// a row without a token or kind would be claimed and then rejected at callback
+// time, parking the run with no actionable signal.
 func (s *PipelineRunService) enqueueDispatch(runID, targetID uuid.UUID, apply *runnerapi.ApplyPipelineRunPayload) error {
 	// runner-auth.md §3：per-run 短时效 token 在入队时铸造（所有 dispatch
-	// 调用方统一过这里），随 payload 固化、经已鉴权通道/回灌送达，runner 注
-	// 入 Job pod（SDP_RUN_TOKEN）。Best-effort：铸造失败只降级到 legacy 声
-	// 明集校验路径（warn 可观测），绝不 fail 这次入队。
+	// 调用方统一过这里），随 payload 固化、经 Job 注入（SDP_RUN_TOKEN）。
+	// 调用方已带 token（resume segment 透传）则不重铸；nil minter = 未接线。
 	if s.runTokenMinter != nil && apply.RunToken == "" {
-		if tok, err := s.runTokenMinter.Mint(runID, time.Now()); err != nil {
-			applog.Warnf("run: run-token mint failed for run %s (legacy scope fallback): %v", runID, err)
-		} else {
-			apply.RunToken = tok
+		tok, err := s.runTokenMinter.Mint(runID, time.Now())
+		if err != nil {
+			return fmt.Errorf("mint run token for run %s: %w", runID, err)
 		}
+		apply.RunToken = tok
 	}
 	payload, err := json.Marshal(apply)
 	if err != nil {
@@ -1657,333 +1505,45 @@ func (s *PipelineRunService) enqueueDispatch(runID, targetID uuid.UUID, apply *r
 		TargetID:      targetID,
 		Payload:       payload,
 		Kind:          models.DispatchKindApply,
-		// O-41：PendingQueue run 的首个 dispatch job 落 held 态，SweepPending /
-		// DrainTarget 跳过它，直到 SweepQueued 唤醒 run 时释放为 pending。
+		// O-41：PendingQueue run 的首个 dispatch job 落 held 态，executor 不领取
+		// 它，直到 SweepQueued 唤醒 run 时释放为 pending。
 		State: s.dispatchStateForRun(runID),
 	}
-	// In-hub executor cutover (RUNNER-INHUB §3.4): when the executor track is
-	// enabled and the target is a non-agent target, stamp exec_kind so the
-	// executor CAS loop (not the WS pump / runner claim) owns this row. Agent
-	// targets and deployments without the executor keep the legacy row shape.
-	if s.execEnabled {
-		job.ExecKind = s.execKindFor(targetID)
-	}
-	if err := s.dispatchRepo.Create(job); err != nil {
-		return err
-	}
-	if err := s.tryDeliver(context.Background(), job.ID); err != nil {
-		// Delivery will be retried; the run itself remains Pending.
-		applog.Infof("run: dispatch enqueued, delivery pending for run %s target %s: %v", runID, targetID, err)
-	}
-	return nil
-}
-
-// notifyPending emits the best-effort "work is waiting" signal for a pending
-// dispatch job (§2.6 target state). The payload itself is never pushed: the
-// Runner pulls it via POST {gateway path}/claims, which settles occupancy
-// (MarkDispatching) atomically against this and every other caller. A lost
-// signal costs only latency — the Runner's claim poller bounds it — so every
-// "failure" here is swallowed by design and the job simply stays pending.
-//
-// Safe to call concurrently and repeatedly (pump tick, immediate delivery
-// after enqueue, reconnect drain, failed-job sweeper): no state is written.
-func (s *PipelineRunService) notifyPending(ctx context.Context, jobID uuid.UUID) error {
-	job, err := s.dispatchRepo.GetByID(jobID)
+	kind, err := s.execKindFor(targetID)
 	if err != nil {
 		return err
 	}
-	switch job.State {
-	case models.DispatchJobDispatched, models.DispatchJobDead:
-		return nil // already handed out or retired
-	}
-	if !s.dispatcher.HasLocalConn(job.TargetID) {
-		return nil // signal skipped; claim poller recovers within its interval
-	}
-	if err := s.dispatcher.NotifyJobs(ctx, job.TargetID); err != nil {
-		// Lost signal (dead peer, offline): harmless by design — job stays
-		// pending until the claim path picks it up.
-		return nil
-	}
-	return nil
+	job.ExecKind = kind
+	return s.dispatchRepo.Create(job)
 }
 
-// tryDeliver is the legacy push-path entry point, retained as the thin
-// notify shim all former call sites (pump, immediate delivery, reconnect
-// drain, failed-job sweeper) go through. Its error return keeps the
-// sweeper/drain logging shape but no longer distinguishes offline — the
-// notify/claim split made delivery failure a non-concept.
-func (s *PipelineRunService) tryDeliver(ctx context.Context, jobID uuid.UUID) error {
-	return s.notifyPending(ctx, jobID)
-}
-
-// DrainTarget redelivers any pending dispatch jobs for a target that just
-// (re)connected, so work enqueued while it was offline is not lost.
-func (s *PipelineRunService) DrainTarget(ctx context.Context, targetID uuid.UUID) error {
-	jobs, err := s.dispatchRepo.ListPendingByTarget(targetID)
+// execKindFor resolves the execution row stamp for a target: kubernetes
+// targets run via kubeconfig material, vm targets via ssh material. Any
+// other combination is rejected here, before the row is persisted — the
+// executor would otherwise reject it at launch time and the run would park
+// in Pending with no actionable signal.
+func (s *PipelineRunService) execKindFor(targetID uuid.UUID) (models.ExecKind, error) {
+	tg, err := s.targetSvc.Get(targetID)
 	if err != nil {
-		return err
+		return "", err
 	}
-	for i := range jobs {
-		if err := s.tryDeliver(ctx, jobs[i].ID); err != nil {
-			applog.Infof("run: drain delivery failed for job %s: %v", jobs[i].ID, err)
-		}
+	switch {
+	case tg.AccessMode == targetmodels.TargetAccessModeKubeconfig && tg.EnvType == targetmodels.EnvTypeKubernetes:
+		return models.ExecKindKubernetes, nil
+	case tg.AccessMode == targetmodels.TargetAccessModeSSH && tg.EnvType == targetmodels.EnvTypeVM:
+		return models.ExecKindVM, nil
 	}
-	return nil
-}
-
-// enqueueControlJob persists a control command (approve / rollout / rerun /
-// cancel) as a durable dispatch job and, when this replica happens to hold
-// the target's connection, attempts immediate delivery; otherwise the
-// per-replica pending-delivery pump delivers it within one tick. A command
-// landing on a connection-less replica therefore waits in Postgres instead
-// of failing with ErrRunnerOffline — the control-command counterpart of the
-// trigger path's queueing, closing the multi-replica control-plane gap.
-func (s *PipelineRunService) enqueueControlJob(ctx context.Context, run *models.PipelineRun, kind models.DispatchJobKind, payload any) error {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return fmt.Errorf("marshal %s payload: %w", kind, err)
-	}
-	job := &models.DispatchJob{
-		PipelineRunID: run.ID,
-		TargetID:      run.TargetID,
-		Payload:       datatypes.JSON(raw),
-		State:         models.DispatchJobPending,
-		Kind:          kind,
-	}
-	if err := s.dispatchRepo.Create(job); err != nil {
-		return fmt.Errorf("enqueue %s job: %w", kind, err)
-	}
-	if s.dispatcher.HasLocalConn(run.TargetID) {
-		if derr := s.tryDeliver(ctx, job.ID); derr != nil {
-			applog.Infof("run: immediate %s delivery for run %s deferred (pump/drain will retry): %v", kind, run.ID, derr)
-		}
-	}
-	return nil
+	return "", common.ErrBadRequest.WithError(
+		fmt.Errorf("target %q (access_mode %q, env_type %q) has no execution kind; want kubeconfig+kubernetes or ssh+vm",
+			tg.Name, tg.AccessMode, tg.EnvType))
 }
 
 // SetSweepGate installs the background-sweep gate (coordination Role check).
 // See the sweepGate field comment.
 func (s *PipelineRunService) SetSweepGate(gate func() bool) { s.sweepGate = gate }
 
-// SetExecEnabled flips apply dispatch to the in-hub executor track. See the
-// execEnabled field comment for the half-configured-deployment rationale.
-func (s *PipelineRunService) SetExecEnabled(enabled bool) { s.execEnabled = enabled }
-
-// execKindFor resolves the execution row stamp for a target: non-agent
-// targets execute via the in-hub executor (kubernetes → kubeconfig material,
-// vm → ssh material); agent-mode targets keep the legacy WS row (empty stamp)
-// until the agent channel retires (RUNNER-INHUB ruling 2, phase 4).
-func (s *PipelineRunService) execKindFor(targetID uuid.UUID) models.ExecKind {
-	tg, err := s.targetSvc.Get(targetID)
-	if err != nil {
-		return "" // fail legacy: an unresolvable target keeps the WS row shape
-	}
-	switch {
-	case tg.AccessMode == targetmodels.TargetAccessModeKubeconfig && tg.EnvType == targetmodels.EnvTypeKubernetes:
-		return models.ExecKindKubernetes
-	case tg.AccessMode == targetmodels.TargetAccessModeSSH && tg.EnvType == targetmodels.EnvTypeVM:
-		return models.ExecKindVM
-	default:
-		return ""
-	}
-}
-
 // gated reports whether background sweeps may run on this instance.
 func (s *PipelineRunService) gated() bool { return s.sweepGate == nil || s.sweepGate() }
-
-// ClaimedJob is one dispatch job handed to a Runner via the HTTP claim
-// endpoint: the full apply payload plus the identifiers the Runner mirrors
-// back in status reports.
-type ClaimedJob struct {
-	JobID         uuid.UUID `json:"job_id"`
-	PipelineRunID uuid.UUID `json:"pipeline_run_id"`
-	// Kind discriminates the payload shape ("apply" | "approve" | "rollout" |
-	// "rerun" | "cancel"); empty = legacy apply spec. The Runner routes the
-	// payload to the matching handler by this field.
-	Kind    string          `json:"kind"`
-	Payload json.RawMessage `json:"payload"`
-}
-
-// ClaimForTarget hands every pending/failed-due dispatch job of a target to
-// the caller (Runner pull path — since the §2.6 notify/claim switch the
-// AUTHORITATIVE delivery route, not a fallback). It shares MarkDispatching
-// occupancy with any other claim caller, so a job is handed out exactly once;
-// a claimed job is marked dispatched immediately after the payload is read.
-// The response carries the job Kind so the Runner routes each payload to the
-// matching handler (apply spec vs approve/rollout/rerun/cancel command).
-func (s *PipelineRunService) ClaimForTarget(_ context.Context, targetID uuid.UUID) ([]*ClaimedJob, error) {
-	jobs, err := s.dispatchRepo.ListPendingByTarget(targetID)
-	if err != nil {
-		return nil, err
-	}
-	var claimed []*ClaimedJob
-	for i := range jobs {
-		job := jobs[i]
-		affected, err := s.dispatchRepo.MarkDispatching(job.ID)
-		if err != nil {
-			return claimed, err
-		}
-		if affected == 0 {
-			continue // claimed by another claim caller
-		}
-		if !json.Valid(job.Payload) {
-			// Corrupt payload is unrecoverable; retire the job.
-			_ = s.dispatchRepo.MarkDead(job.ID, "corrupt payload")
-			continue
-		}
-		if err := s.dispatchRepo.MarkDispatched(job.ID); err != nil {
-			return claimed, err
-		}
-		claimed = append(claimed, &ClaimedJob{
-			JobID:         job.ID,
-			PipelineRunID: job.PipelineRunID,
-			Kind:          string(job.Kind),
-			Payload:       json.RawMessage(job.Payload),
-		})
-	}
-	return claimed, nil
-}
-
-// SweepPending retries failed dispatch jobs whose backoff has elapsed. It
-// blocks until ctx is cancelled (graceful shutdown).
-func (s *PipelineRunService) SweepPending(ctx context.Context) {
-	ticker := time.NewTicker(s.sweepInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if !s.gated() {
-				continue // standby 实例静默跳过，接管后自动恢复
-			}
-			s.sweepOnce(ctx)
-		}
-	}
-}
-
-func (s *PipelineRunService) sweepOnce(ctx context.Context) {
-	s.reapLost()
-	jobs, err := s.dispatchRepo.ListDueRetry(time.Now())
-	if err != nil {
-		applog.Infof("run: dispatch sweep list failed: %v", err)
-		return
-	}
-	for i := range jobs {
-		if err := s.tryDeliver(ctx, jobs[i].ID); err != nil {
-			applog.Infof("run: dispatch sweep delivery failed for job %s: %v", jobs[i].ID, err)
-		}
-	}
-}
-
-// reapLost reclaims delivery rounds whose outcome is unknown — the post-CAS
-// states no other code path re-examines:
-//
-//   - stale dispatching: the hub won the delivery CAS but died (or lost the
-//     DB write) before a terminal mark landed;
-//   - stale dispatched: the handoff completed but the payload provably never
-//     landed — the run is still in its pre-apply phase. This covers a claim
-//     response lost in transit, a WS write into a dead TCP peer, and the
-//     runner going offline right after the handoff (reconnect drain only
-//     redelivers pending jobs, so without the reaper such a run parks in
-//     Pending forever).
-//
-// Reaped rounds re-enter the normal failed→retry cycle. Runner-side apply is
-// idempotent (create-or-update on the PipelineRun CR), so a round that in
-// fact landed and is redelivered collapses to a no-op. The consumed attempt
-// is honest: the outcome was never confirmed.
-func (s *PipelineRunService) reapLost() {
-	cutoff := time.Now().Add(-s.deliveryLostTimeout)
-
-	stuck, err := s.dispatchRepo.ListStaleDispatching(cutoff)
-	if err != nil {
-		applog.Infof("run: lost-delivery reaper list (dispatching) failed: %v", err)
-	} else {
-		for i := range stuck {
-			next := time.Now().Add(dispatchBackoff(stuck[i].Attempts))
-			if err := s.dispatchRepo.MarkFailed(stuck[i].ID, "dispatch round lost before confirmation (hub restart?)", next); err != nil {
-				applog.Infof("run: lost-delivery reaper mark-failed %s failed: %v", stuck[i].ID, err)
-			} else {
-				applog.Infof("run: reaped stale dispatching job %s (run %s)", stuck[i].ID, stuck[i].PipelineRunID)
-			}
-		}
-	}
-
-	handedOff, err := s.dispatchRepo.ListStaleDispatched(cutoff)
-	if err != nil {
-		applog.Infof("run: lost-delivery reaper list (dispatched) failed: %v", err)
-		return
-	}
-	for i := range handedOff {
-		run, err := s.repo.GetByID(handedOff[i].PipelineRunID)
-		if err != nil {
-			applog.Infof("run: lost-delivery reaper run lookup %s failed: %v", handedOff[i].PipelineRunID, err)
-			continue
-		}
-		if run.Phase != runnerapi.PipelineRunPending {
-			continue // the runner demonstrably applied it; nothing to recover
-		}
-		next := time.Now().Add(dispatchBackoff(handedOff[i].Attempts))
-		if err := s.dispatchRepo.MarkFailed(handedOff[i].ID, "handoff never landed: run still pre-apply after timeout", next); err != nil {
-			applog.Infof("run: lost-delivery reaper requeue %s failed: %v", handedOff[i].ID, err)
-		} else {
-			applog.Infof("run: reaped stale dispatched job %s (run %s phase %s) for redelivery", handedOff[i].ID, handedOff[i].PipelineRunID, run.Phase)
-		}
-	}
-}
-
-// pendingDeliveryBatch bounds one pump scan so a backlog of pending jobs
-// can't turn a tick into an unbounded query.
-const pendingDeliveryBatch = 100
-
-// RunPendingDelivery delivers pending (offline-released) dispatch jobs whose
-// target connection is held by THIS instance, every interval until ctx is
-// cancelled. It runs on EVERY replica — deliberately NOT behind sweepGate:
-// the gateway connection registry is per-pod state, so when a trigger lands
-// on a replica that does not hold the target's connection, the job is
-// released to pending and only the connection-owning replica (master or
-// standby alike) can push it. Replicas without the connection skip via the
-// local HasLocalConn check without any database writes; MarkDispatching
-// occupancy collapses the pump against the claim path, trigger-time push,
-// reconnect drain and the failed-job sweeper, so a job is still delivered
-// exactly once. This closes the multi-replica delivery gap where a push
-// landing on the wrong replica degraded start latency to the Runner's claim
-// poll interval (~30s).
-func (s *PipelineRunService) RunPendingDelivery(ctx context.Context, interval time.Duration) {
-	if interval <= 0 {
-		interval = s.pendingDeliverIntvl
-	}
-	if interval <= 0 {
-		return
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			s.pumpPendingOnce(ctx)
-		}
-	}
-}
-
-func (s *PipelineRunService) pumpPendingOnce(ctx context.Context) {
-	jobs, err := s.dispatchRepo.ListPending(pendingDeliveryBatch)
-	if err != nil {
-		applog.Infof("run: pending delivery list failed: %v", err)
-		return
-	}
-	for i := range jobs {
-		job := jobs[i]
-		if !s.dispatcher.HasLocalConn(job.TargetID) {
-			continue // connection lives on another replica; zero DB writes
-		}
-		if err := s.tryDeliver(ctx, job.ID); err != nil {
-			applog.Infof("run: pending delivery failed for job %s: %v", job.ID, err)
-		}
-	}
-}
 
 // MaxDispatchAttempts is the number of delivery attempts before a dispatch job
 // is retired as dead.
@@ -2157,37 +1717,24 @@ func (s *PipelineRunService) Redispatch(ctx context.Context, runID uuid.UUID) (*
 
 	// D6: redispatch previously copied last.Payload verbatim, so the rebuilt
 	// run inherited the first dispatch's token (dead at a terminal phase, and
-	// with the original exp). Mint a fresh token into a copy of the payload so
-	// a long run's re-delivery gets a live identity. A mint failure fails the
-	// redispatch outright — no fallback to the copied stale token (there is no
-	// released runner to stay compatible with). A nil minter means "not wired"
-	// (unit-test fakes) and leaves the payload untouched.
-	redispatchPayload := last.Payload
-	if s.runTokenMinter != nil {
-		var apply runnerapi.ApplyPipelineRunPayload
-		if err := json.Unmarshal(last.Payload, &apply); err != nil {
-			return nil, fmt.Errorf("redispatch %s: decode stored payload: %w", runID, err)
-		}
-		tok, merr := s.runTokenMinter.Mint(runID, time.Now())
-		if merr != nil {
-			return nil, fmt.Errorf("redispatch %s: mint run token: %w", runID, merr)
-		}
-		apply.RunToken = tok
-		raw, jerr := json.Marshal(apply)
-		if jerr != nil {
-			return nil, fmt.Errorf("redispatch %s: re-encode payload: %w", runID, jerr)
-		}
-		redispatchPayload = raw
+	// with the original exp). enqueueDispatch mints a fresh token into a copy
+	// of the payload so a long run's re-delivery gets a live identity, and
+	// stamps the execution kind the same way every other apply row is stamped.
+	// A nil minter means "not wired" (unit-test fakes) and leaves the payload
+	// untouched.
+	var redispatchApply runnerapi.ApplyPipelineRunPayload
+	if err := json.Unmarshal(last.Payload, &redispatchApply); err != nil {
+		return nil, fmt.Errorf("redispatch %s: decode stored payload: %w", runID, err)
 	}
-	job := &models.DispatchJob{
-		PipelineRunID: runID,
-		TargetID:      last.TargetID,
-		Payload:       redispatchPayload,
-		State:         models.DispatchJobPending,
+	redispatchApply.RunToken = ""
+	if err := s.enqueueDispatch(runID, last.TargetID, &redispatchApply); err != nil {
+		return nil, fmt.Errorf("redispatch %s: %w", runID, err)
 	}
-	if err := s.dispatchRepo.Create(job); err != nil {
-		return nil, err
+	fresh, ferr := s.dispatchRepo.LatestByRun(runID)
+	if ferr != nil {
+		return nil, ferr
 	}
+	job := fresh
 
 	// Reset a stuck (failed) run so the console reflects the redelivery. The
 	// reset is a Failed-guarded CAS so it cannot clobber a concurrent
@@ -2208,12 +1755,7 @@ func (s *PipelineRunService) Redispatch(ctx context.Context, runID uuid.UUID) (*
 		}
 	}
 
-	// Best-effort delivery; an offline Runner leaves the job pending.
-	if err := s.tryDeliver(ctx, job.ID); err != nil {
-		applog.Infof("run: redispatch enqueued, delivery pending for run %s: %v", runID, err)
-	}
-	// Return the job's current state (dispatched / pending / failed) so the
-	// caller sees the outcome of the redelivery attempt, not the pre-delivery copy.
+	// Return the persisted row so the caller sees the state actually stored.
 	return s.dispatchRepo.GetByID(job.ID)
 }
 

@@ -9,29 +9,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runtoken"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
+	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
-
-// controlDispatcher was the push-path recorder for rerun / cancel payloads;
-// since the §2.6 notify/claim switch control commands ride the durable queue
-// and the dispatcher interface only carries the notify signal, so the fake
-// reduces to the two required methods.
-type controlDispatcher struct {
-	rerun  *runnerapi.RerunTaskPayload
-	cancel *runnerapi.CancelPipelineRunPayload
-	fail   error
-}
-
-func (d *controlDispatcher) NotifyJobs(context.Context, uuid.UUID) error {
-	return nil
-}
-
-func (d *controlDispatcher) HasLocalConn(uuid.UUID) bool { return false }
 
 // taskRunStoreWithTask returns a TaskRun for any name so the rerun precondition
 // (task belongs to the run) is satisfied.
@@ -48,22 +34,32 @@ func (taskRunStoreWithTask) ListByPipelineRunID(uuid.UUID) ([]models.TaskRun, er
 	return nil, nil
 }
 
-// controlService wires the in-memory run store with a recording dispatcher and
-// a task store that resolves any task name.
-func controlService(disp Dispatcher, run *models.PipelineRun) *PipelineRunService {
+// controlService wires the in-memory run store with a task store that
+// resolves any task name.
+func controlService(run *models.PipelineRun) *PipelineRunService {
 	rs := newFakePipelineRunStore()
 	if run != nil {
 		_ = rs.Create(run)
 	}
+	store := newFakeDispatchStore()
+	// Rerun copies the trigger-time spec from the latest apply row; seed one so
+	// latestApply resolves. The row is completed, so it does not count as an
+	// active segment.
+	if run != nil {
+		_ = store.Create(&models.DispatchJob{PipelineRunID: run.ID, TargetID: run.TargetID,
+			Kind: models.DispatchKindApply, ExecKind: models.ExecKindKubernetes,
+			State:   models.DispatchJobCompleted,
+			Payload: datatypes.JSON(`{"name":"pr","namespace":"sdp-runs","spec":{"pipelineRef":"p","tasks":[{"name":"build","type":"Build"}]}}`)})
+	}
 	return &PipelineRunService{
 		repo:         rs,
 		taskRepo:     taskRunStoreWithTask{},
-		dispatcher:   disp,
-		dispatchRepo: newFakeDispatchStore(),
+		dispatchRepo: store,
+		targetSvc:    fakeTargetStore{status: targetmodels.TargetStatusOnline},
 	}
 }
 
-// firstControlJob returns the single control job enqueued by the service under
+// firstControlJob returns the single dispatch job enqueued by the service under
 // test; it fails the test when nothing was enqueued.
 func firstControlJob(t *testing.T, svc *PipelineRunService) *models.DispatchJob {
 	t.Helper()
@@ -79,8 +75,7 @@ func firstControlJob(t *testing.T, svc *PipelineRunService) *models.DispatchJob 
 	return nil
 }
 
-func TestCancelRunDispatchesCommand(t *testing.T) {
-	disp := &controlDispatcher{}
+func TestCancelRunIsHubLocalTerminal(t *testing.T) {
 	run := &models.PipelineRun{
 		ID:          uuid.New(),
 		TargetID:    uuid.New(),
@@ -88,28 +83,20 @@ func TestCancelRunDispatchesCommand(t *testing.T) {
 		CRNamespace: "sdp-runs",
 		Phase:       runnerapi.PipelineRunRunning,
 	}
-	svc := controlService(disp, run)
+	svc := controlService(run)
 
 	if err := svc.CancelRun(context.Background(), run.ID, "alice"); err != nil {
 		t.Fatalf("CancelRun: %v", err)
 	}
-	job := firstControlJob(t, svc)
-	if job.Kind != models.DispatchKindCancel {
-		t.Errorf("kind = %q, want cancel", job.Kind)
+	row, err := svc.repo.GetByID(run.ID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	var p runnerapi.CancelPipelineRunPayload
-	if err := json.Unmarshal(job.Payload, &p); err != nil {
-		t.Fatalf("payload unmarshal: %v", err)
+	if row.Phase != runnerapi.PipelineRunCancelled {
+		t.Errorf("phase = %s, want Cancelled (hub-owned terminal)", row.Phase)
 	}
-	if p.PipelineRunName != "pr-1" || p.Namespace != "sdp-runs" {
-		t.Errorf("payload = %+v, want name pr-1 ns sdp-runs", p)
-	}
-	if p.Operator != "alice" {
-		t.Errorf("operator = %q, want alice", p.Operator)
-	}
-	// controlDispatcher.HasLocalConn=false：本副本不持连接 → 入队待 pump 投递
-	if job.State != models.DispatchJobPending {
-		t.Errorf("state = %q, want pending (connection-less replica enqueues)", job.State)
+	if n := len(svc.dispatchRepo.(*fakeDispatchStore).all()); n != 1 {
+		t.Errorf("cancel must not enqueue a job (only the seeded apply row), got %d", n)
 	}
 }
 
@@ -119,63 +106,36 @@ func TestCancelRunRejectsTerminalRun(t *testing.T) {
 		runnerapi.PipelineRunFailed,
 		runnerapi.PipelineRunCancelled,
 	} {
-		disp := &controlDispatcher{}
 		run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr", CRNamespace: "ns", Phase: phase}
-		svc := controlService(disp, run)
+		svc := controlService(run)
 
 		err := svc.CancelRun(context.Background(), run.ID, "alice")
 		if !errors.Is(err, ErrRunTerminal) {
 			t.Fatalf("phase %s: err = %v, want ErrRunTerminal", phase, err)
 		}
-		if disp.cancel != nil {
-			t.Errorf("phase %s: a terminal run must not dispatch a cancel", phase)
+		if n := len(svc.dispatchRepo.(*fakeDispatchStore).all()); n != 1 {
+			t.Errorf("phase %s: a terminal run must not create a job, got %d", phase, n)
 		}
 	}
 }
 
-func TestCancelRunOfflineTargetQueuesCommand(t *testing.T) {
-	disp := &controlDispatcher{}
-	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr", CRNamespace: "ns", Phase: runnerapi.PipelineRunRunning}
-	svc := controlService(disp, run)
-
-	// 新契约（2026-12-10 控制指令收编 dispatch_jobs）：无连接副本不再报
-	// ErrRunnerOffline（503），而是把 cancel 意图持久入队，由持有连接的
-	// 副本经 pending-delivery pump 投递——多副本控制面路由缺口在产品侧收口。
-	if err := svc.CancelRun(context.Background(), run.ID, "alice"); err != nil {
-		t.Fatalf("CancelRun = %v, want nil (queued, not 503)", err)
-	}
-	job := firstControlJob(t, svc)
-	if job.Kind != models.DispatchKindCancel || job.State != models.DispatchJobPending {
-		t.Errorf("job = kind %q state %q, want cancel/pending", job.Kind, job.State)
-	}
-}
-
-func TestRerunTaskDispatchesCommand(t *testing.T) {
-	disp := &controlDispatcher{}
+func TestRerunTaskEnqueuesResumeSegment(t *testing.T) {
 	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-9", Phase: runnerapi.PipelineRunFailed}
-	svc := controlService(disp, run)
+	svc := controlService(run)
 
 	if err := svc.RerunTask(context.Background(), run.ID, "build", "bob"); err != nil {
 		t.Fatalf("RerunTask: %v", err)
 	}
-	job := firstControlJob(t, svc)
-	if job.Kind != models.DispatchKindRerun {
-		t.Errorf("kind = %q, want rerun", job.Kind)
-	}
-	var p runnerapi.RerunTaskPayload
-	if err := json.Unmarshal(job.Payload, &p); err != nil {
-		t.Fatalf("payload unmarshal: %v", err)
-	}
-	if p.PipelineRunName != "pr-9" || p.TaskName != "build" || p.Operator != "bob" {
-		t.Errorf("payload = %+v", p)
-	}
+	// Rerun on the exec track re-dispatches by resetting hub task rows and
+	// enqueuing one apply (resume) segment; the job payload is the apply
+	// spec, not a rerun command frame.
+	_ = firstControlJob(t, svc)
 }
 
 func TestRerunTaskRejectsUnknownTask(t *testing.T) {
 	svc := &PipelineRunService{
-		repo:       newFakePipelineRunStore(),
-		taskRepo:   fakeTaskRunStore{}, // resolves nothing -> gorm.ErrRecordNotFound
-		dispatcher: &controlDispatcher{},
+		repo:     newFakePipelineRunStore(),
+		taskRepo: fakeTaskRunStore{}, // resolves nothing -> gorm.ErrRecordNotFound
 	}
 	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr"}
 	_ = svc.repo.Create(run)
@@ -211,9 +171,8 @@ func (g *recordingGenerationStore) ListAttempts(uuid.UUID) ([]models.TaskRunAtte
 // outgoing generation as awaiting (so the ApplyStatus gate can reject stale
 // tail frames). The token must carry this run's identity and decode cleanly.
 func TestRerunTaskMintsFreshTokenAndMarksGeneration(t *testing.T) {
-	disp := &controlDispatcher{}
 	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-d6", Phase: runnerapi.PipelineRunFailed}
-	svc := controlService(disp, run)
+	svc := controlService(run)
 	minter := runtoken.NewMinter([]byte("d6-test-secret"), 0)
 	svc.SetRunTokenMinter(minter)
 	gen := &recordingGenerationStore{}
@@ -222,8 +181,19 @@ func TestRerunTaskMintsFreshTokenAndMarksGeneration(t *testing.T) {
 	if err := svc.RerunTask(context.Background(), run.ID, "build", "alice"); err != nil {
 		t.Fatalf("RerunTask: %v", err)
 	}
-	job := firstControlJob(t, svc)
-	var p runnerapi.RerunTaskPayload
+	// The newest row is the resume segment; its apply payload carries the token.
+	store := svc.dispatchRepo.(*fakeDispatchStore)
+	var job *models.DispatchJob
+	for _, j := range store.all() {
+		if j.State == models.DispatchJobPending {
+			jj := j
+			job = &jj
+		}
+	}
+	if job == nil {
+		t.Fatal("rerun must enqueue a pending resume segment")
+	}
+	var p runnerapi.ApplyPipelineRunPayload
 	if err := json.Unmarshal(job.Payload, &p); err != nil {
 		t.Fatalf("payload unmarshal: %v", err)
 	}
@@ -246,9 +216,8 @@ func TestRerunTaskMintsFreshTokenAndMarksGeneration(t *testing.T) {
 // must fail rather than dispatch a frame carrying the first generation's
 // dead/expiring token. A Minter with an empty secret fails Mint deterministically.
 func TestRerunTaskFailsWhenTokenMintFails(t *testing.T) {
-	disp := &controlDispatcher{}
 	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-fail-mint", Phase: runnerapi.PipelineRunFailed}
-	svc := controlService(disp, run)
+	svc := controlService(run)
 	svc.SetRunTokenMinter(runtoken.NewMinter([]byte{}, 0))
 
 	if err := svc.RerunTask(context.Background(), run.ID, "build", "alice"); err == nil {
@@ -257,8 +226,8 @@ func TestRerunTaskFailsWhenTokenMintFails(t *testing.T) {
 	store := svc.dispatchRepo.(*fakeDispatchStore)
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if len(store.jobs) != 0 {
-		t.Errorf("enqueued %d jobs despite mint failure; want 0", len(store.jobs))
+	if len(store.jobs) != 1 {
+		t.Errorf("dispatch jobs = %d, want 1 (the seeded apply only; no resume segment)", len(store.jobs))
 	}
 }
 

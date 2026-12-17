@@ -102,12 +102,11 @@ func orchestratorFixture(t *testing.T, status string) (*PipelineRunService, *fak
 
 	svc := &PipelineRunService{
 		repo: runs, taskRepo: tasks, approvalRepo: approvals,
-		dispatchRepo: dispatch, dispatcher: &fakeDispatcher{},
+		dispatchRepo: dispatch,
 		targetSvc: fakeTargetStore{targets: []targetmodels.Target{{
 			ID: targetID, EnvType: targetmodels.EnvTypeKubernetes,
 			AccessMode: targetmodels.TargetAccessModeKubeconfig,
 		}}},
-		execEnabled: true,
 	}
 	return svc, dispatch, runs, runID
 }

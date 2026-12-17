@@ -30,16 +30,6 @@ func (r *DispatchJobRepository) GetByID(id uuid.UUID) (*models.DispatchJob, erro
 	return &j, nil
 }
 
-// ListPendingByTarget returns jobs still needing delivery for a target
-// (pending or failed-but-due), ordered oldest-first, for redelivery when a
-// Runner (re)connects.
-func (r *DispatchJobRepository) ListPendingByTarget(targetID uuid.UUID) ([]models.DispatchJob, error) {
-	var jobs []models.DispatchJob
-	err := r.DB.Where("target_id = ? AND state IN (?, ?)", targetID, models.DispatchJobPending, models.DispatchJobFailed).
-		Order("created_at asc").Find(&jobs).Error
-	return jobs, err
-}
-
 // MarkDispatching claims a job for delivery, incrementing its attempt count.
 // It only claims when the job is still pending/failed, so concurrent callers
 // (reconnect + sweeper) collapse to a single delivery. Returns the number of
@@ -54,13 +44,6 @@ func (r *DispatchJobRepository) MarkDispatching(id uuid.UUID) (int64, error) {
 	return res.RowsAffected, res.Error
 }
 
-func (r *DispatchJobRepository) MarkDispatched(id uuid.UUID) error {
-	return r.DB.Model(&models.DispatchJob{}).
-		Where("id = ?", id).
-		Updates(map[string]any{"state": models.DispatchJobDispatched, "last_error": "", "next_retry_at": nil}).
-		Error
-}
-
 // MarkLaunched records a successful executor handoff: the Job is running
 // against the target and the row parks in dispatched with its pod reference
 // until the callback drives the run to a terminal phase (cleanup) or the
@@ -73,28 +56,6 @@ func (r *DispatchJobRepository) MarkLaunched(id uuid.UUID, podRef string) error 
 			"exec_pod_ref":  podRef,
 			"last_error":    "",
 			"next_retry_at": nil,
-		}).Error
-}
-
-// MarkPending releases a claimed job back to pending without consuming the
-// retry budget: ErrNoRunner (target offline) is "no route right now", not a
-// delivery failure — the reconnect drain (DrainTarget) redelivers it, so the
-// job must never age into dead on account of the target being offline
-// (ADR-002 decision A). last_error is kept for observability; next_retry_at
-// is cleared since pending jobs are not swept.
-func (r *DispatchJobRepository) MarkPending(id uuid.UUID) error {
-	// Roll the attempt counter back: MarkDispatching increments on every CAS
-	// win, but ErrNoRunner is "no route right now" (offline = queued, ADR-002
-	// decision A) — an offline round must not consume the retry budget, only
-	// genuine delivery failures (MarkFailed) may. Without the rollback, a
-	// flapping target accumulates attempts across offline rounds and one real
-	// transient failure can age the job into dead prematurely.
-	return r.DB.Model(&models.DispatchJob{}).
-		Where("id = ?", id).
-		Updates(map[string]any{
-			"state":         models.DispatchJobPending,
-			"next_retry_at": nil,
-			"attempts":      gorm.Expr("GREATEST(attempts - 1, 0)"),
 		}).Error
 }
 
@@ -156,14 +117,6 @@ func (r *DispatchJobRepository) ListActiveApplyByRun(pipelineRunID uuid.UUID) ([
 	return jobs, err
 }
 
-// ListDueRetry returns failed jobs whose backoff has elapsed, oldest-next due first.
-func (r *DispatchJobRepository) ListDueRetry(now time.Time) ([]models.DispatchJob, error) {
-	var jobs []models.DispatchJob
-	err := r.DB.Where("state = ? AND next_retry_at <= ?", models.DispatchJobFailed, now).
-		Order("next_retry_at asc").Find(&jobs).Error
-	return jobs, err
-}
-
 // ListStaleDispatching returns jobs stuck in dispatching with no state change
 // since cutoff: the hub won the delivery CAS but died (or lost the outcome)
 // before MarkDispatched/MarkFailed landed. Nothing else re-examines the
@@ -171,18 +124,6 @@ func (r *DispatchJobRepository) ListDueRetry(now time.Time) ([]models.DispatchJo
 func (r *DispatchJobRepository) ListStaleDispatching(cutoff time.Time) ([]models.DispatchJob, error) {
 	var jobs []models.DispatchJob
 	err := r.DB.Where("state = ? AND updated_at < ?", models.DispatchJobDispatching, cutoff).
-		Order("updated_at asc").Find(&jobs).Error
-	return jobs, err
-}
-
-// ListStaleDispatched returns dispatched jobs with no state change since
-// cutoff. Dispatched means "handed off", not "applied": a claim response lost
-// in transit, a WS write into a dead TCP peer, or a runner that went offline
-// right after the handoff all leave the run parked in its pre-apply phase
-// forever (neither claim nor reconnect drain re-examines dispatched jobs).
-func (r *DispatchJobRepository) ListStaleDispatched(cutoff time.Time) ([]models.DispatchJob, error) {
-	var jobs []models.DispatchJob
-	err := r.DB.Where("state = ? AND updated_at < ?", models.DispatchJobDispatched, cutoff).
 		Order("updated_at asc").Find(&jobs).Error
 	return jobs, err
 }
@@ -200,15 +141,16 @@ func (r *DispatchJobRepository) ListPending(limit int) ([]models.DispatchJob, er
 	return jobs, err
 }
 
-// ListPendingExec returns pending execution rows (in-hub executor queue:
-// exec_kind set), oldest-first, capped at limit. The WS delivery pump and
-// the executor CAS loop share the dispatch_jobs table but never contend:
-// each consumer filters on its own row shape and MarkDispatching collapses
-// any residual race to a single winner.
+// ListPendingExec returns the execution rows the in-hub executor may claim:
+// pending rows stamped with an exec kind, plus failed rows whose backoff has
+// elapsed. The executor owns the whole exec-row lifecycle, retry included;
+// MarkDispatching accepts both states so the claim CAS needs no change and
+// the attempt budget is preserved across retries.
 func (r *DispatchJobRepository) ListPendingExec(limit int) ([]models.DispatchJob, error) {
 	var jobs []models.DispatchJob
-	err := r.DB.Where("state = ? AND exec_kind IN (?, ?)", models.DispatchJobPending,
-		models.ExecKindKubernetes, models.ExecKindVM).
+	err := r.DB.Where("exec_kind IN (?, ?) AND (state = ? OR (state = ? AND next_retry_at <= ?))",
+		models.ExecKindKubernetes, models.ExecKindVM,
+		models.DispatchJobPending, models.DispatchJobFailed, time.Now()).
 		Order("created_at asc").Limit(limit).Find(&jobs).Error
 	return jobs, err
 }
@@ -226,9 +168,9 @@ func (r *DispatchJobRepository) LatestByRun(pipelineRunID uuid.UUID) (*models.Di
 	return &j, nil
 }
 
-// ReleaseHeld flips a held (O-41 queued) job back to pending so the sweeper or
-// DrainTarget delivers it once the run is promoted to Pending. Returns the number
-// of rows changed (0 if the job was not held, e.g. already delivered).
+// ReleaseHeld flips a held (O-41 queued) job back to pending so the executor
+// claims it once the run is promoted to Pending. Returns the number of rows
+// changed (0 if the job was not held, e.g. already released).
 func (r *DispatchJobRepository) ReleaseHeld(pipelineRunID uuid.UUID) (int64, error) {
 	res := r.DB.Model(&models.DispatchJob{}).
 		Where("pipeline_run_id = ? AND state = ?", pipelineRunID, models.DispatchJobHeld).

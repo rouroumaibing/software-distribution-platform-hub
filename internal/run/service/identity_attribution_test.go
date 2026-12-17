@@ -71,7 +71,7 @@ func TestTriggerRequestSubNotClientSettable(t *testing.T) {
 
 func TestTriggerStampsTriggeredBySub(t *testing.T) {
 	store := newFakeDispatchStore()
-	svc := newFullTestService(&fakeDispatcher{fail: false}, store)
+	svc := newFullTestService(store)
 	targetID := uuid.New()
 	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{
 		TargetID:        &targetID,
@@ -95,7 +95,7 @@ func TestTriggerIdentityAbsentFallsBackDisplay(t *testing.T) {
 	// 旧路径（脚本/curl 直传、无认证注入）：展示列保留直传值、身份列留空 ——
 	// 「我发起的」查不到属预期（身份未知），不回落展示名匹配（§3 空身份裁定）。
 	store := newFakeDispatchStore()
-	svc := newFullTestService(&fakeDispatcher{fail: false}, store)
+	svc := newFullTestService(store)
 	targetID := uuid.New()
 	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{
 		TargetID:    &targetID,

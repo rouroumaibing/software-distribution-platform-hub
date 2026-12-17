@@ -33,7 +33,7 @@ func (f policyPipelineDefStore) GetByID(uuid.UUID) (*pipelinemodels.Pipeline, er
 func TestTriggerForbidRejectsSecondRun(t *testing.T) {
 	store := newFakeDispatchStore()
 	runStore := newFakePipelineRunStore()
-	svc := newFullTestService(&fakeDispatcher{fail: true}, store)
+	svc := newFullTestService(store)
 	svc.repo = runStore
 	svc.pipelineRepo = policyPipelineDefStore{policy: pipelinemodels.ConcurrencyForbid}
 
@@ -59,7 +59,7 @@ func TestTriggerForbidRejectsSecondRun(t *testing.T) {
 func TestTriggerQueueParksAndPromotes(t *testing.T) {
 	store := newFakeDispatchStore()
 	runStore := newFakePipelineRunStore()
-	svc := newFullTestService(&fakeDispatcher{fail: true}, store)
+	svc := newFullTestService(store)
 	svc.repo = runStore
 	svc.pipelineRepo = policyPipelineDefStore{policy: pipelinemodels.ConcurrencyQueue}
 	svc.SetRunConcurrencyLimit(1)

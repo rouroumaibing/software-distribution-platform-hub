@@ -26,7 +26,7 @@ func TestNewPipelineRunServiceWithOptionsRequiresEnabledDependencies(t *testing.
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := NewPipelineRunServiceWithOptions(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, tc.opts)
+			_, err := NewPipelineRunServiceWithOptions(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, tc.opts)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("want error mentioning %s, got %v", tc.want, err)
 			}
@@ -35,7 +35,7 @@ func TestNewPipelineRunServiceWithOptionsRequiresEnabledDependencies(t *testing.
 }
 
 func TestNewPipelineRunServiceWithOptionsDefaults(t *testing.T) {
-	svc, err := NewPipelineRunServiceWithOptions(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, PipelineRunOptions{})
+	svc, err := NewPipelineRunServiceWithOptions(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, PipelineRunOptions{})
 	if err != nil {
 		t.Fatalf("zero options must be valid: %v", err)
 	}

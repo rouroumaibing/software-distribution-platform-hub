@@ -365,7 +365,6 @@ type runServiceDeps struct {
 	stageRepo        runsvc.StageStore
 	taskTemplateRepo runsvc.TaskTemplateStore
 	targetSvc        runsvc.TargetStore
-	dispatcher       runsvc.Dispatcher
 	dispatchRepo     runsvc.DispatchJobStore
 	logRepo          runsvc.LogStore
 	approvalRepo     runsvc.PipelineApprovalStore
@@ -423,13 +422,10 @@ func wirePipelineRuntime(ctx context.Context, cfg *config.Config, deps runServic
 		NotifySink:          deps.notifySink,
 		JobServiceAccount:   cfg.JobServiceAccount,
 		RunConcurrencyLimit: cfg.RunConcurrencyLimit,
-
-		PendingDeliveryInterval: cfg.PendingDeliveryInterval,
-		DeliveryLostTimeout:     cfg.DispatchDeliveryTimeout,
 	}
 	runSvc, err := runsvc.NewPipelineRunServiceWithOptions(deps.runRepo, deps.taskRepo,
 		deps.pipelineRepo, deps.stageRepo, deps.taskTemplateRepo, deps.targetSvc,
-		deps.dispatcher, deps.dispatchRepo, deps.logRepo, deps.approvalRepo,
+		deps.dispatchRepo, deps.logRepo, deps.approvalRepo,
 		deps.componentMeta, opts)
 	if err != nil {
 		applog.Fatalf("hub: pipeline run policy invalid: %v", err)
@@ -450,10 +446,7 @@ func wirePipelineRuntime(ctx context.Context, cfg *config.Config, deps runServic
 		runSvc.SetApproveTxCoordinator(deps.approveTx)
 	}
 
-	go runSvc.SweepPending(ctx)
 	// 每实例 pending 投递泵：刻意不挂 sweepGate（连接注册表是 Pod 本地态，
-	// 连接持有方可能是 standby）——见 RunPendingDelivery 注释。
-	go runSvc.RunPendingDelivery(ctx, cfg.PendingDeliveryInterval)
 	go runSvc.RunApprovalTimeouts(ctx, cfg.ApprovalTimeoutInterval)
 	go runSvc.RunBackground(ctx, cfg.RunSweepInterval)
 

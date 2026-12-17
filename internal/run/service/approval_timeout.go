@@ -160,40 +160,13 @@ func (s *PipelineRunService) SweepApprovalTimeouts(ctx context.Context, now time
 			}
 		}
 
-		// HUB-CONTROL-PLANE: on the executor track there is no runner to relay
-		// a rejection to. The claim above already stamped a non-Approved
-		// decision onto the approval row; advance() makes the hub orchestrator
-		// read ApprovalDecided && !Approved and terminate the whole run (ruling
-		// A). No control Job is created on this track — the hub IS the state
-		// machine. A failed advance releases the claim so the next sweep can
-		// retry (mirrors the legacy enqueue-failure release below).
-		if s.execEnabled {
-			if aerr := s.advance(ctx, run.ID); aerr != nil {
-				applog.Warnf("approval-timeout: hub advance failed for run %s task %q: %v", run.ID, taskName, aerr)
-				if canClaim {
-					if rerr := claim.ReleaseAutoClaim(pa.ID, AutoTimeoutApprover); rerr != nil {
-						applog.Warnf("approval-timeout: claim release failed for approval %s: %v", pa.ID, rerr)
-					}
-				}
-				continue
-			}
-			closed++
-			applog.Infof("approval-timeout: auto-rejected run %s task %q (timeout=%ds, age=%s) [hub-side]",
-				run.ID, taskName, timeoutSeconds, now.Sub(pa.CreatedAt).Truncate(time.Second))
-			continue
-		}
-
-		payload := &runnerapi.ApproveTaskPayload{
-			PipelineRunName: run.CRName,
-			TaskName:        taskName,
-			Approver:        AutoTimeoutApprover,
-			Rejected:        true,
-		}
-		// Durable queue: an offline target no longer defers the timeout — the
-		// auto-reject waits in Postgres and the connection-owning replica's
-		// pump delivers it on reconnect.
-		if derr := s.enqueueControlJob(ctx, run, models.DispatchKindApprove, payload); derr != nil {
-			applog.Warnf("approval-timeout: enqueue failed for run %s task %q: %v", run.ID, taskName, derr)
+		// The hub is the state machine: the claim above already stamped a
+		// non-Approved decision onto the approval row; advance() makes the
+		// orchestrator read ApprovalDecided && !Approved and terminate the whole
+		// run (ruling A). A failed advance releases the claim so the next sweep
+		// retries.
+		if aerr := s.advance(ctx, run.ID); aerr != nil {
+			applog.Warnf("approval-timeout: hub advance failed for run %s task %q: %v", run.ID, taskName, aerr)
 			if canClaim {
 				if rerr := claim.ReleaseAutoClaim(pa.ID, AutoTimeoutApprover); rerr != nil {
 					applog.Warnf("approval-timeout: claim release failed for approval %s: %v", pa.ID, rerr)

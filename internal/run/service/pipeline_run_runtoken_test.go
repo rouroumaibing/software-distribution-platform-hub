@@ -17,9 +17,8 @@ import (
 // a minter (legacy/test wiring) the payload ships without one.
 func TestEnqueueDispatchCarriesRunToken(t *testing.T) {
 	minter := runtoken.NewMinter([]byte("test-secret"), 0)
-	disp := &fakeDispatcher{}
 	store := newFakeDispatchStore()
-	svc := newTestService(disp, store)
+	svc := newTestService(store)
 	svc.SetRunTokenMinter(minter)
 
 	runID := uuid.New()
@@ -45,7 +44,7 @@ func TestEnqueueDispatchCarriesRunToken(t *testing.T) {
 
 	// No minter wired: token field stays empty (legacy scope path).
 	store2 := newFakeDispatchStore()
-	svc2 := newTestService(disp, store2)
+	svc2 := newTestService(store2)
 	if err := svc2.enqueueDispatch(runID, uuid.New(), samplePayload()); err != nil {
 		t.Fatalf("enqueueDispatch (no minter): %v", err)
 	}

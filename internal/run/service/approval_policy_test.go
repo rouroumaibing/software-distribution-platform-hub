@@ -78,9 +78,21 @@ func (s *stubApprovalStore) GetByRunAndTask(uuid.UUID, uuid.UUID) (*models.Pipel
 func (s *stubApprovalStore) Update(a *models.PipelineApproval) error {
 	cp := *a
 	s.updated = append(s.updated, cp)
+	// Mirror the real store: a decided row is what ListByRun returns afterwards,
+	// so the orchestrator (taskStates) reads ApprovalDecided on its next pass.
+	for i := range s.pending {
+		if s.pending[i].ID == a.ID || (s.pending[i].RunID == a.RunID && s.pending[i].TaskRunID != nil && a.TaskRunID != nil && *s.pending[i].TaskRunID == *a.TaskRunID) {
+			s.pending[i] = cp
+		}
+	}
+	if len(s.pending) == 0 {
+		s.pending = append(s.pending, cp)
+	}
 	return nil
 }
-func (s *stubApprovalStore) ListByRun(uuid.UUID) ([]models.PipelineApproval, error) { return nil, nil }
+func (s *stubApprovalStore) ListByRun(uuid.UUID) ([]models.PipelineApproval, error) {
+	return append([]models.PipelineApproval(nil), s.pending...), nil
+}
 func (s *stubApprovalStore) ListPending(int) ([]models.PipelineApproval, error) {
 	return s.pending, nil
 }
@@ -99,7 +111,7 @@ func (stubTaskRunStore) GetByRunAndTaskName(uuid.UUID, string) (*models.TaskRun,
 	return nil, errors.New("not used")
 }
 func (s stubTaskRunStore) ListByPipelineRunID(uuid.UUID) ([]models.TaskRun, error) {
-	return []models.TaskRun{{ID: s.taskID, TaskName: s.taskName, Type: runnerapi.TaskTypeApproval, Phase: runnerapi.TaskRunRunning}}, nil
+	return []models.TaskRun{{ID: s.taskID, TaskName: s.taskName, Type: runnerapi.TaskTypeApproval, Phase: runnerapi.TaskRunPending}}, nil
 }
 
 type stubStageStore struct{ id uuid.UUID }
@@ -146,31 +158,8 @@ func itoa64(n int64) string {
 	return string(b)
 }
 
-// recordingDispatcher 记下 Approve 下发的载荷，并可切换为失败。通知/认领
-// 切换（§2.6）后 Dispatcher 只承载"有活"信号，载荷路由由 claim 按 Kind 完成，
-// 本 fake 只需要 NotifyJobs + HasLocalConn 即满足接口。
-type recordingDispatcher struct {
-	approvals  []*runnerapi.ApproveTaskPayload
-	approveErr error
-	targets    []uuid.UUID
-}
-
-func (d *recordingDispatcher) NotifyJobs(context.Context, uuid.UUID) error {
-	return nil
-}
-
-func (d *recordingDispatcher) HasLocalConn(uuid.UUID) bool { return false }
-func (d *recordingDispatcher) Approve(_ context.Context, targetID uuid.UUID, p *runnerapi.ApproveTaskPayload) error {
-	if d.approveErr != nil {
-		return d.approveErr
-	}
-	d.approvals = append(d.approvals, p)
-	d.targets = append(d.targets, targetID)
-	return nil
-}
-
 // timeoutFixture 构造一个"某 run 有一条挂起审批、其任务声明了 timeout"的场景。
-func timeoutFixture(t *testing.T, timeout int, age time.Duration, dispatchErr error) (*PipelineRunService, *stubApprovalStore, *recordingDispatcher) {
+func timeoutFixture(t *testing.T, timeout int, age time.Duration) (*PipelineRunService, *stubApprovalStore) {
 	t.Helper()
 	runID := uuid.New()
 	taskRunID := uuid.New()
@@ -195,8 +184,26 @@ func timeoutFixture(t *testing.T, timeout int, age time.Duration, dispatchErr er
 		RequestedBy: "alice",
 		CreatedAt:   time.Now().Add(-age),
 	}}}
-	disp := &recordingDispatcher{approveErr: dispatchErr}
-
+	// The orchestrator reads the trigger-time spec from the latest apply row
+	// (latestApply); seed a completed one so advance() can decide the gate.
+	dispatch := newFakeDispatchStore()
+	apply := &runnerapi.ApplyPipelineRunPayload{
+		Name: "pr-abc", Namespace: "sdp-runs",
+		Spec: runnerapi.PipelineRunSpec{PipelineRef: "p", Tasks: []runnerapi.PipelineTaskSpec{
+			{Name: "deploy-prod", Type: runnerapi.TaskTypeApproval},
+		}},
+	}
+	raw, err := json.Marshal(apply)
+	if err != nil {
+		t.Fatalf("seed apply: %v", err)
+	}
+	if err := dispatch.Create(&models.DispatchJob{
+		PipelineRunID: runID, TargetID: run.TargetID, Kind: models.DispatchKindApply,
+		ExecKind: models.ExecKindKubernetes, State: models.DispatchJobCompleted,
+		Payload: datatypes.JSON(raw),
+	}); err != nil {
+		t.Fatalf("seed apply row: %v", err)
+	}
 	return &PipelineRunService{
 		repo:             runs,
 		taskRepo:         stubTaskRunStore{taskName: "deploy-prod", taskID: taskRunID},
@@ -204,14 +211,13 @@ func timeoutFixture(t *testing.T, timeout int, age time.Duration, dispatchErr er
 		stageRepo:        stubStageStore{id: stageID},
 		taskTemplateRepo: stubTemplateStore{timeout: timeout},
 		targetSvc:        fakeTargetStore{status: targetmodels.TargetStatusOnline},
-		dispatcher:       disp,
-		dispatchRepo:     newFakeDispatchStore(),
+		dispatchRepo:     dispatch,
 		approvalRepo:     approvals,
-	}, approvals, disp
+	}, approvals
 }
 
 func TestSweepApprovalTimeouts_AutoRejectsExpiredApproval(t *testing.T) {
-	svc, approvals, _ := timeoutFixture(t, 60, 10*time.Minute, nil)
+	svc, approvals := timeoutFixture(t, 60, 10*time.Minute)
 
 	closed, err := svc.SweepApprovalTimeouts(context.Background(), time.Now())
 	if err != nil {
@@ -220,27 +226,23 @@ func TestSweepApprovalTimeouts_AutoRejectsExpiredApproval(t *testing.T) {
 	if closed != 1 {
 		t.Fatalf("want 1 auto-closed approval, got %d", closed)
 	}
-	// 新契约（2026-12-10 控制指令收编 dispatch_jobs）：断言落在入队的 job 上
-	// 而不是 dispatcher 直发——job 是投递契约，pump/drain 负责送达。
-	job := firstControlJob(t, svc)
-	if job.Kind != models.DispatchKindApprove {
-		t.Fatalf("kind = %q, want approve", job.Kind)
-	}
-	var p runnerapi.ApproveTaskPayload
-	if err := json.Unmarshal(job.Payload, &p); err != nil {
-		t.Fatalf("payload unmarshal: %v", err)
-	}
-	if !p.Rejected {
-		t.Fatalf("timeout must auto-REJECT, got %+v", p)
-	}
-	if p.Approver != AutoTimeoutApprover {
-		t.Fatalf("the actor must be identifiable as the system, got %q", p.Approver)
-	}
-	if p.TaskName != "deploy-prod" || p.PipelineRunName != "pr-abc" {
-		t.Fatalf("payload must address the exact task/run, got %+v", p)
-	}
+	// The decision is hub-local: the approval row is stamped Cancelled with the
+	// system actor, and the orchestrator fails the whole run (ruling A).
 	if len(approvals.updated) != 1 || approvals.updated[0].Status != "Cancelled" {
-		t.Fatalf("hub-side record must be closed after enqueue (the job is the delivery contract), got %+v", approvals.updated)
+		t.Fatalf("approval must be closed hub-side, got %+v", approvals.updated)
+	}
+	if approvals.updated[0].Approver != AutoTimeoutApprover {
+		t.Fatalf("the actor must be identifiable as the system, got %q", approvals.updated[0].Approver)
+	}
+	if n := len(svc.dispatchRepo.(*fakeDispatchStore).all()); n != 1 {
+		t.Fatalf("an approval timeout must not enqueue any dispatch job (only the seeded apply row), got %d", n)
+	}
+	run, err := svc.repo.GetByID(approvals.updated[0].RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Phase != runnerapi.PipelineRunFailed {
+		t.Fatalf("run must fail on timeout rejection (ruling A), got %s", run.Phase)
 	}
 	if approvals.updated[0].DecidedAt == nil {
 		t.Fatalf("a closed approval must carry decidedAt (audit)")
@@ -248,35 +250,34 @@ func TestSweepApprovalTimeouts_AutoRejectsExpiredApproval(t *testing.T) {
 }
 
 func TestSweepApprovalTimeouts_LeavesUnexpiredAlone(t *testing.T) {
-	svc, approvals, disp := timeoutFixture(t, 3600, time.Minute, nil)
+	svc, approvals := timeoutFixture(t, 3600, time.Minute)
 
 	closed, err := svc.SweepApprovalTimeouts(context.Background(), time.Now())
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
-	if closed != 0 || len(disp.approvals) != 0 || len(approvals.updated) != 0 {
+	if closed != 0 || len(approvals.updated) != 0 {
 		t.Fatalf("an unexpired approval must be untouched, closed=%d", closed)
 	}
 }
 
 // timeoutSeconds=0 = 无限期等待（契约原文），绝不能被当成"立刻超时"整批关掉。
 func TestSweepApprovalTimeouts_ZeroTimeoutWaitsForever(t *testing.T) {
-	svc, _, disp := timeoutFixture(t, 0, 1000*time.Hour, nil)
+	svc, _ := timeoutFixture(t, 0, 1000*time.Hour)
 
 	closed, err := svc.SweepApprovalTimeouts(context.Background(), time.Now())
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
-	if closed != 0 || len(disp.approvals) != 0 {
+	if closed != 0 {
 		t.Fatalf("a task without a timeout must never be auto-closed, closed=%d", closed)
 	}
 }
 
-// target 离线时自动拒绝**持久入队**（新契约 2026-12-10）：决策落 PG 即受理，
-// hub 记录随即关闭；job 由持有连接的副本在 runner 重连后经 drain 投递——
-// 旧契约的「离线搁置、记录保持 Pending」随控制指令收编 dispatch_jobs 一并退役。
-func TestSweepApprovalTimeouts_OfflineTargetQueuesAutoReject(t *testing.T) {
-	svc, approvals, _ := timeoutFixture(t, 60, 10*time.Minute, nil)
+// An offline target does not defer the timeout: the decision is hub-local,
+// so the approval closes and the run fails with or without a reachable target.
+func TestSweepApprovalTimeouts_OfflineTargetStillAutoRejects(t *testing.T) {
+	svc, approvals := timeoutFixture(t, 60, 10*time.Minute)
 
 	closed, err := svc.SweepApprovalTimeouts(context.Background(), time.Now())
 	if err != nil {
@@ -288,9 +289,8 @@ func TestSweepApprovalTimeouts_OfflineTargetQueuesAutoReject(t *testing.T) {
 	if len(approvals.updated) != 1 || approvals.updated[0].Status != "Cancelled" {
 		t.Fatalf("approval must be closed (decision durable in PG), got %+v", approvals.updated)
 	}
-	job := firstControlJob(t, svc)
-	if job.Kind != models.DispatchKindApprove || job.State != models.DispatchJobPending {
-		t.Fatalf("job = kind %q state %q, want approve/pending", job.Kind, job.State)
+	if n := len(svc.dispatchRepo.(*fakeDispatchStore).all()); n != 1 {
+		t.Fatalf("an offline timeout must not enqueue any dispatch job (only the seeded apply row), got %d", n)
 	}
 }
 
@@ -304,7 +304,7 @@ func TestSweepApprovalTimeouts_WithoutStoreIsNoop(t *testing.T) {
 }
 
 func TestRunApprovalTimeouts_DisabledByZeroInterval(t *testing.T) {
-	svc, approvals, _ := timeoutFixture(t, 60, time.Hour, nil)
+	svc, approvals := timeoutFixture(t, 60, time.Hour)
 	// 立即返回 = 不启动 ticker，也不扫第一轮。
 	done := make(chan struct{})
 	go func() { svc.RunApprovalTimeouts(context.Background(), 0); close(done) }()
@@ -335,8 +335,8 @@ func (s *stubProductionPolicy) ProductionTargets(ids []uuid.UUID) ([]uuid.UUID, 
 }
 
 // approvalGateService 与 newFullTestService 同构，但定义里**带**一个人工审核阶段。
-func approvalGateService(disp Dispatcher, store DispatchJobStore) *PipelineRunService {
-	svc := newFullTestService(disp, store)
+func approvalGateService(store DispatchJobStore) *PipelineRunService {
+	svc := newFullTestService(store)
 	svc.taskTemplateRepo = gateTemplateStore{}
 	return svc
 }
@@ -358,8 +358,7 @@ func (gateTemplateStore) ListByStageID(uuid.UUID) ([]pipelinemodels.PipelineTask
 
 func TestProductionGuard_RefusesProductionTriggerWithoutApprovalGate(t *testing.T) {
 	store := newFakeDispatchStore()
-	disp := &fakeDispatcher{}
-	svc := newFullTestService(disp, store)
+	svc := newFullTestService(store)
 	targetID := uuid.New()
 	svc.SetProductionPolicy(&stubProductionPolicy{prod: []uuid.UUID{targetID}})
 
@@ -382,14 +381,14 @@ func TestProductionGuard_RefusesProductionTriggerWithoutApprovalGate(t *testing.
 	if len(runs) != 0 {
 		t.Fatalf("no run may be created when the policy refuses the trigger, got %d", len(runs))
 	}
-	if len(store.all()) != 0 || disp.count() != 0 {
+	if len(store.all()) != 0 {
 		t.Fatalf("no dispatch job may be enqueued when the trigger is refused")
 	}
 }
 
 func TestProductionGuard_RefusesFanoutBeforeCreatingAnyRun(t *testing.T) {
 	store := newFakeDispatchStore()
-	svc := newFullTestService(&fakeDispatcher{}, store)
+	svc := newFullTestService(store)
 	prod, other := uuid.New(), uuid.New()
 	svc.SetProductionPolicy(&stubProductionPolicy{prod: []uuid.UUID{prod}})
 
@@ -403,7 +402,7 @@ func TestProductionGuard_RefusesFanoutBeforeCreatingAnyRun(t *testing.T) {
 
 func TestProductionGuard_AllowsProductionWithApprovalGate(t *testing.T) {
 	store := newFakeDispatchStore()
-	svc := approvalGateService(&fakeDispatcher{}, store)
+	svc := approvalGateService(store)
 	targetID := uuid.New()
 	svc.SetProductionPolicy(&stubProductionPolicy{prod: []uuid.UUID{targetID}})
 
@@ -417,7 +416,7 @@ func TestProductionGuard_AllowsProductionWithApprovalGate(t *testing.T) {
 }
 
 func TestProductionGuard_AllowsNonProductionWithoutGate(t *testing.T) {
-	svc := newFullTestService(&fakeDispatcher{}, newFakeDispatchStore())
+	svc := newFullTestService(newFakeDispatchStore())
 	targetID := uuid.New()
 	policy := &stubProductionPolicy{prod: nil} // 该 target 不是生产环境
 	svc.SetProductionPolicy(policy)
@@ -433,7 +432,7 @@ func TestProductionGuard_AllowsNonProductionWithoutGate(t *testing.T) {
 // 策略查询失败 ⇒ 拒绝（fail-closed）。放行一个本该被审批卡住的生产发布，代价远大于
 // 一次"稍后重试触发"。
 func TestProductionGuard_FailsClosedWhenPolicyLookupFails(t *testing.T) {
-	svc := newFullTestService(&fakeDispatcher{}, newFakeDispatchStore())
+	svc := newFullTestService(newFakeDispatchStore())
 	targetID := uuid.New()
 	svc.SetProductionPolicy(&stubProductionPolicy{err: errors.New("db down")})
 
@@ -445,7 +444,7 @@ func TestProductionGuard_FailsClosedWhenPolicyLookupFails(t *testing.T) {
 
 // 未装配策略 = 没有平台级生产规则，触发照旧（与鉴权关闭时管理面裸挂同一口径）。
 func TestProductionGuard_NoPolicyWiredAllows(t *testing.T) {
-	svc := newFullTestService(&fakeDispatcher{}, newFakeDispatchStore())
+	svc := newFullTestService(newFakeDispatchStore())
 	targetID := uuid.New()
 	if _, err := svc.Trigger(uuid.New(), &models.TriggerRequest{TargetID: &targetID}); err != nil {
 		t.Fatalf("without a policy, triggers are unaffected: %v", err)

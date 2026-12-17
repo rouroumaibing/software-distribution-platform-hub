@@ -140,9 +140,8 @@ func TestApprovalTimeoutExecFailsRunLocally(t *testing.T) {
 
 	svc := &PipelineRunService{
 		repo: runs, taskRepo: tasks, approvalRepo: approvals,
-		dispatchRepo: dispatch, dispatcher: &fakeDispatcher{},
-		stageRepo: execTimeoutStageStore{}, taskTemplateRepo: execTimeoutTemplateStore{timeout: 60},
-		execEnabled: true,
+		dispatchRepo: dispatch,
+		stageRepo:    execTimeoutStageStore{}, taskTemplateRepo: execTimeoutTemplateStore{timeout: 60},
 	}
 
 	closed, err := svc.SweepApprovalTimeouts(context.Background(), time.Now())
@@ -155,9 +154,8 @@ func TestApprovalTimeoutExecFailsRunLocally(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, runnerapi.PipelineRunFailed, row.Phase)
 
-	// No legacy approve control job may be enqueued on the exec track.
-	for _, j := range dispatch.all() {
-		require.NotEqual(t, models.DispatchKindApprove, j.Kind, "exec track must not enqueue control jobs")
-	}
+	// The timeout decision is hub-local: no new dispatch row of any kind is
+	// created beyond the seeded completed apply segment.
+	require.Len(t, dispatch.all(), 1, "an approval timeout must not enqueue any dispatch row")
 	require.Equal(t, AutoTimeoutApprover, approvals.rows[0].Approver)
 }

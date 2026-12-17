@@ -1,57 +1,20 @@
 package service
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
+	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
-
-var errOffline = errors.New("runner offline")
-
-// fakeDispatcher records NotifyJobs signals and can be toggled to fail.
-// Since the §2.6 notify/claim switch the dispatcher carries no payload: it
-// only emits the best-effort "work is waiting" ping, and delivery state
-// transitions (pending → dispatched) belong exclusively to the claim path.
-type fakeDispatcher struct {
-	mu         sync.Mutex
-	fail       bool
-	notified   []uuid.UUID
-	localConns map[uuid.UUID]bool // nil = no target has a local connection
-}
-
-func (f *fakeDispatcher) HasLocalConn(targetID uuid.UUID) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.localConns[targetID]
-}
-
-func (f *fakeDispatcher) NotifyJobs(ctx context.Context, targetID uuid.UUID) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.fail {
-		return errOffline
-	}
-	f.notified = append(f.notified, targetID)
-	return nil
-}
-
-func (f *fakeDispatcher) count() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.notified)
-}
 
 // fakeDispatchStore is an in-memory DispatchJobStore for offline unit tests.
 type fakeDispatchStore struct {
@@ -87,19 +50,6 @@ func (s *fakeDispatchStore) GetByID(id uuid.UUID) (*models.DispatchJob, error) {
 	return &cp, nil
 }
 
-func (s *fakeDispatchStore) ListPendingByTarget(targetID uuid.UUID) ([]models.DispatchJob, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []models.DispatchJob
-	for _, id := range s.order {
-		j := s.jobs[id]
-		if j.TargetID == targetID && (j.State == models.DispatchJobPending || j.State == models.DispatchJobFailed) {
-			out = append(out, *j)
-		}
-	}
-	return out, nil
-}
-
 func (s *fakeDispatchStore) MarkDispatching(id uuid.UUID) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -122,22 +72,6 @@ func (s *fakeDispatchStore) MarkDispatched(id uuid.UUID) error {
 	j.State = models.DispatchJobDispatched
 	j.LastError = ""
 	j.NextRetryAt = nil
-	return nil
-}
-
-// MarkPending releases a claimed job back to pending without consuming the
-// retry budget (offline-target path, see repository.MarkPending).
-func (s *fakeDispatchStore) MarkPending(id uuid.UUID) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	j := s.jobs[id]
-	j.State = models.DispatchJobPending
-	j.NextRetryAt = nil
-	// Mirror the repository rollback: an offline round must not consume the
-	// retry budget (invariants.md §A2).
-	if j.Attempts > 0 {
-		j.Attempts--
-	}
 	return nil
 }
 
@@ -190,19 +124,6 @@ func (s *fakeDispatchStore) ListActiveApplyByRun(pipelineRunID uuid.UUID) ([]mod
 	return out, nil
 }
 
-func (s *fakeDispatchStore) ListDueRetry(now time.Time) ([]models.DispatchJob, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []models.DispatchJob
-	for _, id := range s.order {
-		j := s.jobs[id]
-		if j.State == models.DispatchJobFailed && j.NextRetryAt != nil && !j.NextRetryAt.After(now) {
-			out = append(out, *j)
-		}
-	}
-	return out, nil
-}
-
 func (s *fakeDispatchStore) ListStaleDispatching(cutoff time.Time) ([]models.DispatchJob, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -211,35 +132,6 @@ func (s *fakeDispatchStore) ListStaleDispatching(cutoff time.Time) ([]models.Dis
 		j := s.jobs[id]
 		if j.State == models.DispatchJobDispatching && j.UpdatedAt.Before(cutoff) {
 			out = append(out, *j)
-		}
-	}
-	return out, nil
-}
-
-func (s *fakeDispatchStore) ListStaleDispatched(cutoff time.Time) ([]models.DispatchJob, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []models.DispatchJob
-	for _, id := range s.order {
-		j := s.jobs[id]
-		if j.State == models.DispatchJobDispatched && j.UpdatedAt.Before(cutoff) {
-			out = append(out, *j)
-		}
-	}
-	return out, nil
-}
-
-func (s *fakeDispatchStore) ListPending(limit int) ([]models.DispatchJob, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []models.DispatchJob
-	for _, id := range s.order {
-		j := s.jobs[id]
-		if j.State == models.DispatchJobPending {
-			out = append(out, *j)
-		}
-		if len(out) >= limit {
-			break
 		}
 	}
 	return out, nil
@@ -299,11 +191,10 @@ func (s *fakeDispatchStore) mustGet(t *testing.T, id uuid.UUID) *models.Dispatch
 	return j
 }
 
-func newTestService(disp Dispatcher, store DispatchJobStore) *PipelineRunService {
+func newTestService(store DispatchJobStore) *PipelineRunService {
 	return &PipelineRunService{
-		dispatcher:    disp,
-		dispatchRepo:  store,
-		sweepInterval: 20 * time.Millisecond,
+		dispatchRepo: store,
+		targetSvc:    fakeTargetStore{status: targetmodels.TargetStatusOnline},
 	}
 }
 
@@ -326,13 +217,11 @@ func mustMarshal(t *testing.T, v any) datatypes.JSON {
 
 func timePtr(t time.Time) *time.Time { return &t }
 
-// TestTriggerOfflineRunNotFailed: when the Runner is offline, enqueueDispatch
-// must NOT fail the trigger — the run stays Pending and a recoverable (failed)
-// job is recorded for later redelivery.
-func TestTriggerOfflineRunNotFailed(t *testing.T) {
+// TestEnqueueDispatchPersistsPendingExecRow: enqueueDispatch persists one
+// pending exec row carrying the payload; nothing is pushed at enqueue time.
+func TestEnqueueDispatchPersistsPendingExecRow(t *testing.T) {
 	store := newFakeDispatchStore()
-	disp := &fakeDispatcher{fail: true}
-	svc := newTestService(disp, store)
+	svc := newTestService(store)
 
 	runID, targetID := uuid.New(), uuid.New()
 	run := &models.PipelineRun{ID: runID, Phase: runnerapi.PipelineRunPending}
@@ -353,145 +242,10 @@ func TestTriggerOfflineRunNotFailed(t *testing.T) {
 	if len(jobs) != 1 {
 		t.Fatalf("expected 1 dispatch job, got %d", len(jobs))
 	}
-	if jobs[0].State == models.DispatchJobDispatched {
-		t.Fatalf("offline job must not be dispatched, got %s", jobs[0].State)
-	}
-	if disp.count() != 0 {
-		t.Fatalf("dispatcher must not be called when offline, got %d calls", disp.count())
-	}
-}
-
-// TestDrainTargetNotifiesOnReconnect: a job enqueued while offline gets its
-// "work is waiting" signal when the Runner reconnects (DrainTarget). The job
-// itself stays pending — the claim path owns the dispatched terminal state.
-func TestDrainTargetNotifiesOnReconnect(t *testing.T) {
-	store := newFakeDispatchStore()
-	targetID := uuid.New()
-	disp := &fakeDispatcher{fail: true} // start offline (no local conns)
-	svc := newTestService(disp, store)
-
-	runID := uuid.New()
-	if err := svc.enqueueDispatch(runID, targetID, samplePayload()); err != nil {
-		t.Fatalf("enqueue: %v", err)
-	}
-	if disp.count() != 0 {
-		t.Fatalf("should be offline, got %d notifies", disp.count())
-	}
-
-	// Runner comes online (connection owned by this replica, frames deliver).
-	disp.mu.Lock()
-	disp.fail = false
-	disp.localConns = map[uuid.UUID]bool{targetID: true}
-	disp.mu.Unlock()
-	if err := svc.DrainTarget(context.Background(), targetID); err != nil {
-		t.Fatalf("drain: %v", err)
-	}
-
-	jobs := store.all()
-	if len(jobs) != 1 {
-		t.Fatalf("expected 1 job, got %d", len(jobs))
-	}
-	// The notify switch changed delivery semantics: the signal went out, the
-	// job stays pending until the Runner claims it over HTTP.
 	if jobs[0].State != models.DispatchJobPending {
-		t.Fatalf("job should stay pending after notify (claim owns the terminal state), got %s", jobs[0].State)
+		t.Fatalf("job must stay pending until the executor claims it, got %s", jobs[0].State)
 	}
-	if disp.count() != 1 || disp.notified[0] != targetID {
-		t.Fatalf("dispatcher should signal once for the target, got %v", disp.notified)
-	}
-}
-
-// TestNotifySkippedKeepsJobPending: a notify aimed at a target without a
-// local connection is skipped silently (claim poller recovers), and the job
-// remains untouched — no attempts consumed, no state written.
-func TestNotifySkippedKeepsJobPending(t *testing.T) {
-	store := newFakeDispatchStore()
-	disp := &fakeDispatcher{} // no local conns
-	svc := newTestService(disp, store)
-
-	runID, targetID := uuid.New(), uuid.New()
-	if err := store.Create(&models.DispatchJob{
-		PipelineRunID: runID,
-		TargetID:      targetID,
-		Payload:       mustMarshal(t, samplePayload()),
-		State:         models.DispatchJobPending,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	jobID := store.all()[0].ID
-
-	// Notify attempts never fail and never mutate the job.
-	for i := 0; i < 5; i++ {
-		if err := svc.tryDeliver(context.Background(), jobID); err != nil {
-			t.Fatalf("notify must never error on the skipped path (attempt %d): %v", i, err)
-		}
-	}
-	j := store.mustGet(t, jobID)
-	if j.State != models.DispatchJobPending {
-		t.Fatalf("job must stay pending after skipped notifies, got %s", j.State)
-	}
-	if j.Attempts != 0 {
-		t.Fatalf("skipped notifies must not consume attempts, got %d", j.Attempts)
-	}
-	if disp.count() != 0 {
-		t.Fatalf("no signal may be emitted without a local connection, got %d", disp.count())
-	}
-
-	// A dispatched job is a no-op on further notify rounds.
-	disp.mu.Lock()
-	disp.localConns = map[uuid.UUID]bool{targetID: true}
-	disp.mu.Unlock()
-	if err := store.MarkDispatched(jobID); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.tryDeliver(context.Background(), jobID); err != nil {
-		t.Fatalf("dispatched job notify should be a no-op, got %v", err)
-	}
-	if disp.count() != 0 {
-		t.Fatalf("no signal may be emitted for an already-dispatched job, got %d", disp.count())
-	}
-}
-
-// TestSweepPendingNotifiesDueJobs: the background sweeper signals failed jobs
-// whose backoff has elapsed (legacy rows from the push era) once the Runner
-// is reachable; the claim path owns the terminal state.
-func TestSweepPendingNotifiesDueJobs(t *testing.T) {
-	store := newFakeDispatchStore()
-	targetID := uuid.New()
-	disp := &fakeDispatcher{fail: false, localConns: map[uuid.UUID]bool{targetID: true}}
-	svc := newTestService(disp, store)
-
-	runID := uuid.New()
-	if err := store.Create(&models.DispatchJob{
-		PipelineRunID: runID,
-		TargetID:      targetID,
-		Payload:       mustMarshal(t, samplePayload()),
-		State:         models.DispatchJobFailed,
-		Attempts:      3,
-		LastError:     "boom",
-		NextRetryAt:   timePtr(time.Now().Add(-time.Second)),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	jobID := store.all()[0].ID
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { svc.SweepPending(ctx); close(done) }()
-
-	// Explicit condition wait: poll the notify record with a bounded tick
-	// instead of a bare sleep loop.
-	require.Eventually(t, func() bool {
-		return disp.count() == 1
-	}, 2*time.Second, 10*time.Millisecond, "sweeper did not notify due job in time")
-	cancel()
-	<-done
-
-	if disp.count() != 1 || disp.notified[0] != targetID {
-		t.Fatalf("expected 1 notify from sweeper for the target, got %v", disp.notified)
-	}
-	j := store.mustGet(t, jobID)
-	if j.State != models.DispatchJobFailed {
-		t.Fatalf("sweep notify must not mutate the job (claim owns terminal state), got %s", j.State)
+	if jobs[0].ExecKind != models.ExecKindKubernetes {
+		t.Fatalf("exec kind = %q, want kubernetes", jobs[0].ExecKind)
 	}
 }

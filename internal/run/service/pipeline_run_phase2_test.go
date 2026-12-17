@@ -188,7 +188,8 @@ func (f fakeTargetStore) Get(id uuid.UUID) (*targetmodels.Target, error) {
 			return &f.targets[i], nil
 		}
 	}
-	return &targetmodels.Target{ID: id, Status: f.status, LastHeartbeatAt: f.heartbeat}, nil
+	return &targetmodels.Target{ID: id, Status: f.status, LastHeartbeatAt: f.heartbeat,
+		EnvType: targetmodels.EnvTypeKubernetes, AccessMode: targetmodels.TargetAccessModeKubeconfig}, nil
 }
 func (f fakeTargetStore) List(p common.Pagination) ([]targetmodels.Target, int64, error) {
 	if f.targets != nil {
@@ -199,7 +200,7 @@ func (f fakeTargetStore) List(p common.Pagination) ([]targetmodels.Target, int64
 
 // newFullTestService wires the service with in-memory fakes so the full
 // Trigger (fan-out) / Redispatch paths run without a database.
-func newFullTestService(disp Dispatcher, store DispatchJobStore) *PipelineRunService {
+func newFullTestService(store DispatchJobStore) *PipelineRunService {
 	return &PipelineRunService{
 		repo:             newFakePipelineRunStore(),
 		taskRepo:         fakeTaskRunStore{},
@@ -207,20 +208,17 @@ func newFullTestService(disp Dispatcher, store DispatchJobStore) *PipelineRunSer
 		stageRepo:        fakeStageStore{},
 		taskTemplateRepo: fakeTaskTemplateStore{},
 		targetSvc:        fakeTargetStore{status: targetmodels.TargetStatusOnline},
-		dispatcher:       disp,
 		dispatchRepo:     store,
-		sweepInterval:    20 * time.Millisecond,
 	}
 }
 
 // TestTriggerFanoutCreatesOneRunPerTarget: a trigger with TargetIDs fans
-// out to one independent run per environment, each signalled to its target
-// (job payloads are claimed by the Runner over HTTP; jobs stay pending).
+// out to one independent run per environment, each with a pending exec row
+// stamped for the in-hub executor (nothing is pushed at enqueue time).
 func TestTriggerFanoutCreatesOneRunPerTarget(t *testing.T) {
 	store := newFakeDispatchStore()
 	c1, c2 := uuid.New(), uuid.New()
-	disp := &fakeDispatcher{fail: false, localConns: map[uuid.UUID]bool{c1: true, c2: true}}
-	svc := newFullTestService(disp, store)
+	svc := newFullTestService(store)
 
 	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{
 		TargetIDs:   []uuid.UUID{c1, c2},
@@ -236,8 +234,10 @@ func TestTriggerFanoutCreatesOneRunPerTarget(t *testing.T) {
 	if len(jobs) != 2 {
 		t.Fatalf("expected 2 dispatch jobs, got %d", len(jobs))
 	}
-	if disp.count() != 2 {
-		t.Fatalf("expected 2 notify signals (one per target), got %d", disp.count())
+	for _, j := range jobs {
+		if j.ExecKind != models.ExecKindKubernetes {
+			t.Fatalf("job %s exec kind = %q, want kubernetes", j.ID, j.ExecKind)
+		}
 	}
 	seen := map[uuid.UUID]bool{}
 	for _, r := range runs {
@@ -253,13 +253,12 @@ func TestTriggerFanoutCreatesOneRunPerTarget(t *testing.T) {
 	}
 }
 
-// TestTriggerFanoutOfflineTargetDoesNotFail: with the Runner offline, a
-// fan-out trigger must NOT error — each run stays Pending and its job is
-// queued for later redelivery (durable dispatch).
-func TestTriggerFanoutOfflineTargetDoesNotFail(t *testing.T) {
+// TestTriggerFanoutPersistsDurableRows: the fan-out rows are durable — each
+// run stays Pending and its exec row waits for the executor, so a hub restart
+// between enqueue and claim loses nothing.
+func TestTriggerFanoutPersistsDurableRows(t *testing.T) {
 	store := newFakeDispatchStore()
-	disp := &fakeDispatcher{fail: true} // Runner down
-	svc := newFullTestService(disp, store)
+	svc := newFullTestService(store)
 
 	c1, c2 := uuid.New(), uuid.New()
 	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{TargetIDs: []uuid.UUID{c1, c2}})
@@ -279,29 +278,20 @@ func TestTriggerFanoutOfflineTargetDoesNotFail(t *testing.T) {
 		t.Fatalf("expected 2 jobs, got %d", len(jobs))
 	}
 	for _, j := range jobs {
-		if j.State == models.DispatchJobDispatched {
-			t.Fatalf("offline job must not be dispatched: %s", j.ID)
+		if j.State != models.DispatchJobPending {
+			t.Fatalf("job must stay pending until claimed: %s (%s)", j.ID, j.State)
 		}
-	}
-	if disp.count() != 0 {
-		t.Fatalf("dispatcher must not be called when offline, got %d", disp.count())
 	}
 }
 
 // TestRedispatchDeadJobRetriesAndDelivers: a run whose dispatch job is dead is
-// re-delivered via a fresh job carrying the same payload, and the run is reset
-// from Failed to Pending. The fresh job stays pending and gets its notify
-// signal — the Runner claims the payload over HTTP.
+// re-delivered via a fresh exec row carrying the same payload, and the run is
+// reset from Failed to Pending. The fresh row stays pending for the executor.
 func TestRedispatchDeadJobRetriesAndDelivers(t *testing.T) {
 	store := newFakeDispatchStore()
-	disp := &fakeDispatcher{}
-	svc := newFullTestService(disp, store)
+	svc := newFullTestService(store)
 
 	runID, targetID := uuid.New(), uuid.New()
-	disp.mu.Lock()
-	disp.fail = false
-	disp.localConns = map[uuid.UUID]bool{targetID: true}
-	disp.mu.Unlock()
 	if err := svc.repo.Create(&models.PipelineRun{ID: runID, TargetID: targetID, Phase: runnerapi.PipelineRunFailed}); err != nil {
 		t.Fatal(err)
 	}
@@ -322,8 +312,8 @@ func TestRedispatchDeadJobRetriesAndDelivers(t *testing.T) {
 	if job.State != models.DispatchJobPending {
 		t.Fatalf("redispatch job should stay pending (claim owns the terminal state), got %s", job.State)
 	}
-	if disp.count() != 1 {
-		t.Fatalf("expected 1 notify signal from redispatch, got %d", disp.count())
+	if job.ExecKind != models.ExecKindKubernetes {
+		t.Fatalf("redispatch exec kind = %q, want kubernetes", job.ExecKind)
 	}
 	r, err := svc.repo.GetByID(runID)
 	if err != nil {
@@ -339,7 +329,7 @@ func TestRedispatchDeadJobRetriesAndDelivers(t *testing.T) {
 // payload instead of replaying the old identity (D6 / #30).
 func TestRedispatchMintsFreshRunToken(t *testing.T) {
 	store := newFakeDispatchStore()
-	svc := newFullTestService(&fakeDispatcher{}, store)
+	svc := newFullTestService(store)
 	minter := runtoken.NewMinter([]byte("redispatch-test-secret"), 0)
 	svc.SetRunTokenMinter(minter)
 
@@ -387,7 +377,7 @@ func TestRedispatchMintsFreshRunToken(t *testing.T) {
 // leave no new job behind (a Minter with an empty secret fails deterministically).
 func TestRedispatchFailsWhenTokenMintFails(t *testing.T) {
 	store := newFakeDispatchStore()
-	svc := newFullTestService(&fakeDispatcher{}, store)
+	svc := newFullTestService(store)
 	svc.SetRunTokenMinter(runtoken.NewMinter([]byte{}, 0))
 
 	runID, targetID := uuid.New(), uuid.New()
@@ -414,12 +404,11 @@ func TestRedispatchFailsWhenTokenMintFails(t *testing.T) {
 	}
 }
 
-// TestRedispatchOfflineStaysPending: when the Runner is offline, Redispatch
-// still succeeds by enqueuing a pending job; delivery happens on reconnect.
-func TestRedispatchOfflineStaysPending(t *testing.T) {
+// TestRedispatchStaysPending: Redispatch succeeds by enqueuing a pending exec
+// row; the executor claims it on its next tick.
+func TestRedispatchStaysPending(t *testing.T) {
 	store := newFakeDispatchStore()
-	disp := &fakeDispatcher{fail: true}
-	svc := newFullTestService(disp, store)
+	svc := newFullTestService(store)
 
 	runID, targetID := uuid.New(), uuid.New()
 	if err := svc.repo.Create(&models.PipelineRun{ID: runID, TargetID: targetID, Phase: runnerapi.PipelineRunFailed}); err != nil {
@@ -439,11 +428,8 @@ func TestRedispatchOfflineStaysPending(t *testing.T) {
 	if err != nil {
 		t.Fatalf("redispatch: %v", err)
 	}
-	if job.State == models.DispatchJobDispatched {
-		t.Fatalf("offline redispatch must stay pending, got %s", job.State)
-	}
-	if disp.count() != 0 {
-		t.Fatalf("dispatcher must not be called when offline, got %d", disp.count())
+	if job.State != models.DispatchJobPending {
+		t.Fatalf("redispatch must stay pending, got %s", job.State)
 	}
 	r, _ := svc.repo.GetByID(runID)
 	if r.Phase != runnerapi.PipelineRunPending {
@@ -455,8 +441,7 @@ func TestRedispatchOfflineStaysPending(t *testing.T) {
 // redelivered; the caller should re-trigger the pipeline instead.
 func TestRedispatchNoDispatchRecord(t *testing.T) {
 	store := newFakeDispatchStore()
-	disp := &fakeDispatcher{}
-	svc := newFullTestService(disp, store)
+	svc := newFullTestService(store)
 
 	runID := uuid.New()
 	if err := svc.repo.Create(&models.PipelineRun{ID: runID, Phase: runnerapi.PipelineRunPending}); err != nil {

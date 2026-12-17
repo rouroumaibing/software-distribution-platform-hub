@@ -77,9 +77,9 @@ func (s *PipelineRunService) shouldQueue(pipelineID uuid.UUID) (bool, error) {
 }
 
 // dispatchStateForRun derives the initial dispatch-job state for a run (O-41):
-// a PendingQueue run gets a held job so SweepPending / DrainTarget skip it
+// a PendingQueue run gets a held job so the executor claim scan skips it
 // until promotion flips it back to pending. Lookup failure falls back to
-// pending (the legacy path) rather than silently stranding a live run.
+// pending rather than silently stranding a live run.
 func (s *PipelineRunService) dispatchStateForRun(runID uuid.UUID) models.DispatchJobState {
 	if s == nil || s.repo == nil {
 		return models.DispatchJobPending
@@ -102,8 +102,7 @@ func activeRunPhasesPlusQueued() []string {
 // SweepQueued promotes PendingQueue runs (O-41) as capacity frees: per
 // pipeline, fill up to the concurrency limit N from the oldest queued runs.
 // Promotion flips the run back to Pending and releases its held dispatch job
-// so the normal delivery machinery (DrainTarget / SweepPending) takes over
-// unchanged. The promotion itself is a phase-guarded CAS on PendingQueue: a
+// so the executor claim scan picks it up unchanged. The promotion itself is a phase-guarded CAS on PendingQueue: a
 // cancel that won the race first keeps its Cancelled outcome, and the sweeper
 // never resurrects it. Per-run failures are logged and swallowed —
 // housekeeping must never take the trigger path down.

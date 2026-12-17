@@ -97,15 +97,6 @@ var (
 	buildDate    = "dev"
 )
 
-// noOpDispatcher satisfies the run service's optional WS-notify hook when exec
-// is the only channel. HasLocalConn=false makes every legacy notify path a
-// silent no-op; the in-hub executor consumes dispatch_jobs directly via CAS,
-// so no "work waiting" signal has any consumer here (D-S5-1).
-type noOpDispatcher struct{}
-
-func (noOpDispatcher) NotifyJobs(context.Context, uuid.UUID) error { return nil }
-func (noOpDispatcher) HasLocalConn(uuid.UUID) bool                 { return false }
-
 // @title           Software Distribution Platform Hub API
 // @version         1.0
 // @description     Control plane API for the K8s software distribution platform: orgs, catalogs, components, pipelines, runs, targets and permissions.
@@ -319,10 +310,6 @@ func main() {
 	// --- 数据生命周期 GC（O-37）：审计日志 / 运行日志 / 制品版本保留与滚删 --------
 	wireRetentionGC(ctx, cfg, gdb)
 
-	// HUB-CONTROL-PLANE / D-S5-1: exec is the only execution channel. The
-	// gateway WS / claim / enroll / rotation / heartbeat channel is retired;
-	// the run service's Dispatcher is a no-op (the in-hub executor consumes
-	// dispatch_jobs directly, no WS "work waiting" signal needed).
 	approvalRepo := runrepo.NewPipelineApprovalRepository(gdb)
 	// componentMetaResolver lets the run service denormalize org_id /
 	// component_id onto hub-side PipelineApproval rows (DATA-MODEL §7.4).
@@ -401,7 +388,6 @@ func main() {
 		stageRepo:        stageRepo,
 		taskTemplateRepo: taskTemplateRepo,
 		targetSvc:        targetSvc,
-		dispatcher:       noOpDispatcher{},
 		sweepGate:        coordGate(coord),
 		dispatchRepo:     dispatchJobRepo,
 		logRepo:          taskRunLogRepo,
@@ -451,7 +437,6 @@ func main() {
 			return runTokenMinter.Mint(job.PipelineRunID, time.Now())
 		}, execCfg)
 	execCleanup.SetSweepGate(coordGate(coord))
-	runSvc.SetExecEnabled(true)
 	go execCleanup.Run(ctx)
 	applog.Infof("hub: in-hub executor started (namespace=%s image=%s callback=%s)", execCfg.Namespace, execCfg.Image, execCfg.CallbackBase)
 

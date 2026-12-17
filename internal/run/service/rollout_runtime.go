@@ -26,9 +26,9 @@ func (s *PipelineRunService) SetRolloutDriver(d RolloutDriver) {
 
 // maybeStartRollout starts the canary poller once, when a Release task with
 // a Canary spec first reports Succeeded. Called from ApplyStatus after the
-// task status write. No-op unless exec mode + a driver are wired.
+// task status write. No-op unless a driver is wired.
 func (s *PipelineRunService) maybeStartRollout(ctx context.Context, run *models.PipelineRun, taskName string, phase runnerapi.TaskRunPhase) {
-	if !s.execEnabled || s.rolloutDriver == nil || phase != runnerapi.TaskRunSucceeded {
+	if s.rolloutDriver == nil || phase != runnerapi.TaskRunSucceeded {
 		return
 	}
 	tr, err := s.taskRepo.GetByRunAndTaskName(run.ID, taskName)

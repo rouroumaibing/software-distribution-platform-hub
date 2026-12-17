@@ -20,15 +20,11 @@ import (
 )
 
 // Advance is the sink the exec callback calls after a segment-done frame.
-// Legacy WS runs (execEnabled=false) are untouched.
 func (s *PipelineRunService) Advance(ctx context.Context, runID uuid.UUID) error {
 	return s.advance(ctx, runID)
 }
 
 func (s *PipelineRunService) advance(ctx context.Context, runID uuid.UUID) error {
-	if !s.execEnabled {
-		return nil
-	}
 	s.advanceMu.Lock()
 	defer s.advanceMu.Unlock()
 

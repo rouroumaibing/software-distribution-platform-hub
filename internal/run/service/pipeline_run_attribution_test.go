@@ -32,7 +32,7 @@ func (f fakeEnvMeta) UniqueByComponentTargetNamespace(uuid.UUID, uuid.UUID, stri
 
 func TestTriggerStampsOrgAndEnvironmentAttribution(t *testing.T) {
 	store := newFakeDispatchStore()
-	svc := newFullTestService(&fakeDispatcher{fail: false}, store)
+	svc := newFullTestService(store)
 	componentID, orgID, envID := uuid.New(), uuid.New(), uuid.New()
 	svc.componentMeta = fakeComponentMeta{componentID: componentID, orgID: orgID}
 	svc.environmentMeta = fakeEnvMeta{envID: envID, ok: true}
@@ -59,7 +59,7 @@ func TestTriggerAttribution_AmbiguousEnvStaysEmpty(t *testing.T) {
 	// 环境解析歧义/未命中（ok=false）→ environment_id 留空，org_id 照常落；
 	// 触发本身不受影响（归属是统计/指派精度问题，不是闸门）。
 	store := newFakeDispatchStore()
-	svc := newFullTestService(&fakeDispatcher{fail: false}, store)
+	svc := newFullTestService(store)
 	orgID := uuid.New()
 	svc.componentMeta = fakeComponentMeta{componentID: uuid.New(), orgID: orgID}
 	svc.environmentMeta = fakeEnvMeta{envID: uuid.New(), ok: false}
@@ -84,7 +84,7 @@ func TestTriggerAttribution_AmbiguousEnvStaysEmpty(t *testing.T) {
 func TestTriggerAttribution_AbsentMetaStaysEmpty(t *testing.T) {
 	// 未装配 resolver（旧库/单测缺省）→ 两列留空，触发照常。
 	store := newFakeDispatchStore()
-	svc := newFullTestService(&fakeDispatcher{fail: false}, store)
+	svc := newFullTestService(store)
 
 	targetID := uuid.New()
 	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{

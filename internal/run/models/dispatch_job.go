@@ -15,9 +15,9 @@ const (
 	DispatchJobPending DispatchJobState = "pending"
 	// DispatchJobDispatching means a delivery attempt is in flight (claimed).
 	DispatchJobDispatching DispatchJobState = "dispatching"
-	// DispatchJobDispatched means the payload was successfully sent to the Runner.
+	// DispatchJobDispatched means the execution Job is launched and running.
 	DispatchJobDispatched DispatchJobState = "dispatched"
-	// DispatchJobFailed means a delivery attempt failed and it is awaiting backoff retry.
+	// DispatchJobFailed means a launch attempt failed and the row awaits backoff retry.
 	DispatchJobFailed DispatchJobState = "failed"
 	// DispatchJobDead means retries are exhausted; the job is retired.
 	DispatchJobDead DispatchJobState = "dead"
@@ -31,29 +31,19 @@ const (
 	DispatchJobHeld DispatchJobState = "held"
 )
 
-// DispatchJobKind discriminates what Payload carries. Control commands
-// (approve / rollout / rerun / cancel) ride the same durable queue as run
-// specs so a command landing on a replica that does not hold the target's
-// WebSocket is delivered by the connection-owning replica's pump instead of
-// failing with ErrRunnerOffline.
+// DispatchJobKind discriminates what Payload carries. Only apply exists:
+// control commands (approve / rollout / rerun / cancel) are hub-local state
+// transitions on the executor track and never ride this queue.
 type DispatchJobKind string
 
 const (
-	// DispatchKindApply is the original kind: a full PipelineRun spec.
+	// DispatchKindApply carries a full PipelineRun spec.
 	DispatchKindApply DispatchJobKind = "apply"
-	// DispatchKindApprove carries an ApproveTaskPayload decision.
-	DispatchKindApprove DispatchJobKind = "approve"
-	// DispatchKindRollout carries a RolloutControlPayload pause/promote/rollback.
-	DispatchKindRollout DispatchJobKind = "rollout"
-	// DispatchKindRerun carries a RerunTaskPayload.
-	DispatchKindRerun DispatchJobKind = "rerun"
-	// DispatchKindCancel carries a CancelPipelineRunPayload.
-	DispatchKindCancel DispatchJobKind = "cancel"
 )
 
 // ExecKind snapshots the target environment kind an execution Job runs
-// against (RUNNER-INHUB design §4). Empty on rows that predate the in-hub
-// executor or ride a non-execution control path.
+// against. Required: the service boundary rejects a target whose access
+// mode and env type do not map onto a kind.
 type ExecKind string
 
 const (
@@ -65,31 +55,29 @@ const (
 	ExecKindVM ExecKind = "vm"
 )
 
-// DispatchJob is the durable record of one attempt to deliver a PipelineRun's
-// spec to its target's Runner. Trigger enqueues a pending job instead
-// of dispatching inline; a background sweeper (or an immediate redelivery when
-// the Runner reconnects) delivers it. This decouples run creation from Runner
-// connectivity: a run survives a temporarily-offline target and is delivered
-// once the Runner comes back, instead of failing the whole trigger.
+// DispatchJob is the durable record of one execution round of a PipelineRun:
+// Trigger enqueues a pending apply row stamped with the target's exec kind, and
+// the in-hub executor claims it via CAS and launches one Job per row. This
+// decouples run creation from cluster/API-server availability: a row survives a
+// hub restart or a failed launch and is re-claimed once the backoff elapses.
 type DispatchJob struct {
 	ID uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 
 	PipelineRunID uuid.UUID `gorm:"type:uuid;not null;index" json:"pipelineRunId"`
-	// TargetID is the target environment id (== the Runner's registered target id).
-	// (target_id, state, created_at) 复合索引：ListPendingByTarget 的查询形状
+	// TargetID is the target environment the execution round runs against.
+	// (target_id, state, created_at) 复合索引：按 target 定位活跃行的查询形状
 	// （ADR-002 §2 决策 B 按查询形状定索引的裁定）。
 	TargetID uuid.UUID `gorm:"type:uuid;not null;index;index:idx_dispatch_jobs_target_state_created,priority:1" json:"targetId"`
 
-	// Payload is the exact payload the Runner must receive (apply spec or a
-	// control command per Kind), stored so redelivery needs no re-derivation.
+	// Payload is the exact apply payload the Job must receive, stored so a
+	// re-launch needs no re-derivation.
 	Payload datatypes.JSON `gorm:"type:jsonb;not null" json:"-"`
 
-	// Kind discriminates the payload type; empty/apply rows predate the
-	// control-command queue and are always apply payloads.
+	// Kind discriminates the payload type; apply is the only kind written.
 	Kind DispatchJobKind `gorm:"size:32;not null;default:apply;index" json:"kind"`
 
-	// (state, created_at) 复合索引：pending-delivery 泵的查询形状
-	// （WHERE state='pending' ORDER BY created_at，跨副本投递泵）。
+	// (state, created_at) 复合索引：executor 领取扫描的查询形状
+	// （WHERE state IN (pending, failed-due) ORDER BY created_at）。
 	State DispatchJobState `gorm:"size:32;not null;default:pending;index;index:idx_dispatch_jobs_target_state_created,priority:2;index:idx_dispatch_jobs_state_created,priority:1" json:"state"`
 
 	Attempts    int        `gorm:"not null;default:0" json:"attempts"`

@@ -56,7 +56,11 @@ type Config struct {
 	ExecCAFile string
 	// ExecConcurrency caps concurrently running Jobs per hub instance.
 	ExecConcurrency int
-	// ExecTimeout bounds one execution round before the reaper reclaims it.
+	// ExecTimeout is the stale-dispatching cutoff: how long a row may stay in
+	// dispatching (Job launched, no callback yet) before the reaper treats the
+	// round as lost and re-queues it. It bounds the hub-crash recovery window
+	// only, so it is sized to the launch path (two API calls, no image pull),
+	// not to the execution itself.
 	ExecTimeout time.Duration
 	// ExecTick is the executor claim-loop interval.
 	ExecTick time.Duration
@@ -209,23 +213,6 @@ type Config struct {
 	// 'queue' policy parks new runs as PendingQueue. Zero falls back to
 	// run service DefaultRunConcurrencyLimit.
 	RunConcurrencyLimit int
-
-	// PendingDeliveryInterval is the cadence of the per-instance pending
-	// dispatch delivery pump (SDP_PENDING_DELIVERY_INTERVAL seconds). The
-	// gateway connection registry is per-pod state: when a trigger lands on
-	// a replica that does not hold the target's WS connection, the job waits
-	// in pending state and the connection-owning replica delivers it within
-	// this interval instead of the Runner's 30s claim poll. Zero falls back
-	// to the run service 1s default.
-	PendingDeliveryInterval time.Duration
-
-	// DispatchDeliveryTimeout bounds how long a dispatch job may sit in a
-	// post-CAS state (dispatching/dispatched) before the lost-delivery reaper
-	// reclaims it (DISPATCH_DELIVERY_TIMEOUT seconds). Covers the hub-restart
-	// window between the delivery CAS and the terminal mark, and handoffs
-	// whose payload provably never landed (run still pre-apply). Zero falls
-	// back to the run service 5m default.
-	DispatchDeliveryTimeout time.Duration
 
 	// --- data lifecycle retention (O-37) ------------------------------------
 	// All thresholds default to 0 (disabled). A non-negative value is
@@ -388,7 +375,7 @@ func Load() *Config {
 		ExecCallbackBase:          os.Getenv("EXEC_CALLBACK_BASE"),
 		ExecCAFile:                os.Getenv("EXEC_CA_FILE"),
 		ExecConcurrency:           getenvInt("EXEC_CONCURRENCY", 8),
-		ExecTimeout:               time.Duration(getenvInt("EXEC_TIMEOUT", 1800)) * time.Second,
+		ExecTimeout:               time.Duration(getenvInt("EXEC_TIMEOUT", 120)) * time.Second,
 		ExecTick:                  time.Duration(getenvInt("EXEC_TICK_MS", 1000)) * time.Millisecond,
 		DBDSN:                     getenv("DB_DSN", "postgres://postgresql:postgresql%40123@localhost:5432/CMDB?sslmode=disable"),
 		AuthMode:                  mode,
@@ -441,10 +428,8 @@ func Load() *Config {
 		ArtifactOrphanGrace:      time.Duration(getenvInt("ARTIFACT_ORPHAN_GRACE_SECONDS", 0)) * time.Second,
 		ArtifactGCBatch:          getenvInt("ARTIFACT_GC_BATCH", 0),
 		// 默认 0 = 关闭（见字段注释）：O-39 超时清扫 + O-41 排队唤醒显式开启。
-		RunSweepInterval:        time.Duration(getenvInt("RUN_SWEEP_INTERVAL", 0)) * time.Second,
-		RunConcurrencyLimit:     getenvInt("RUN_CONCURRENCY_LIMIT", 0),
-		PendingDeliveryInterval: time.Duration(getenvInt("SDP_PENDING_DELIVERY_INTERVAL", 1)) * time.Second,
-		DispatchDeliveryTimeout: time.Duration(getenvInt("DISPATCH_DELIVERY_TIMEOUT", 0)) * time.Second,
+		RunSweepInterval:    time.Duration(getenvInt("RUN_SWEEP_INTERVAL", 0)) * time.Second,
+		RunConcurrencyLimit: getenvInt("RUN_CONCURRENCY_LIMIT", 0),
 
 		// 数据生命周期保留：默认全关，解析错误由 Validate 报告。
 		AuditLogRetentionDays:    strictInt("HUB_AUDIT_LOG_RETENTION_DAYS", 0, &issues),

@@ -24,7 +24,7 @@ type Config struct {
 }
 
 // DispatchStore is the narrow persistence surface of the durable execution
-// queue (same table as the WS delivery pump, disjoint row shapes).
+// queue; exec rows are its only payload and carry no WS-delivery semantics.
 type DispatchStore interface {
 	ListPendingExec(limit int) ([]runmodels.DispatchJob, error)
 	MarkDispatching(id uuid.UUID) (int64, error)
@@ -63,7 +63,7 @@ func NewExecutor(store DispatchStore, resolver ConnResolver, driver JobDriver, m
 		cfg.Concurrency = 8
 	}
 	if cfg.ExecTimeout <= 0 {
-		cfg.ExecTimeout = 30 * time.Minute
+		cfg.ExecTimeout = 2 * time.Minute
 	}
 	if cfg.Tick <= 0 {
 		cfg.Tick = time.Second
@@ -200,11 +200,12 @@ func execBackoff(attempts int) time.Duration {
 	return backoff
 }
 
-// ReapTimedOut reclaims execution rounds whose outcome is unknown: rows stuck
-// in dispatching past the cutoff are runner-image Jobs either launching or
-// lost to a hub crash. Orphan Jobs (pod ref present) are deleted, all rows
-// re-enter the failed→retry cycle; the runner-side apply is idempotent, so a
-// round that in fact landed and is relaunched collapses to a no-op.
+// ReapTimedOut reclaims execution rounds lost to a hub crash or an API
+// server outage: rows stuck in dispatching past the cutoff are rounds whose
+// launch path (two API calls) never completed, so the orphan Job (pod ref
+// present) is deleted and the row re-enters the failed→retry cycle. The
+// runner-side apply is idempotent, so a round that in fact landed and is
+// relaunched collapses to a no-op.
 func (e *Executor) ReapTimedOut(ctx context.Context) error {
 	if !e.gated() {
 		return nil
