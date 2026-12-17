@@ -343,6 +343,14 @@ type PipelineRunService struct {
 	// 后台工作，standby 静默跳过，接管后自动恢复。
 	sweepGate func() bool
 
+	// execEnabled flips apply dispatch to the in-hub executor track
+	// (RUNNER-INHUB-EXECUTOR-2026-12-17 §3.4): enqueueDispatch stamps
+	// exec_kind on new apply jobs so the executor CAS loop claims them.
+	// False (default) keeps the legacy WS agent row shape. The wiring only
+	// sets this when the executor actually runs (cluster + image present),
+	// so a half-configured deployment never strands rows in pending.
+	execEnabled bool
+
 	// policySummary is the effective policy captured at construction time.
 	policySummary string
 }
@@ -1613,6 +1621,13 @@ func (s *PipelineRunService) enqueueDispatch(runID, targetID uuid.UUID, apply *r
 		// DrainTarget 跳过它，直到 SweepQueued 唤醒 run 时释放为 pending。
 		State: s.dispatchStateForRun(runID),
 	}
+	// In-hub executor cutover (RUNNER-INHUB §3.4): when the executor track is
+	// enabled and the target is a non-agent target, stamp exec_kind so the
+	// executor CAS loop (not the WS pump / runner claim) owns this row. Agent
+	// targets and deployments without the executor keep the legacy row shape.
+	if s.execEnabled {
+		job.ExecKind = s.execKindFor(targetID)
+	}
 	if err := s.dispatchRepo.Create(job); err != nil {
 		return err
 	}
@@ -1709,6 +1724,29 @@ func (s *PipelineRunService) enqueueControlJob(ctx context.Context, run *models.
 // SetSweepGate installs the background-sweep gate (coordination Role check).
 // See the sweepGate field comment.
 func (s *PipelineRunService) SetSweepGate(gate func() bool) { s.sweepGate = gate }
+
+// SetExecEnabled flips apply dispatch to the in-hub executor track. See the
+// execEnabled field comment for the half-configured-deployment rationale.
+func (s *PipelineRunService) SetExecEnabled(enabled bool) { s.execEnabled = enabled }
+
+// execKindFor resolves the execution row stamp for a target: non-agent
+// targets execute via the in-hub executor (kubernetes → kubeconfig material,
+// vm → ssh material); agent-mode targets keep the legacy WS row (empty stamp)
+// until the agent channel retires (RUNNER-INHUB ruling 2, phase 4).
+func (s *PipelineRunService) execKindFor(targetID uuid.UUID) models.ExecKind {
+	tg, err := s.targetSvc.Get(targetID)
+	if err != nil {
+		return "" // fail legacy: an unresolvable target keeps the WS row shape
+	}
+	switch {
+	case tg.AccessMode == targetmodels.TargetAccessModeKubeconfig && tg.EnvType == targetmodels.EnvTypeKubernetes:
+		return models.ExecKindKubernetes
+	case tg.AccessMode == targetmodels.TargetAccessModeSSH && tg.EnvType == targetmodels.EnvTypeVM:
+		return models.ExecKindVM
+	default:
+		return ""
+	}
+}
 
 // gated reports whether background sweeps may run on this instance.
 func (s *PipelineRunService) gated() bool { return s.sweepGate == nil || s.sweepGate() }

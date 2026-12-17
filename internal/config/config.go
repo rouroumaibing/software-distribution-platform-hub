@@ -45,6 +45,33 @@ type Config struct {
 	// interval (RUNNER-ENROLL-ONLY-2026-12-16 §1). Zero or negative disables
 	// the sweep — dev / local only; production deployments should keep it on.
 	GatewayCredentialRotation time.Duration
+
+	// --- in-hub executor (RUNNER-INHUB-EXECUTOR-2026-12-17 §5) -------------
+	// ExecEnabled switches apply-run dispatch from the WS agent track to the
+	// in-hub executor: apply dispatch jobs are stamped exec_kind and claimed
+	// by the executor's CAS loop, which launches one runner-image Job per row.
+	// Off (default) = legacy behavior; the flip is per-deployment so the
+	// runner-side exec mode can lag.
+	ExecEnabled bool
+	// ExecImage is the runner image execution Jobs run (required when
+	// ExecEnabled; startup skips the executor loop with a warning otherwise).
+	ExecImage string
+	// ExecNamespace is the hub namespace Jobs are created in; empty falls
+	// back to the pod's own namespace (KUBERNETES_NAMESPACE) then "default".
+	ExecNamespace string
+	// ExecCallbackBase is the https base URL containers reflux to
+	// (scheme + host [+ path prefix]); the full URL is
+	// {base}/api/v1/runs/{runID}/exec-callback. Empty falls back to PublicURL.
+	ExecCallbackBase string
+	// ExecCAFile is the platform CA bundle mounted into Jobs as the trust
+	// anchor for the callback endpoint (sdp-ca). Empty = no CA injected.
+	ExecCAFile string
+	// ExecConcurrency caps concurrently running Jobs per hub instance.
+	ExecConcurrency int
+	// ExecTimeout bounds one execution round before the reaper reclaims it.
+	ExecTimeout time.Duration
+	// ExecTick is the executor claim-loop interval.
+	ExecTick time.Duration
 	// DBDSN is the Postgres connection string.
 	DBDSN string
 	// AuthMode is the explicit authentication mode; only "oidc" is valid and
@@ -372,6 +399,14 @@ func Load() *Config {
 		PublicURL:                 os.Getenv("HUB_PUBLIC_URL"),
 		GatewayPath:               getenv("GATEWAY_PATH", "/gateway/ws"),
 		GatewayCredentialRotation: getenvDuration("GATEWAY_CREDENTIAL_ROTATION", 24*time.Hour),
+		ExecEnabled:               getenvBool("EXEC_ENABLED", false),
+		ExecImage:                 os.Getenv("EXEC_IMAGE"),
+		ExecNamespace:             getenv("EXEC_NAMESPACE", getenv("KUBERNETES_NAMESPACE", "")),
+		ExecCallbackBase:          os.Getenv("EXEC_CALLBACK_BASE"),
+		ExecCAFile:                os.Getenv("EXEC_CA_FILE"),
+		ExecConcurrency:           getenvInt("EXEC_CONCURRENCY", 8),
+		ExecTimeout:               time.Duration(getenvInt("EXEC_TIMEOUT", 1800)) * time.Second,
+		ExecTick:                  time.Duration(getenvInt("EXEC_TICK_MS", 1000)) * time.Millisecond,
 		DBDSN:                     getenv("DB_DSN", "postgres://postgresql:postgresql%40123@localhost:5432/CMDB?sslmode=disable"),
 		AuthMode:                  mode,
 		KeycloakIssuer:            os.Getenv("KEYCLOAK_ISSUER"),

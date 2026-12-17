@@ -106,7 +106,16 @@ func execResourceName(jobID fmt.Stringer) string {
 }
 
 func (d *K8sDriver) buildSecret(name string, job ExecutableJob) (*corev1.Secret, error) {
-	data := map[string][]byte{"ca.crt": job.Conn.CA}
+	// payload.json carries the dispatch payload verbatim (ApplyPipelineRunPayload:
+	// hub-assigned CR name/namespace + the fully resolved spec DAG, runnerproto
+	// spec.go) — the container executes it in dependency order without
+	// re-sorting (RUNNER-INHUB ruling 1). One task-scoped Secret holds both the
+	// job input and the connection material so the cleanup path stays a single
+	// delete pair.
+	data := map[string][]byte{
+		"ca.crt":       job.Conn.CA,
+		"payload.json": job.Payload,
+	}
 	switch job.ExecKind {
 	case "kubernetes":
 		if len(job.Conn.KubeConfig) == 0 {
@@ -149,9 +158,11 @@ func (d *K8sDriver) buildJob(name string, job ExecutableJob) *batchv1.Job {
 	labels := map[string]string{resourceLabel: name}
 	env := []corev1.EnvVar{
 		{Name: "SDP_CALLBACK_BASE", Value: job.CallbackBase},
-		{Name: "SDP_CALLBACK_TOKEN", Value: job.Token},
+		// runner-auth.md §3 naming: the per-run token doubles as the callback
+		// credential and the artifact-upload identity (same verification chain).
+		{Name: "SDP_RUN_TOKEN", Value: job.Token},
+		{Name: "SDP_RUN_ID", Value: job.PipelineRunID.String()},
 		{Name: "SDP_DISPATCH_JOB_ID", Value: job.JobID.String()},
-		{Name: "SDP_PIPELINE_RUN_ID", Value: job.PipelineRunID.String()},
 		{Name: "SDP_TARGET_ID", Value: job.TargetID.String()},
 		{Name: "SDP_ENV_TYPE", Value: string(job.ExecKind)},
 	}

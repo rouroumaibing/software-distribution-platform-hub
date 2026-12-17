@@ -328,6 +328,14 @@ func CurrentRunToken(c *gin.Context) *RunTokenIdentity {
 	return claims.RunToken
 }
 
+// InjectRunToken installs a verified run-token identity on the context.
+// Production requests reach this state through auth.Middleware's
+// prefix-routed verifier; tests use this to simulate the post-middleware
+// state without standing up the OIDC chain.
+func InjectRunToken(c *gin.Context, id RunTokenIdentity) {
+	c.Set(contextKeyClaims, keycloakClaims{RunToken: &id})
+}
+
 // RunTokenScopeGuard contains per-run tokens to the artifact machine-flow
 // surface (runner-auth.md §3): any other path answering a run token is a
 // scope leak, so the guard 401s everything outside the allowlist. Runs

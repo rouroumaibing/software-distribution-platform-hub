@@ -60,6 +60,7 @@ import (
 	envgrouphandler "github.com/rouroumaibing/software-distribution-platform-hub/internal/environmentgroup/handler"
 	envgrouprepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/environmentgroup/repository"
 	envgroupsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/environmentgroup/service"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/executor"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/gateway"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/k8srbac"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/keycloak"
@@ -76,6 +77,7 @@ import (
 	pipelinerepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/repository"
 	pipelinesvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/service"
 	runhandler "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/handler"
+	runmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 	runrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/repository"
 	runsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/service"
 	searchhandler "github.com/rouroumaibing/software-distribution-platform-hub/internal/search/handler"
@@ -455,6 +457,39 @@ func main() {
 		settingStore:   settingStore,
 		triggerRepo:    pipelinerepo.NewTriggerRepository(gdb),
 	})
+	// --- in-hub executor (RUNNER-INHUB-EXECUTOR-2026-12-17 §5) --------------
+	// execCleanup doubles as the terminal-callback cleanup handle (route
+	// section below); nil executor = the legacy WS agent track keeps serving
+	// apply dispatch (EXEC_ENABLED=false or a non-cluster dev host).
+	var execCleanup *executor.Executor
+	if cfg.ExecEnabled {
+		if cfg.ExecImage == "" {
+			applog.Warnf("hub: EXEC_ENABLED without EXEC_IMAGE — executor loop not started, apply dispatch stays on the agent track")
+		} else if driver, derr := executor.NewK8sDriver(cfg.ExecNamespace); derr != nil {
+			applog.Warnf("hub: executor disabled (no in-cluster identity: %v) — apply dispatch stays on the agent track", derr)
+		} else {
+			execCfg := executor.Config{
+				Namespace:   cfg.ExecNamespace,
+				Image:       cfg.ExecImage,
+				Batch:       25,
+				Concurrency: cfg.ExecConcurrency,
+				ExecTimeout: cfg.ExecTimeout,
+				Tick:        cfg.ExecTick,
+			}
+			execCfg.CallbackBase = cfg.ExecCallbackBase
+			if execCfg.CallbackBase == "" {
+				execCfg.CallbackBase = cfg.PublicURL
+			}
+			execCleanup = executor.NewExecutor(dispatchJobRepo, newExecConnResolver(cfg, targetSvc, envRepo, credRepo, pipelineRunRepo), driver,
+				func(ctx context.Context, job runmodels.DispatchJob) (string, error) {
+					return runTokenMinter.Mint(job.PipelineRunID, time.Now())
+				}, execCfg)
+			execCleanup.SetSweepGate(coordGate(coord))
+			runSvc.SetExecEnabled(true)
+			go execCleanup.Run(ctx)
+			applog.Infof("hub: in-hub executor started (namespace=%s image=%s callback=%s)", execCfg.Namespace, execCfg.Image, execCfg.CallbackBase)
+		}
+	}
 	// runner-auth.md §4 (#29-D)：签发端点仅装配 run 作用域校验面（窄接口
 	// 适配器，DeclaredKeysForRun 对齐 RunKeyScope）。全局声明集桥已移除，
 	// 无 run 身份的签发一律 403；artifact 域不 import run 栈。
@@ -709,8 +744,9 @@ func main() {
 	// runner-auth.md §3：per-run token 作用域面护栏——run 身份只能打制品
 	// 机器端点，其余路径一律 401（scope 泄漏即拒绝）。
 	api.Use(middleware.RunTokenScopeGuard(map[string]struct{}{
-		"/api/v1/artifacts/upload-url":  {},
-		"/api/v1/artifacts/storage-url": {},
+		"/api/v1/artifacts/upload-url":   {},
+		"/api/v1/artifacts/storage-url":  {},
+		"/api/v1/runs/:id/exec-callback": {},
 	}))
 	// AuditMiddleware is the single cross-cutting writer for mutating requests
 	// (§6). It runs after UserContext so the subject is resolved, and wraps
@@ -813,6 +849,13 @@ func main() {
 	taskTemplateHandler.RegisterRoutes(api)
 	pipelineVersionHandler.RegisterRoutes(api)
 	artifactHandler.RegisterRoutes(api)
+	// In-hub executor 回灌端点（RUNNER-INHUB §8）：per-run token 自守
+	// （RunTokenScopeGuard 允许清单 + handler 内 runID 复核与身份覆写），
+	// RunnerFlowWhitelist 留观豁免用户 RBAC。
+	execCallback := executor.NewCallbackHandler(runSvc, func(ctx context.Context, runID uuid.UUID) error {
+		return execCleanup.CleanupByRun(ctx, dispatchJobRepo, runID)
+	})
+	api.POST(executor.ExecCallbackPath, execCallback.Handle)
 	releaseHandler.RegisterRoutes(api)
 	roleHandler.RegisterRoutes(api)
 	componentRoleHandler.RegisterRoutes(api)
