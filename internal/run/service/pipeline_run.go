@@ -365,6 +365,10 @@ type PipelineRunService struct {
 	// active-segment guard in dispatch_jobs is the cross-instance lock; this
 	// mutex only collapses duplicate frames arriving in the same process.
 	advanceMu sync.Mutex
+
+	// rolloutRuntimeState tracks hub-owned canary pollers (S3). Nil driver
+	// = legacy / non-exec mode with no progressive delivery.
+	rolloutRuntimeState
 }
 
 // RolloutSnapshotStore upserts a runner-reported RolloutStatusSummary onto
@@ -488,6 +492,9 @@ func NewPipelineRunServiceWithOptions(
 		jobServiceAccount:   opts.JobServiceAccount,
 		runConcurrencyLimit: opts.RunConcurrencyLimit,
 		policySummary:       opts.Summary(),
+		rolloutRuntimeState: rolloutRuntimeState{
+			rolloutStarted: map[uuid.UUID]uuid.UUID{},
+		},
 	}
 	if opts.RolloutRefluxEnabled {
 		s.rolloutStore = opts.RolloutStore
@@ -1089,6 +1096,10 @@ func (s *PipelineRunService) ApplyStatus(ctx context.Context, targetID uuid.UUID
 		if err := s.taskRepo.SaveStatus(run.ID, ts); err != nil {
 			return err
 		}
+		// S3: exec-mode Release task with a Canary sub-spec — the deployment
+		// Job succeeding means stable+canary workloads are in place; start the
+		// hub rollout poller (idempotent). No runner reflux in exec mode.
+		s.maybeStartRollout(ctx, run, ts.Name, ts.Phase)
 		// G-2：任务 Succeeded 且模板声明了 Produces → 登记制品行，前端制品
 		// Tab 才有数据。Best-effort，失败不影响状态回写。
 		s.registerProducedArtifacts(run, ts)
@@ -1289,6 +1300,16 @@ func (s *PipelineRunService) ControlRollout(ctx context.Context, runID uuid.UUID
 	}
 	if tr.Type != runnerapi.TaskTypeRelease {
 		return fmt.Errorf("task %q is not a release task (type=%s)", taskName, tr.Type)
+	}
+
+	// Exec track: hub poller owns the rollout — route the command locally.
+	// Legacy WS runs keep the durable control Job path below.
+	if s.execEnabled && s.rolloutDriver != nil {
+		if err := s.rolloutDriver.ControlRollout(tr.ID, action); err != nil {
+			return fmt.Errorf("rollout control %s for run %s task %q: %w", action, runID, taskName, err)
+		}
+		applog.Infof("run: rollout control %s applied on hub for run %s task %q by %s", action, runID, taskName, operator)
+		return nil
 	}
 
 	payload := &runnerapi.RolloutControlPayload{

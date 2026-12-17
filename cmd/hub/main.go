@@ -76,6 +76,7 @@ import (
 	pipelinehandler "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/handler"
 	pipelinerepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/repository"
 	pipelinesvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/service"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/rollout"
 	runhandler "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/handler"
 	runmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 	runrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/repository"
@@ -454,6 +455,34 @@ func main() {
 			runSvc.SetExecEnabled(true)
 			go execCleanup.Run(ctx)
 			applog.Infof("hub: in-hub executor started (namespace=%s image=%s callback=%s)", execCfg.Namespace, execCfg.Image, execCfg.CallbackBase)
+
+			// S3: hub-owned progressive-delivery poller. The target client is
+			// built from the target's kubeconfig credential at Start time
+			// (D-S3-1: user release task deploys the canary workloads; the hub
+			// only observes and patches weight). Master-gated like the sweep.
+			rolloutFactory := func(targetID uuid.UUID) (rollout.TargetClient, error) {
+				tg, gerr := targetSvc.Get(targetID)
+				if gerr != nil {
+					return nil, fmt.Errorf("rollout target %s: %w", targetID, gerr)
+				}
+				if tg.CredentialRef == nil || *tg.CredentialRef == "" {
+					return nil, fmt.Errorf("rollout target %s has no kubeconfig credentialRef", targetID)
+				}
+				credID, perr := uuid.Parse(*tg.CredentialRef)
+				if perr != nil {
+					return nil, fmt.Errorf("rollout target %s bad credentialRef: %w", targetID, perr)
+				}
+				cred, cerr := credSvc.Get(credID)
+				if cerr != nil || cred.Value == "" {
+					return nil, fmt.Errorf("rollout target %s credential: %v", targetID, cerr)
+				}
+				return rollout.NewKubeTargetClient([]byte(cred.Value))
+			}
+			rolloutCoord := runsvc.NewRolloutCoordinator(rolloutFactory, rolloutRunRepo,
+				runSvc.FinishRolloutTask, 5*time.Second, coordGate(coord))
+			runSvc.SetRolloutDriver(rolloutCoord)
+			go rolloutCoord.Run(ctx)
+			applog.Infof("hub: rollout poller started (master-gated)")
 		}
 	}
 	// runner-auth.md §4 (#29-D)：签发端点仅装配 run 作用域校验面（窄接口

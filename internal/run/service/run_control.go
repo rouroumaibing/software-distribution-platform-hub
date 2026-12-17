@@ -114,6 +114,8 @@ func (s *PipelineRunService) CancelRun(ctx context.Context, runID uuid.UUID, ope
 	// make Cancelled the hub-owned terminal phase. Physical Job cleanup stays
 	// with the executor's terminal cleanup / TTL backstop.
 	if s.execEnabled {
+		// Stop any in-progress canary polling for this run.
+		s.StopRollouts(runID)
 		active, err := s.dispatchRepo.ListActiveApplyByRun(runID)
 		if err != nil {
 			return fmt.Errorf("cancel: list active segments for run %s: %w", runID, err)
@@ -167,6 +169,9 @@ func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, tas
 	// HUB-CONTROL-PLANE: the executor track reruns by resetting hub task rows
 	// and enqueueing one resume segment; no TaskRun CR is deleted/rebuilt.
 	if s.execEnabled {
+		// A rerun rebuilds task rows; retire any rollout pollers from the old
+		// generation so a stale canary cannot write onto revived tasks.
+		s.StopRollouts(runID)
 		apply, aerr := s.latestApply(runID)
 		if aerr != nil {
 			return aerr
