@@ -18,10 +18,12 @@ type PodRef struct {
 func (p PodRef) String() string { return p.Namespace + "/" + p.Name }
 
 // SSHHost is one ssh endpoint inside the target connection material.
+// JSON tags are the contract with the exec container's reader (runner
+// internal/execmode/conn.go) — keep both sides in sync.
 type SSHHost struct {
-	Host string
-	Port int
-	User string
+	Host string `json:"host"`
+	Port int    `json:"port"`
+	User string `json:"user"`
 }
 
 // TargetConn carries the decrypted, memory-only connection material a Job
