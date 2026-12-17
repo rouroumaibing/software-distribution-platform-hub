@@ -1,0 +1,236 @@
+package executor
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	runmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
+)
+
+type fakeStore struct {
+	pending  []runmodels.DispatchJob
+	casWin   bool
+	launched map[uuid.UUID]string
+	failed   []uuid.UUID
+	dead     []uuid.UUID
+	stale    []runmodels.DispatchJob
+}
+
+func newFakeStore(rows ...runmodels.DispatchJob) *fakeStore {
+	return &fakeStore{pending: rows, casWin: true, launched: map[uuid.UUID]string{}}
+}
+
+func (f *fakeStore) ListPendingExec(limit int) ([]runmodels.DispatchJob, error) {
+	if len(f.pending) > limit {
+		return f.pending[:limit], nil
+	}
+	return f.pending, nil
+}
+
+func (f *fakeStore) MarkDispatching(id uuid.UUID) (int64, error) {
+	if !f.casWin {
+		return 0, nil
+	}
+	return 1, nil
+}
+
+func (f *fakeStore) MarkLaunched(id uuid.UUID, podRef string) error {
+	if podRef == "" {
+		return errors.New("empty ref")
+	}
+	f.launched[id] = podRef
+	return nil
+}
+
+func (f *fakeStore) MarkFailed(id uuid.UUID, lastErr string, nextRetryAt time.Time) error {
+	f.failed = append(f.failed, id)
+	return nil
+}
+
+func (f *fakeStore) MarkDead(id uuid.UUID, lastErr string) error {
+	f.dead = append(f.dead, id)
+	return nil
+}
+
+func (f *fakeStore) ListStaleDispatching(cutoff time.Time) ([]runmodels.DispatchJob, error) {
+	return f.stale, nil
+}
+
+type fakeResolver struct{ err error }
+
+func (f *fakeResolver) ResolveConn(ctx context.Context, job runmodels.DispatchJob) (TargetConn, error) {
+	if f.err != nil {
+		return TargetConn{}, f.err
+	}
+	return TargetConn{KubeConfig: []byte("apiVersion: v1")}, nil
+}
+
+type fakeDriver struct {
+	launchErr error
+	launched  []string
+	deleted   []string
+	next      PodRef
+}
+
+func (f *fakeDriver) Launch(ctx context.Context, job ExecutableJob) (PodRef, error) {
+	if f.launchErr != nil {
+		return PodRef{}, f.launchErr
+	}
+	f.launched = append(f.launched, job.JobID.String())
+	return f.next, nil
+}
+
+func (f *fakeDriver) Terminate(ctx context.Context, ref PodRef) error {
+	f.deleted = append(f.deleted, ref.String())
+	return nil
+}
+
+func execJob(mut func(*runmodels.DispatchJob)) runmodels.DispatchJob {
+	j := runmodels.DispatchJob{
+		ID:            uuid.New(),
+		PipelineRunID: uuid.New(),
+		TargetID:      uuid.New(),
+		State:         runmodels.DispatchJobPending,
+		ExecKind:      runmodels.ExecKindKubernetes,
+	}
+	if mut != nil {
+		mut(&j)
+	}
+	return j
+}
+
+func testExecutor(store DispatchStore, driver JobDriver, resolver ConnResolver) *Executor {
+	e := NewExecutor(store, resolver, driver, nil, Config{
+		Namespace: "sdp-workflow", Image: "runner:dev", CallbackBase: "https://www.sdpworkflow.com",
+	})
+	return e
+}
+
+func TestRunExecutionRound_GateBlocksStandby(t *testing.T) {
+	e := testExecutor(newFakeStore(execJob(nil)), &fakeDriver{}, &fakeResolver{})
+	e.SetSweepGate(func() bool { return false })
+
+	n, err := e.RunExecutionRound(context.Background())
+	if err != nil || n != 0 {
+		t.Fatalf("standby must launch nothing: n=%d err=%v", n, err)
+	}
+}
+
+func TestRunExecutionRound_LaunchesClaimedRows(t *testing.T) {
+	rows := []runmodels.DispatchJob{execJob(nil), execJob(nil), execJob(nil)}
+	store := newFakeStore(rows...)
+	driver := &fakeDriver{next: PodRef{Namespace: "sdp-workflow", Name: "job-1"}}
+	e := testExecutor(store, driver, &fakeResolver{})
+
+	n, err := e.RunExecutionRound(context.Background())
+	if err != nil || n != 3 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	if len(driver.launched) != 3 || len(store.launched) != 3 {
+		t.Fatalf("launched=%d marked=%d", len(driver.launched), len(store.launched))
+	}
+	for id := range store.launched {
+		if !strings.HasPrefix(store.launched[id], "sdp-workflow/") {
+			t.Errorf("pod ref %q missing namespace prefix", store.launched[id])
+		}
+	}
+}
+
+func TestRunExecutionRound_CasLoseSkipsRow(t *testing.T) {
+	store := newFakeStore(execJob(nil))
+	store.casWin = false
+	driver := &fakeDriver{}
+	e := testExecutor(store, driver, &fakeResolver{})
+
+	n, err := e.RunExecutionRound(context.Background())
+	if err != nil || n != 0 {
+		t.Fatalf("CAS loser must skip: n=%d err=%v", n, err)
+	}
+	if len(driver.launched) != 0 {
+		t.Fatal("no Job may be created when the CAS is lost")
+	}
+}
+
+func TestLaunch_ResolveFailureSchedulesRetry(t *testing.T) {
+	store := newFakeStore(execJob(nil))
+	driver := &fakeDriver{}
+	e := testExecutor(store, driver, &fakeResolver{err: errors.New("no credential")})
+
+	_ = e.launch(context.Background(), store.pending[0])
+	if len(store.failed) != 1 {
+		t.Fatalf("resolve failure must mark failed, got %v", store.failed)
+	}
+	if len(store.dead) != 0 {
+		t.Fatal("a first failure must not retire the row")
+	}
+}
+
+func TestLaunch_AttemptsExhaustedRetiresDead(t *testing.T) {
+	row := execJob(func(j *runmodels.DispatchJob) { j.Attempts = maxExecAttempts })
+	store := newFakeStore(row)
+	driver := &fakeDriver{launchErr: errors.New("apiserver down")}
+	e := testExecutor(store, driver, &fakeResolver{})
+
+	_ = e.launch(context.Background(), row)
+	if len(store.dead) != 1 {
+		t.Fatalf("exhausted attempts must retire dead, got dead=%v failed=%v", store.dead, store.failed)
+	}
+}
+
+func TestLaunch_MarkLaunchedFailureTerminatesJob(t *testing.T) {
+	base := newFakeStore(execJob(nil))
+	store := &markBrokenStore{base}
+	driver := &fakeDriver{next: PodRef{Namespace: "ns", Name: "j"}}
+	e := testExecutor(store, driver, &fakeResolver{})
+
+	_ = e.launch(context.Background(), base.pending[0])
+	if len(driver.deleted) != 1 {
+		t.Fatal("a running Job whose mark is lost must be terminated, not double-run")
+	}
+}
+
+// markBrokenStore breaks only MarkLaunched to exercise the double-execution
+// guard (a running Job must be terminated instead of silently re-marked).
+type markBrokenStore struct{ *fakeStore }
+
+func (m *markBrokenStore) MarkLaunched(id uuid.UUID, podRef string) error {
+	return errors.New("db write lost")
+}
+
+func TestReapTimedOut_DeletesOrphanAndRetries(t *testing.T) {
+	stale := execJob(func(j *runmodels.DispatchJob) {
+		j.ExecPodRef = "sdp-workflow/sdp-exec-orphan"
+	})
+	store := &fakeStore{stale: []runmodels.DispatchJob{stale}}
+	driver := &fakeDriver{}
+	e := testExecutor(store, driver, &fakeResolver{})
+
+	if err := e.ReapTimedOut(context.Background()); err != nil {
+		t.Fatalf("reap: %v", err)
+	}
+	if len(driver.deleted) != 1 || !strings.Contains(driver.deleted[0], "sdp-exec-orphan") {
+		t.Fatalf("orphan job must be terminated, deleted=%v", driver.deleted)
+	}
+	if len(store.failed) != 1 {
+		t.Fatalf("reaped row must re-enter retry, failed=%v", store.failed)
+	}
+}
+
+func TestReapTimedOut_GateBlocksStandby(t *testing.T) {
+	store := &fakeStore{stale: []runmodels.DispatchJob{execJob(nil)}}
+	driver := &fakeDriver{}
+	e := testExecutor(store, driver, &fakeResolver{})
+	e.SetSweepGate(func() bool { return false })
+
+	if err := e.ReapTimedOut(context.Background()); err != nil {
+		t.Fatalf("reap: %v", err)
+	}
+	if len(driver.deleted) != 0 || len(store.failed) != 0 {
+		t.Fatal("standby instance must not reap")
+	}
+}

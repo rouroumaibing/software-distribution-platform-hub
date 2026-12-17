@@ -47,6 +47,20 @@ const (
 	DispatchKindCancel DispatchJobKind = "cancel"
 )
 
+// ExecKind snapshots the target environment kind an execution Job runs
+// against (RUNNER-INHUB design §4). Empty on rows that predate the in-hub
+// executor or ride a non-execution control path.
+type ExecKind string
+
+const (
+	// ExecKindKubernetes launches the Job with kubeconfig material; the
+	// container connects to the target cluster itself.
+	ExecKindKubernetes ExecKind = "kubernetes"
+	// ExecKindVM launches the Job with ssh material; the container connects
+	// to the target host itself.
+	ExecKindVM ExecKind = "vm"
+)
+
 // DispatchJob is the durable record of one attempt to deliver a PipelineRun's
 // spec to its target's Runner. Trigger enqueues a pending job instead
 // of dispatching inline; a background sweeper (or an immediate redelivery when
@@ -77,6 +91,13 @@ type DispatchJob struct {
 	Attempts    int        `gorm:"not null;default:0" json:"attempts"`
 	LastError   string     `gorm:"size:512" json:"lastError,omitempty"`
 	NextRetryAt *time.Time `json:"nextRetryAt,omitempty"`
+
+	// ExecKind snapshots the target environment kind (kubernetes | vm); the
+	// in-hub executor consumes only rows where this is set.
+	ExecKind ExecKind `gorm:"size:16" json:"execKind,omitempty"`
+	// ExecPodRef locates the execution Job (namespace/name) for reaping and
+	// cleanup; empty until the executor launches one.
+	ExecPodRef string `gorm:"size:256" json:"execPodRef,omitempty"`
 
 	CreatedAt time.Time `gorm:"index:idx_dispatch_jobs_target_state_created,priority:3;index:idx_dispatch_jobs_state_created,priority:2" json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`

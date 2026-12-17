@@ -1,0 +1,264 @@
+package executor
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+
+	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
+	runmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
+)
+
+// Config carries the executor's deployment-shaped settings.
+type Config struct {
+	Namespace    string        // hub namespace the Jobs are created in
+	Image        string        // runner image (SDP_JOB_IMAGE_* override chain)
+	CallbackBase string        // https base URL containers reflux to
+	Batch        int           // max rows scanned per round
+	Concurrency  int           // max concurrently running Jobs per instance
+	ExecTimeout  time.Duration // stale-dispatching cutoff for the reaper
+	Tick         time.Duration // loop interval
+}
+
+// DispatchStore is the narrow persistence surface of the durable execution
+// queue (same table as the WS delivery pump, disjoint row shapes).
+type DispatchStore interface {
+	ListPendingExec(limit int) ([]runmodels.DispatchJob, error)
+	MarkDispatching(id uuid.UUID) (int64, error)
+	MarkLaunched(id uuid.UUID, podRef string) error
+	MarkFailed(id uuid.UUID, lastErr string, nextRetryAt time.Time) error
+	MarkDead(id uuid.UUID, lastErr string) error
+	ListStaleDispatching(cutoff time.Time) ([]runmodels.DispatchJob, error)
+}
+
+// TokenMinter mints the one-shot callback credential for a single execution
+// round; wiring binds it to the run service's runtoken issuance.
+type TokenMinter func(ctx context.Context, job runmodels.DispatchJob) (string, error)
+
+// Executor is the in-hub consumer of dispatch_jobs execution rows: it claims
+// rows via CAS, launches one runner-image Job per row on the hub cluster and
+// reclaims lost rounds. Multi-replica safety is two-layered (RUNNER-INHUB §7.4):
+// the cluster gate admits only the primary cluster's instances, and the
+// MarkDispatching CAS collapses same-cluster contention to a single winner.
+type Executor struct {
+	store    DispatchStore
+	resolver ConnResolver
+	driver   JobDriver
+	mint     TokenMinter
+	cfg      Config
+
+	// gate is the coordination role check (nil = ungated, single cluster):
+	// only the primary cluster's instances execute tasks.
+	gate func() bool
+}
+
+func NewExecutor(store DispatchStore, resolver ConnResolver, driver JobDriver, mint TokenMinter, cfg Config) *Executor {
+	if cfg.Batch <= 0 {
+		cfg.Batch = 25
+	}
+	if cfg.Concurrency <= 0 {
+		cfg.Concurrency = 8
+	}
+	if cfg.ExecTimeout <= 0 {
+		cfg.ExecTimeout = 30 * time.Minute
+	}
+	if cfg.Tick <= 0 {
+		cfg.Tick = time.Second
+	}
+	return &Executor{store: store, resolver: resolver, driver: driver, mint: mint, cfg: cfg}
+}
+
+// SetSweepGate installs the coordination role gate (same pattern as the run
+// service background sweeps).
+func (e *Executor) SetSweepGate(gate func() bool) { e.gate = gate }
+
+func (e *Executor) gated() bool { return e.gate == nil || e.gate() }
+
+// Run is the tick loop; call once per instance from the background wiring.
+func (e *Executor) Run(ctx context.Context) {
+	ticker := time.NewTicker(e.cfg.Tick)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if _, err := e.RunExecutionRound(ctx); err != nil {
+				applog.Infof("executor: execution round failed: %v", err)
+			}
+			if err := e.ReapTimedOut(ctx); err != nil {
+				applog.Infof("executor: reap failed: %v", err)
+			}
+		}
+	}
+}
+
+// RunExecutionRound claims pending execution rows and launches one Job per
+// claimed row. Returns the number of Jobs launched this round.
+func (e *Executor) RunExecutionRound(ctx context.Context) (int, error) {
+	if !e.gated() {
+		return 0, nil // standby instance: silent skip, resumes on takeover
+	}
+	jobs, err := e.store.ListPendingExec(e.cfg.Batch)
+	if err != nil {
+		return 0, fmt.Errorf("list pending exec: %w", err)
+	}
+	launched := 0
+	for i := range jobs {
+		job := jobs[i]
+		n, err := e.store.MarkDispatching(job.ID)
+		if err != nil {
+			return launched, err
+		}
+		if n == 0 {
+			continue // another instance won the CAS
+		}
+		if err := e.launch(ctx, job); err != nil {
+			applog.Infof("executor: launch failed for job %s: %v", job.ID, err)
+			continue
+		}
+		launched++
+	}
+	return launched, nil
+}
+
+// launch runs the post-CAS half of one round. Every outcome lands a terminal
+// mark on the row: launched (dispatched + pod ref), failed (backoff) or dead
+// (retries exhausted) — the row is never left in dispatching except by a hub
+// crash, which the reaper owns.
+func (e *Executor) launch(ctx context.Context, job runmodels.DispatchJob) error {
+	token := ""
+	if e.mint != nil {
+		t, err := e.mint(ctx, job)
+		if err != nil {
+			return e.fail(job, fmt.Sprintf("mint callback token: %v", err))
+		}
+		token = t
+	}
+	conn, err := e.resolver.ResolveConn(ctx, job)
+	if err != nil {
+		return e.fail(job, fmt.Sprintf("resolve target connection: %v", err))
+	}
+	ref, err := e.driver.Launch(ctx, ExecutableJob{
+		JobID:         job.ID,
+		PipelineRunID: job.PipelineRunID,
+		TargetID:      job.TargetID,
+		ExecKind:      job.ExecKind,
+		Payload:       json.RawMessage(job.Payload),
+		CallbackBase:  e.cfg.CallbackBase,
+		Token:         token,
+		Image:         e.cfg.Image,
+		Conn:          conn,
+	})
+	if err != nil {
+		return e.fail(job, err.Error())
+	}
+	if err := e.store.MarkLaunched(job.ID, ref.String()); err != nil {
+		// The Job IS running: do not retry-launch. Terminate it so the run
+		// re-enters pending honestly instead of double-executing.
+		_ = e.driver.Terminate(ctx, ref)
+		return fmt.Errorf("mark launched (job %s terminated): %w", job.ID, err)
+	}
+	applog.Infof("executor: launched job %s (run %s, kind %s) as %s", job.ID, job.PipelineRunID, job.ExecKind, ref)
+	return nil
+}
+
+// fail marks a launch failure with backoff, retiring the row as dead once
+// its attempt budget is spent.
+func (e *Executor) fail(job runmodels.DispatchJob, cause string) error {
+	if job.Attempts >= maxExecAttempts {
+		err := e.store.MarkDead(job.ID, cause)
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("job %s retired as dead: %s", job.ID, cause)
+	}
+	next := time.Now().Add(execBackoff(job.Attempts))
+	err := e.store.MarkFailed(job.ID, cause, next)
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("job %s scheduled for retry: %s", job.ID, cause)
+}
+
+// maxExecAttempts mirrors the delivery retry budget (run service
+// MaxDispatchAttempts): ten honest attempts before a row retires as dead.
+const maxExecAttempts = 10
+
+// execBackoff grows exponentially from 5s, capped at 2m.
+func execBackoff(attempts int) time.Duration {
+	backoff := 5 * time.Second
+	for i := 0; i < attempts && backoff < 2*time.Minute; i++ {
+		backoff *= 2
+	}
+	if backoff > 2*time.Minute {
+		backoff = 2 * time.Minute
+	}
+	return backoff
+}
+
+// ReapTimedOut reclaims execution rounds whose outcome is unknown: rows stuck
+// in dispatching past the cutoff are runner-image Jobs either launching or
+// lost to a hub crash. Orphan Jobs (pod ref present) are deleted, all rows
+// re-enter the failed→retry cycle; the runner-side apply is idempotent, so a
+// round that in fact landed and is relaunched collapses to a no-op.
+func (e *Executor) ReapTimedOut(ctx context.Context) error {
+	if !e.gated() {
+		return nil
+	}
+	stuck, err := e.store.ListStaleDispatching(time.Now().Add(-e.cfg.ExecTimeout))
+	if err != nil {
+		return fmt.Errorf("list stale dispatching: %w", err)
+	}
+	for i := range stuck {
+		job := stuck[i]
+		if job.ExecPodRef != "" {
+			ns, name := splitPodRef(job.ExecPodRef)
+			if err := e.driver.Terminate(ctx, PodRef{Namespace: ns, Name: name}); err != nil {
+				applog.Infof("executor: reap terminate %s failed: %v", job.ExecPodRef, err)
+			}
+		}
+		next := time.Now().Add(execBackoff(job.Attempts))
+		if err := e.store.MarkFailed(job.ID, "execution round lost before confirmation (hub restart or Job timeout)", next); err != nil {
+			applog.Infof("executor: reap mark-failed %s failed: %v", job.ID, err)
+		} else {
+			applog.Infof("executor: reaped stale dispatching job %s (run %s)", job.ID, job.PipelineRunID)
+		}
+	}
+	return nil
+}
+
+// CleanupByRun deletes the execution Job of a run that reached a terminal
+// phase (terminal-callback cleanup, RUNNER-INHUB §6 资源闭环). Missing
+// resources are treated as already-cleaned.
+func (e *Executor) CleanupByRun(ctx context.Context, store RunJobLookup, pipelineRunID uuid.UUID) error {
+	job, err := store.LatestByRun(pipelineRunID)
+	if err != nil {
+		return err
+	}
+	if job.ExecPodRef == "" {
+		return nil
+	}
+	ns, name := splitPodRef(job.ExecPodRef)
+	if err := e.driver.Terminate(ctx, PodRef{Namespace: ns, Name: name}); err != nil {
+		return err
+	}
+	return nil
+}
+
+// RunJobLookup is the read side CleanupByRun needs.
+type RunJobLookup interface {
+	LatestByRun(pipelineRunID uuid.UUID) (*runmodels.DispatchJob, error)
+}
+
+func splitPodRef(ref string) (namespace, name string) {
+	for i := 0; i < len(ref); i++ {
+		if ref[i] == '/' {
+			return ref[:i], ref[i+1:]
+		}
+	}
+	return "", ref
+}

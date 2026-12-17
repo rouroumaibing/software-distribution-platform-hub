@@ -61,6 +61,21 @@ func (r *DispatchJobRepository) MarkDispatched(id uuid.UUID) error {
 		Error
 }
 
+// MarkLaunched records a successful executor handoff: the Job is running
+// against the target and the row parks in dispatched with its pod reference
+// until the callback drives the run to a terminal phase (cleanup) or the
+// reaper reclaims it.
+func (r *DispatchJobRepository) MarkLaunched(id uuid.UUID, podRef string) error {
+	return r.DB.Model(&models.DispatchJob{}).
+		Where("id = ?", id).
+		Updates(map[string]any{
+			"state":         models.DispatchJobDispatched,
+			"exec_pod_ref":  podRef,
+			"last_error":    "",
+			"next_retry_at": nil,
+		}).Error
+}
+
 // MarkPending releases a claimed job back to pending without consuming the
 // retry budget: ErrNoRunner (target offline) is "no route right now", not a
 // delivery failure — the reconnect drain (DrainTarget) redelivers it, so the
@@ -137,7 +152,20 @@ func (r *DispatchJobRepository) ListStaleDispatched(cutoff time.Time) ([]models.
 // claim poll.
 func (r *DispatchJobRepository) ListPending(limit int) ([]models.DispatchJob, error) {
 	var jobs []models.DispatchJob
-	err := r.DB.Where("state = ?", models.DispatchJobPending).
+	err := r.DB.Where("state = ? AND (exec_kind IS NULL OR exec_kind = '')", models.DispatchJobPending).
+		Order("created_at asc").Limit(limit).Find(&jobs).Error
+	return jobs, err
+}
+
+// ListPendingExec returns pending execution rows (in-hub executor queue:
+// exec_kind set), oldest-first, capped at limit. The WS delivery pump and
+// the executor CAS loop share the dispatch_jobs table but never contend:
+// each consumer filters on its own row shape and MarkDispatching collapses
+// any residual race to a single winner.
+func (r *DispatchJobRepository) ListPendingExec(limit int) ([]models.DispatchJob, error) {
+	var jobs []models.DispatchJob
+	err := r.DB.Where("state = ? AND exec_kind IN (?, ?)", models.DispatchJobPending,
+		models.ExecKindKubernetes, models.ExecKindVM).
 		Order("created_at asc").Limit(limit).Find(&jobs).Error
 	return jobs, err
 }
