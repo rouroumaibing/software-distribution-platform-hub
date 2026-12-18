@@ -111,7 +111,7 @@ func Open(cfg Config) (*gorm.DB, error) {
 		// 触发器配置（ui-12 §4.3 / N-21）：cron / webhook / event 三型。
 		&pipelinemodels.PipelineTrigger{},
 		&artifactmodels.Artifact{},
-		&runmodels.PipelineRun{}, &runmodels.TaskRun{}, &runmodels.TaskRunAttempt{}, &runmodels.TaskRunLog{}, &runmodels.RolloutRun{}, &runmodels.Approval{}, &runmodels.DispatchJob{}, &runmodels.PipelineApproval{},
+		&runmodels.PipelineRun{}, &runmodels.TaskRun{}, &runmodels.TaskRunAttempt{}, &runmodels.TaskRunLog{}, &runmodels.RolloutRun{}, &runmodels.DispatchJob{}, &runmodels.PipelineApproval{},
 		// 审批策略（ui-12 §5.1 / 决策 #4）：组件默认 + 环境覆盖两档。
 		&runmodels.ApprovalPolicy{},
 		// 服务端通知已读游标（RUNNER-REFLUX-SPEC §6 / STATUS #20 hub 半边）。
