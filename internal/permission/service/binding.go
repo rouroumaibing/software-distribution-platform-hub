@@ -11,8 +11,20 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/repository"
 )
 
+// ComponentBindingStore is the persistence surface BindingService needs for
+// component grants. It exists so Create's group-authorisation path can be
+// unit-tested with a fake: a test must be able to assert that a rejected
+// group path never reaches persistence, which a *repository.BindingRepository
+// (a concrete gorm type) cannot express.
+type ComponentBindingStore interface {
+	Create(b *models.ComponentRoleBinding) error
+	Delete(id uuid.UUID) error
+	ListByComponentID(componentID uuid.UUID) ([]models.ComponentRoleBinding, error)
+	ListMatching(componentID uuid.UUID, subject string, groups []string) ([]models.ComponentRoleBinding, error)
+}
+
 type BindingService struct {
-	repo              *repository.BindingRepository
+	repo              ComponentBindingStore
 	componentRoleRepo *repository.ComponentRoleRepository
 	platformRoleRepo  *repository.PlatformRoleRepository
 	platformBindRepo  *repository.PlatformRoleBindingRepository
@@ -31,7 +43,7 @@ type BindingService struct {
 // so there is no per-role-permission branch to resolve — subjects are named
 // by SubjectID alone.
 func NewBindingService(
-	repo *repository.BindingRepository,
+	repo ComponentBindingStore,
 	componentRoleRepo *repository.ComponentRoleRepository,
 	platformRoleRepo *repository.PlatformRoleRepository,
 	platformBindRepo *repository.PlatformRoleBindingRepository,
