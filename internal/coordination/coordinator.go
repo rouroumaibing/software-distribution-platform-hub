@@ -282,6 +282,11 @@ func (c *Coordinator) recompute(ctx context.Context) {
 func (c *Coordinator) AssignmentFor(podIP string) ([]int, uint64) {
 	c.cacheMu.RLock()
 	defer c.cacheMu.RUnlock()
+	// An empty mapping (no active workers observed this tick) owns no
+	// shards; guard the capacity division against a zero denominator.
+	if len(c.cache.mapping) == 0 {
+		return nil, c.cache.epoch
+	}
 	shards := make([]int, 0, c.opts.ShardCount/len(c.cache.mapping)+1)
 	for s, ip := range c.cache.mapping {
 		if ip == podIP {

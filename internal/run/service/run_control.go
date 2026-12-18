@@ -86,8 +86,17 @@ func (s *PipelineRunService) CancelRun(ctx context.Context, runID uuid.UUID, ope
 			cancelled = true
 		}
 		if cancelled {
-			if err := s.dispatchRepo.MarkDead(run.ID, "cancelled while queued"); err != nil {
-				applog.Warnf("run: retire held job of queued-cancelled run %s: %v", runID, err)
+			// The held row is keyed by pipeline_run_id, not by its own id;
+			// MarkDead matches on dispatch_jobs.id and would silently hit
+			// zero rows here, stranding the held row forever.
+			held, herr := s.dispatchRepo.ListActiveApplyByRun(run.ID)
+			if herr != nil {
+				applog.Warnf("run: list held jobs of queued-cancelled run %s: %v", runID, herr)
+			}
+			for i := range held {
+				if err := s.dispatchRepo.MarkDead(held[i].ID, "cancelled while queued"); err != nil {
+					applog.Warnf("run: retire held job %s of queued-cancelled run %s: %v", held[i].ID, runID, err)
+				}
 			}
 			applog.Infof("run: queued run %s cancelled by %s (hub-side)", runID, operator)
 			return nil
@@ -124,8 +133,36 @@ func (s *PipelineRunService) CancelRun(ctx context.Context, runID uuid.UUID, ope
 			applog.Warnf("run: retire segment %s on cancel: %v", active[i].ID, err)
 		}
 	}
-	if err := s.setRunPhase(run, runnerapi.PipelineRunCancelled, "cancelled by "+operator); err != nil {
-		return err
+	// The cancel write must be observed: setRunPhase swallows a lost CAS
+	// (the right behaviour for orchestrator advances, which are
+	// idempotent), but an operator's cancel that loses to a concurrent
+	// terminal transition must not report success for a run that is not
+	// Cancelled. TransitionPhase returns the row count we need.
+	var cancelled bool
+	if cas, ok := s.repo.(phaseCASStore); ok {
+		now := time.Now()
+		rows, uerr := cas.TransitionPhase(run.ID,
+			[]string{string(runnerapi.PipelineRunPending), string(runnerapi.PipelineRunRunning), string(runnerapi.PipelineRunWaitingApproval)},
+			runnerapi.PipelineRunCancelled, "cancelled by "+operator, &now)
+		if uerr != nil {
+			return fmt.Errorf("cancel: transition run %s: %w", runID, uerr)
+		}
+		cancelled = rows > 0
+	} else {
+		if err := s.setRunPhase(run, runnerapi.PipelineRunCancelled, "cancelled by "+operator); err != nil {
+			return err
+		}
+		cancelled = true
+	}
+	if !cancelled {
+		// Lost the race: the run reached a terminal phase on its own.
+		fresh, gerr := s.repo.GetByID(runID)
+		if gerr != nil {
+			return gerr
+		}
+		return common.DomainErrorWithReasons(common.KindRun, http.StatusConflict, 1,
+			"Run has already finished",
+			fmt.Sprintf("run %s reached %s before the cancel landed; reload before retrying", runID, fresh.Phase))
 	}
 	return nil
 }
@@ -147,6 +184,14 @@ func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, tas
 	// precondition check ControlRollout does for release tasks).
 	if _, err := s.taskRepo.GetByRunAndTaskName(runID, taskName); err != nil {
 		return fmt.Errorf("task %q is not part of run %s: %w", taskName, runID, err)
+	}
+	// Only a Failed run (or a live one) can host a rerun. Cancelled and
+	// Succeeded are terminal outcomes a rerun must not rewrite: a cancelled
+	// run stays cancelled, and a succeeded run has nothing to redo.
+	switch run.Phase {
+	case runnerapi.PipelineRunFailed, runnerapi.PipelineRunRunning, runnerapi.PipelineRunWaitingApproval:
+	default:
+		return ErrRunTerminal
 	}
 
 	// The executor track reruns by resetting hub task rows and enqueueing one
@@ -187,8 +232,28 @@ func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, tas
 	for i := range active {
 		_ = s.dispatchRepo.MarkDead(active[i].ID, "superseded by rerun of "+taskName)
 	}
-	if perr := s.setRunPhase(run, runnerapi.PipelineRunRunning, "rerun requested by "+operator); perr != nil {
-		return perr
+	// A Failed run is terminal and absorbs every later status frame, so the
+	// rerun must reopen it first — the same Failed-guarded CAS Redispatch
+	// does. Without this the resume segment executes but the run row stays
+	// Failed forever (ApplyStatus drops non-terminal frames on a terminal
+	// run). Running/WaitingApproval runs keep their phase: enqueueSegment
+	// flips them to Running once the row is persisted.
+	if run.Phase == runnerapi.PipelineRunFailed {
+		if cas, ok := s.repo.(phaseCASStore); ok {
+			if _, uerr := cas.TransitionPhase(run.ID,
+				[]string{string(runnerapi.PipelineRunFailed)},
+				runnerapi.PipelineRunPending, "rerun requested by "+operator, nil); uerr != nil {
+				return fmt.Errorf("rerun: reopen failed run %s: %w", runID, uerr)
+			}
+		} else {
+			run.Message = "rerun requested by " + operator
+			if uerr := s.repo.Update(run); uerr != nil {
+				return fmt.Errorf("rerun: reopen failed run %s: %w", runID, uerr)
+			}
+		}
+		// enqueueSegment inspects run.Phase to decide whether to flip to
+		// Running; hand it the reopened view, not the stale Failed one.
+		run.Phase = runnerapi.PipelineRunPending
 	}
 	if eerr := s.enqueueSegment(run, apply, resume); eerr != nil {
 		return eerr
