@@ -6,7 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerexec/api/v1alpha1"
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerexec/executor"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerexec/jobbuild"
 )
 
 // TestSyntheticTaskRunBuildsTargetJob proves the k8s path uses the shared
@@ -28,7 +28,7 @@ func TestSyntheticTaskRunBuildsTargetJob(t *testing.T) {
 	require.Equal(t, payload.RunID, tr.Spec.HubRunID)
 	require.Equal(t, payload.RunToken, tr.Spec.HubRunToken)
 
-	job := executor.NewJobBuilder().Build(tr)
+	job := jobbuild.NewJobBuilder().Build(tr)
 	require.Len(t, job.Spec.Template.Spec.Containers, 1)
 	require.Equal(t, "golang:1.27", job.Spec.Template.Spec.Containers[0].Image)
 	require.Empty(t, job.OwnerReferences, "target task Job must not own/be owned by a platform CR")

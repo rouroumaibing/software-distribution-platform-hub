@@ -21,7 +21,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerexec/api/v1alpha1"
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerexec/executor"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerexec/jobbuild"
 )
 
 //go:embed crds/*.yaml
@@ -54,11 +54,11 @@ func runKubernetes(ctx context.Context, m *connMaterial, cb *CallbackClient) (bo
 	if ns == "" {
 		ns = segmentNS
 	}
-	builder := &executor.JobBuilder{
-		GitImage:             envOr("SDP_JOB_IMAGE_GIT", executor.DefaultGitImage),
-		ArtifactImage:        envOr("SDP_JOB_IMAGE_ARTIFACT", executor.DefaultArtifactImage),
-		HelmImage:            envOr("SDP_JOB_IMAGE_HELM", executor.DefaultHelmImage),
-		KubectlImage:         envOr("SDP_JOB_IMAGE_KUBECTL", executor.DefaultKubectlImage),
+	builder := &jobbuild.JobBuilder{
+		GitImage:             envOr("SDP_JOB_IMAGE_GIT", jobbuild.DefaultGitImage),
+		ArtifactImage:        envOr("SDP_JOB_IMAGE_ARTIFACT", jobbuild.DefaultArtifactImage),
+		HelmImage:            envOr("SDP_JOB_IMAGE_HELM", jobbuild.DefaultHelmImage),
+		KubectlImage:         envOr("SDP_JOB_IMAGE_KUBECTL", jobbuild.DefaultKubectlImage),
 		HubBaseURL:           envOr("SDP_HUB_BASE_URL", "https://hub.sdp-workflow.svc:8080"),
 		HubCABundle:          string(m.CAPEM),
 		HardenTaskContainers: envOr("SDP_TASK_HARDEN", "true") != "false",
@@ -105,7 +105,7 @@ func runKubernetes(ctx context.Context, m *connMaterial, cb *CallbackClient) (bo
 // runTargetTask creates one target-cluster Job from the shared JobBuilder,
 // waits for its verdict, deletes it, and refluxes the task phase. A non-zero
 // Job outcome is a task failure; hub orchestrator owns retries via ResumeFrom.
-func runTargetTask(ctx context.Context, clientset kubernetes.Interface, builder *executor.JobBuilder, p sdpv1alpha1.ApplyPipelineRunPayload, ns string, task sdpv1alpha1.PipelineTaskSpec, summary *runSummary, cb *CallbackClient) {
+func runTargetTask(ctx context.Context, clientset kubernetes.Interface, builder *jobbuild.JobBuilder, p sdpv1alpha1.ApplyPipelineRunPayload, ns string, task sdpv1alpha1.PipelineTaskSpec, summary *runSummary, cb *CallbackClient) {
 	job := builder.Build(syntheticTaskRun(p, ns, task))
 	defer func() {
 		_ = clientset.BatchV1().Jobs(ns).Delete(ctx, job.Name, metav1.DeleteOptions{})
@@ -238,10 +238,10 @@ func sanitizeName(s string) string {
 
 func ensureHubCAConfigMap(ctx context.Context, clientset kubernetes.Interface, ns, bundle string) error {
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: executor.HubCAConfigMapName, Namespace: ns},
-		Data:       map[string]string{executor.HubCAKey: bundle},
+		ObjectMeta: metav1.ObjectMeta{Name: jobbuild.HubCAConfigMapName, Namespace: ns},
+		Data:       map[string]string{jobbuild.HubCAKey: bundle},
 	}
-	_, err := clientset.CoreV1().ConfigMaps(ns).Get(ctx, executor.HubCAConfigMapName, metav1.GetOptions{})
+	_, err := clientset.CoreV1().ConfigMaps(ns).Get(ctx, jobbuild.HubCAConfigMapName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		_, err = clientset.CoreV1().ConfigMaps(ns).Create(ctx, cm, metav1.CreateOptions{})
 		return err

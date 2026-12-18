@@ -11,7 +11,7 @@
 //   - G-7：四个默认 job 镜像全部可经 JobBuilder 字段 / runner env 覆盖
 //     （受限 registry 环境开箱即败 → 换成私有 mirror 镜像即可）。
 //   - G-4：Privileged 任务容器以 privileged=true 运行（dind/cind 构建镜像）。
-package executor
+package jobbuild
 
 import (
 	"fmt"
@@ -28,7 +28,7 @@ import (
 const workspaceMountPath = "/workspace"
 
 // standard images used for the plumbing init containers; overridable via
-// JobBuilder fields (wired from SDP_JOB_IMAGE_* env in cmd/runner/main.go)
+// JobBuilder fields (wired from SDP_JOB_IMAGE_* env in execmode/kube.go)
 // so a self-hosted registry mirror can be swapped in without touching call
 // sites (G-7).
 const (
