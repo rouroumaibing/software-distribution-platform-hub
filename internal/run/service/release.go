@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"net/http"
 
 	"github.com/google/uuid"
 
@@ -23,7 +24,20 @@ func NewReleaseService(repo *repository.RolloutRunRepository) *ReleaseService {
 	return &ReleaseService{repo: repo}
 }
 
-func (s *ReleaseService) Create(m *models.RolloutRun) error { return s.repo.Create(m) }
+// Create records a rollout run. A task owns at most one rollout_runs row
+// (the runner's status sync upserts by task), so a second row for the same
+// task is rejected as a conflict rather than stored as a duplicate.
+func (s *ReleaseService) Create(m *models.RolloutRun) error {
+	if err := s.repo.Create(m); err != nil {
+		if common.IsUniqueViolation(err) {
+			return common.DomainErrorWithReasons(common.KindRun, http.StatusConflict, 5,
+				"Rollout run already exists for this task",
+				fmt.Sprintf("taskRunId %s already has a rollout run", m.TaskRunID))
+		}
+		return err
+	}
+	return nil
+}
 
 func (s *ReleaseService) Get(id uuid.UUID) (*models.RolloutRun, error) { return s.repo.GetByID(id) }
 

@@ -13,7 +13,7 @@ import (
 // TaskRun, so the console can show how canary weight moved over time.
 type RolloutRun struct {
 	ID        uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
-	TaskRunID uuid.UUID `gorm:"type:uuid;not null;index" json:"taskRunId"`
+	TaskRunID uuid.UUID `gorm:"type:uuid;not null;uniqueIndex" json:"taskRunId"`
 	// PipelineRunID 是灰度快照所属运行，由 repository 从 task_runs 解析后回填。
 	// gorm:"-" 不落列：不迁移表结构，只补 List 的返回契约，供 console 发布视图下钻灰度控制台。
 	PipelineRunID uuid.UUID `gorm:"-" json:"pipelineRunId,omitempty"`

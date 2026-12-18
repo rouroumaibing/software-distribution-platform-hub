@@ -107,8 +107,16 @@ func (r *RolloutRunRepository) Delete(id uuid.UUID) error {
 // progression timeline while the runner stays stateless. Best-effort callers
 // must not fail status writes when this errors — the error is returned for
 // logging/metrics only.
+//
+// Overlapping syncs for one task (retry after a slow ack) are serialised with
+// a transaction-scoped advisory lock keyed on the task: step_history is a
+// read-modify-write on a jsonb column, and the first snapshot for a task
+// must not race into two rows.
 func (r *RolloutRunRepository) UpsertSnapshot(taskRunID uuid.UUID, ts runnerapi.RolloutStatusSummary, at time.Time) error {
 	return r.DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockTaskRun(tx, taskRunID); err != nil {
+			return err
+		}
 		var row models.RolloutRun
 		err := tx.First(&row, "task_run_id = ?", taskRunID).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -157,6 +165,14 @@ func (r *RolloutRunRepository) UpsertSnapshot(taskRunID uuid.UUID, ts runnerapi.
 		return tx.Model(&models.RolloutRun{}).Where("id = ?", row.ID).
 			Update("step_history", datatypes.JSON(blob)).Error
 	})
+}
+
+// lockTaskRun takes a transaction-scoped advisory lock on the task's rollout
+// row. The lock is keyed on the UUID's bytes (two int32 halves fed to
+// pg_advisory_xact_lock via hashtextextended) and released automatically at
+// commit/rollback, so no explicit unlock path exists to forget.
+func lockTaskRun(tx *gorm.DB, taskRunID uuid.UUID) error {
+	return tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "rollout:"+taskRunID.String()).Error
 }
 
 // isTerminalRolloutPhase reports whether a reflux phase ends the progression
