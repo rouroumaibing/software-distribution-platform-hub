@@ -1,0 +1,153 @@
+package main
+
+import (
+	"net/http"
+
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/coordination"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
+	permmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/models"
+)
+
+// domainRules is the DomainWriteGuard rule table (§10 / B1 域写守卫): 裸 api
+// 上面向 console 的写端点按资源域收口。规则表是「哪些裸写已关」的唯一真源；
+// 未列出的写路由放行（fail-open），runner 机器流端点在
+// middleware.RunnerFlowWhitelist 里显式留观。
+func domainRules() []middleware.DomainRule {
+	return []middleware.DomainRule{
+		// —— 平台域（iam:user:manage）：组织 / 目录 / 环境接入 / 凭证 / 环境组 / 全局资源
+		{Method: http.MethodPost, Path: "/api/v1/orgs", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOrgManage},
+		{Method: http.MethodPut, Path: "/api/v1/orgs/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOrgManage},
+		{Method: http.MethodPost, Path: "/api/v1/services", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPut, Path: "/api/v1/services/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodDelete, Path: "/api/v1/services/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPost, Path: "/api/v1/environments", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionEnvironmentCreate},
+		{Method: http.MethodPut, Path: "/api/v1/environments/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodDelete, Path: "/api/v1/environments/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPost, Path: "/api/v1/environments/:id/test", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPost, Path: "/api/v1/credentials", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPut, Path: "/api/v1/credentials/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodDelete, Path: "/api/v1/credentials/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPost, Path: "/api/v1/credentials/parse-kubeconfig", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPost, Path: "/api/v1/environment-groups", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPut, Path: "/api/v1/environment-groups/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodDelete, Path: "/api/v1/environment-groups/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		// —— 组件创建 / 变量组本体 / 全局发布单：无组件 id 或全局资源，收平台组
+		{Method: http.MethodPost, Path: "/api/v1/components", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionComponentCreate},
+		{Method: http.MethodPost, Path: "/api/v1/variable-groups", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPut, Path: "/api/v1/variable-groups/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodDelete, Path: "/api/v1/variable-groups/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPost, Path: "/api/v1/releases", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPut, Path: "/api/v1/releases/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodDelete, Path: "/api/v1/releases/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		// —— 接入域（ops:ops:manage）：目标管理
+		{Method: http.MethodPost, Path: "/api/v1/targets", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
+		{Method: http.MethodPut, Path: "/api/v1/targets/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
+		{Method: http.MethodDelete, Path: "/api/v1/targets/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
+		{Method: http.MethodPost, Path: "/api/v1/targets/:id/install", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
+		{Method: http.MethodPost, Path: "/api/v1/targets/:id/upgrade", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
+		// —— 组件域（两段式 ownership + RBAC）：组件 / 流水线 / 阶段 / 任务
+		{Method: http.MethodPut, Path: "/api/v1/components/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionComponentUpdate, Resource: middleware.ResourceComponent, Param: "id"},
+		{Method: http.MethodDelete, Path: "/api/v1/components/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionComponentDelete, Resource: middleware.ResourceComponent, Param: "id"},
+		{Method: http.MethodPost, Path: "/api/v1/pipelines", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineCreate, Resource: middleware.ResourceComponent, BodyField: "componentId"},
+		{Method: http.MethodPut, Path: "/api/v1/pipelines/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourcePipeline, Param: "id"},
+		{Method: http.MethodDelete, Path: "/api/v1/pipelines/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineDelete, Resource: middleware.ResourcePipeline, Param: "id"},
+		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/stages", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourcePipeline, Param: "id"},
+		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/versions/:version/rollback", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourcePipeline, Param: "id"},
+		{Method: http.MethodPut, Path: "/api/v1/stages/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourceStage, Param: "id"},
+		{Method: http.MethodDelete, Path: "/api/v1/stages/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourceStage, Param: "id"},
+		{Method: http.MethodPost, Path: "/api/v1/stages/:id/tasks", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourceStage, Param: "id"},
+		{Method: http.MethodPut, Path: "/api/v1/tasks/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourceTask, Param: "id"},
+		{Method: http.MethodDelete, Path: "/api/v1/tasks/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourceTask, Param: "id"},
+		{Method: http.MethodDelete, Path: "/api/v1/variable-group-bindings/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionComponentUpdate, Resource: middleware.ResourceVarBinding, Param: "id"},
+		// #7 收口：制品删除是 console 面向动作，不适用 RunnerFlowWhitelist 的
+		// 机器流豁免（上传/消费/扫描回写是 runner 通道，删除是人在删）。权限点
+		// 复用 component:component:delete（种子实况：component-admin 有、
+		// component-editor 无；平台 admin 走 /admin 绑定）。
+		{Method: http.MethodDelete, Path: "/api/v1/artifacts/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionComponentDelete, Resource: middleware.ResourceArtifact, Param: "id"},
+	}
+}
+
+// guardedRoutes lists every non-safe route template mounted under a guarded
+// group (scoped / platformGroup / auditGroup). 守卫组的路由自带权限中间件
+// （wrap 两段链 / RequirePlatformPermission / RequireAuditAccess / ops:manage），
+// 不经 DomainWriteGuard 规则表。census 反向断言保证每个条目真实存在于引擎，
+// 新增守卫组写路由漏登此处即启动失败——本表不是注释型文档（#8 收口）。
+func guardedRoutes(coord *coordination.Coordinator) []middleware.RouteKey {
+	routes := []middleware.RouteKey{
+		// —— scoped：通知/令牌（用户自态）/ 运行与流水线（wrap 两段链）
+		{Method: http.MethodPost, Path: "/api/v1/notifications/read-mark"},
+		{Method: http.MethodPut, Path: "/api/v1/notifications/subscription"},
+		{Method: http.MethodPost, Path: "/api/v1/me/tokens"},
+		{Method: http.MethodDelete, Path: "/api/v1/me/tokens/:id"},
+		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/runs"},
+		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/runs/:runId/tasks/:taskName/decision"},
+		{Method: http.MethodPost, Path: "/api/v1/runs/:id/tasks/:name/rollout"},
+		{Method: http.MethodPost, Path: "/api/v1/runs/:id/redispatch"},
+		{Method: http.MethodPost, Path: "/api/v1/runs/:id/cancel"},
+		{Method: http.MethodPost, Path: "/api/v1/runs/:id/tasks/:name/rerun"},
+		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/triggers"},
+		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/triggers-preview"},
+		{Method: http.MethodPut, Path: "/api/v1/pipelines/:id/triggers/:triggerId"},
+		{Method: http.MethodDelete, Path: "/api/v1/pipelines/:id/triggers/:triggerId"},
+		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/triggers/:triggerId/rotate"},
+		{Method: http.MethodPut, Path: "/api/v1/components/:id/approval-policies"},
+		{Method: http.MethodPost, Path: "/api/v1/components/:id/dependencies"},
+		{Method: http.MethodDelete, Path: "/api/v1/components/:id/dependencies"},
+		{Method: http.MethodPut, Path: "/api/v1/components/:id/configs/:key"},
+		{Method: http.MethodDelete, Path: "/api/v1/components/:id/configs/:key"},
+		{Method: http.MethodPost, Path: "/api/v1/components/:id/config-versions/:version/rollback"},
+		{Method: http.MethodPost, Path: "/api/v1/components/:id/variable-group-bindings"},
+		// —— platformGroup：平台设置 / 权限管理面（RequirePlatformPermission user:manage）
+		{Method: http.MethodPut, Path: "/api/v1/platform/settings/change-window"},
+		{Method: http.MethodPut, Path: "/api/v1/platform/settings/object-storage"},
+		{Method: http.MethodPost, Path: "/api/v1/platform/settings/object-storage/test"},
+		{Method: http.MethodPost, Path: "/api/v1/components/:id/role-bindings"},
+		{Method: http.MethodDelete, Path: "/api/v1/role-bindings/:id"},
+		{Method: http.MethodPost, Path: "/api/v1/platform-roles"},
+		{Method: http.MethodPut, Path: "/api/v1/platform-roles/:id"},
+		{Method: http.MethodDelete, Path: "/api/v1/platform-roles/:id"},
+		{Method: http.MethodPost, Path: "/api/v1/platform-role-bindings"},
+		{Method: http.MethodDelete, Path: "/api/v1/platform-role-bindings/:id"},
+		{Method: http.MethodDelete, Path: "/api/v1/orgs/:id"},
+		{Method: http.MethodPost, Path: "/api/v1/org-memberships"},
+		{Method: http.MethodDelete, Path: "/api/v1/org-memberships/:id"},
+		{Method: http.MethodPost, Path: "/api/v1/component-roles"},
+		{Method: http.MethodPut, Path: "/api/v1/component-roles/:id"},
+		{Method: http.MethodDelete, Path: "/api/v1/component-roles/:id"},
+		{Method: http.MethodPut, Path: "/api/v1/resource-ownership"},
+		{Method: http.MethodDelete, Path: "/api/v1/resource-ownership"},
+		{Method: http.MethodPut, Path: "/api/v1/role-api-mappings"},
+		{Method: http.MethodDelete, Path: "/api/v1/role-api-mappings/:id"},
+		{Method: http.MethodPost, Path: "/api/v1/permission-requests"},
+		{Method: http.MethodPost, Path: "/api/v1/permission-requests/:id/approve"},
+		{Method: http.MethodPost, Path: "/api/v1/permission-requests/:id/reject"},
+		{Method: http.MethodPost, Path: "/api/v1/keycloak/users"},
+		{Method: http.MethodPut, Path: "/api/v1/keycloak/users/:id"},
+		{Method: http.MethodPut, Path: "/api/v1/keycloak/users/:id/password"},
+		{Method: http.MethodDelete, Path: "/api/v1/keycloak/users/:id"},
+		{Method: http.MethodPost, Path: "/api/v1/keycloak/groups"},
+		{Method: http.MethodDelete, Path: "/api/v1/keycloak/groups/:id"},
+		{Method: http.MethodPut, Path: "/api/v1/keycloak/groups/:id/members/:userId"},
+		{Method: http.MethodDelete, Path: "/api/v1/keycloak/groups/:id/members/:userId"},
+		{Method: http.MethodPost, Path: "/api/v1/users"},
+		{Method: http.MethodDelete, Path: "/api/v1/users/:id"},
+		{Method: http.MethodPost, Path: "/api/v1/organizations/:org/groups"},
+		{Method: http.MethodPost, Path: "/api/v1/organizations/:org/groups/:group/users/:userId"},
+		{Method: http.MethodDelete, Path: "/api/v1/organizations/:org/groups/:group/users/:userId"},
+		{Method: http.MethodDelete, Path: "/api/v1/organizations/:org/groups/:group"},
+		{Method: http.MethodPost, Path: "/api/v1/identityprovider"},
+		{Method: http.MethodPut, Path: "/api/v1/identityprovider/:alias"},
+		{Method: http.MethodDelete, Path: "/api/v1/identityprovider/:alias"},
+		{Method: http.MethodPut, Path: "/api/v1/login"},
+		{Method: http.MethodPost, Path: "/api/v1/cluster-permissions"},
+		{Method: http.MethodPost, Path: "/api/v1/cluster-permissions/:id/revoke"},
+		{Method: http.MethodDelete, Path: "/api/v1/cluster-permissions/:id"},
+	}
+	// coordination drain 条件挂载（coord 未启用时引擎上无此路由，登记也须
+	// 条件化——census 双向断言会抓无条件登记造成的 dangling），与 main 里
+	// `if coord != nil` 的 AdminHandler 挂载点保持同一条件。
+	if coord != nil {
+		routes = append(routes, middleware.RouteKey{Method: http.MethodPost, Path: "/api/v1/admin/coordination/drain"})
+	}
+	return routes
+}

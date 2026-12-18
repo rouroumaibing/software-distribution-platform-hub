@@ -6,20 +6,17 @@ package main
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	_ "net/http/pprof" // registers pprof handlers on http.DefaultServeMux
 	"os"
 	"os/signal"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"gorm.io/gorm"
 
 	_ "github.com/rouroumaibing/software-distribution-platform-hub/docs"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/health"
@@ -28,7 +25,6 @@ import (
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
 
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/platform"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/platform/objectstore"
@@ -648,64 +644,11 @@ func main() {
 	// through the same ComponentLocator the RBAC guards use.
 	api.Use(middleware.AuditMiddleware(auditReporter, permissionsvc.NewComponentLocator(pipelineRepo, pipelineRunRepo)))
 
-	// §10 / B1 域写守卫：裸 api 上面向 console 的写端点按资源域收口。
-	// 规则表是「哪些裸写已关」的唯一真源；未列出的写路由放行（fail-open），
-	// runner 机器流端点在 middleware.RunnerFlowWhitelist 里显式留观。
 	domainLocator := permissionsvc.NewComponentLocator(pipelineRepo, pipelineRunRepo)
 	xr := permissionsvc.NewExtendedLocator(domainLocator, stageRepo, taskTemplateRepo, artifactRepo, envRepo, variableGroupRepo)
-	domainRules := []middleware.DomainRule{
-		// —— 平台域（iam:user:manage）：组织 / 目录 / 环境接入 / 凭证 / 环境组 / 全局资源
-		{Method: http.MethodPost, Path: "/api/v1/orgs", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOrgManage},
-		{Method: http.MethodPut, Path: "/api/v1/orgs/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOrgManage},
-		{Method: http.MethodPost, Path: "/api/v1/services", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodPut, Path: "/api/v1/services/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodDelete, Path: "/api/v1/services/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodPost, Path: "/api/v1/environments", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionEnvironmentCreate},
-		{Method: http.MethodPut, Path: "/api/v1/environments/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodDelete, Path: "/api/v1/environments/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodPost, Path: "/api/v1/environments/:id/test", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodPost, Path: "/api/v1/credentials", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodPut, Path: "/api/v1/credentials/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodDelete, Path: "/api/v1/credentials/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodPost, Path: "/api/v1/credentials/parse-kubeconfig", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodPost, Path: "/api/v1/environment-groups", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodPut, Path: "/api/v1/environment-groups/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodDelete, Path: "/api/v1/environment-groups/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		// —— 组件创建 / 变量组本体 / 全局发布单：无组件 id 或全局资源，收平台组
-		{Method: http.MethodPost, Path: "/api/v1/components", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionComponentCreate},
-		{Method: http.MethodPost, Path: "/api/v1/variable-groups", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodPut, Path: "/api/v1/variable-groups/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodDelete, Path: "/api/v1/variable-groups/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodPost, Path: "/api/v1/releases", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodPut, Path: "/api/v1/releases/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodDelete, Path: "/api/v1/releases/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		// —— 接入域（ops:ops:manage）：目标管理
-		{Method: http.MethodPost, Path: "/api/v1/targets", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
-		{Method: http.MethodPut, Path: "/api/v1/targets/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
-		{Method: http.MethodDelete, Path: "/api/v1/targets/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
-		{Method: http.MethodPost, Path: "/api/v1/targets/:id/install", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
-		{Method: http.MethodPost, Path: "/api/v1/targets/:id/upgrade", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
-		// —— 组件域（两段式 ownership + RBAC）：组件 / 流水线 / 阶段 / 任务
-		{Method: http.MethodPut, Path: "/api/v1/components/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionComponentUpdate, Resource: middleware.ResourceComponent, Param: "id"},
-		{Method: http.MethodDelete, Path: "/api/v1/components/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionComponentDelete, Resource: middleware.ResourceComponent, Param: "id"},
-		{Method: http.MethodPost, Path: "/api/v1/pipelines", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineCreate, Resource: middleware.ResourceComponent, BodyField: "componentId"},
-		{Method: http.MethodPut, Path: "/api/v1/pipelines/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourcePipeline, Param: "id"},
-		{Method: http.MethodDelete, Path: "/api/v1/pipelines/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineDelete, Resource: middleware.ResourcePipeline, Param: "id"},
-		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/stages", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourcePipeline, Param: "id"},
-		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/versions/:version/rollback", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourcePipeline, Param: "id"},
-		{Method: http.MethodPut, Path: "/api/v1/stages/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourceStage, Param: "id"},
-		{Method: http.MethodDelete, Path: "/api/v1/stages/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourceStage, Param: "id"},
-		{Method: http.MethodPost, Path: "/api/v1/stages/:id/tasks", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourceStage, Param: "id"},
-		{Method: http.MethodPut, Path: "/api/v1/tasks/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourceTask, Param: "id"},
-		{Method: http.MethodDelete, Path: "/api/v1/tasks/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourceTask, Param: "id"},
-		{Method: http.MethodDelete, Path: "/api/v1/variable-group-bindings/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionComponentUpdate, Resource: middleware.ResourceVarBinding, Param: "id"},
-		// #7 收口：制品删除是 console 面向动作，不适用 RunnerFlowWhitelist 的
-		// 机器流豁免（上传/消费/扫描回写是 runner 通道，删除是人在删）。权限点
-		// 复用 component:component:delete（种子实况：component-admin 有、
-		// component-editor 无；平台 admin 走 /admin 绑定）。
-		{Method: http.MethodDelete, Path: "/api/v1/artifacts/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionComponentDelete, Resource: middleware.ResourceArtifact, Param: "id"},
-	}
-	api.Use(middleware.DomainWriteGuard(bindingSvc, bindingSvc, domainLocator, xr, resourceOwnershipSvc, orgRepo, domainRules))
+	// 规则表（哪些裸写已关的唯一真源）与守卫组路由表在 guard_tables.go；未列出的写路由
+	// 放行（fail-open），runner 机器流端点在 middleware.RunnerFlowWhitelist 里显式留观。
+	api.Use(middleware.DomainWriteGuard(bindingSvc, bindingSvc, domainLocator, xr, resourceOwnershipSvc, orgRepo, domainRules()))
 
 	// 认证接口限流（O-34）：单副本 in-memory 令牌桶，按客户端 IP 限速，防暴破。
 	// 多副本下不跨副本共享计数（已在 ratelimit.go 注记），需全局限流时前置 redis。
@@ -983,88 +926,9 @@ func main() {
 		applog.Infof("hub: swagger UI enabled at %s/swagger/index.html", cfg.Addr)
 	}
 
-	// 守卫组（scoped / platformGroup / auditGroup）的
-	// 全部非安全方法路由模板——各组自带权限中间件（wrap 两段链 /
-	// RequirePlatformPermission / RequireAuditAccess / ops:manage），不经
-	// DomainWriteGuard 规则表。census 反向断言保证每个条目真实存在于引擎，
-	// 新增守卫组写路由漏登此处即启动失败——本表不是注释型文档（#8 收口）。
-	guardedRoutes := []middleware.RouteKey{
-		// —— scoped：通知/令牌（用户自态）/ 运行与流水线（wrap 两段链）
-		{Method: http.MethodPost, Path: "/api/v1/notifications/read-mark"},
-		{Method: http.MethodPut, Path: "/api/v1/notifications/subscription"},
-		{Method: http.MethodPost, Path: "/api/v1/me/tokens"},
-		{Method: http.MethodDelete, Path: "/api/v1/me/tokens/:id"},
-		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/runs"},
-		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/runs/:runId/tasks/:taskName/decision"},
-		{Method: http.MethodPost, Path: "/api/v1/runs/:id/tasks/:name/rollout"},
-		{Method: http.MethodPost, Path: "/api/v1/runs/:id/redispatch"},
-		{Method: http.MethodPost, Path: "/api/v1/runs/:id/cancel"},
-		{Method: http.MethodPost, Path: "/api/v1/runs/:id/tasks/:name/rerun"},
-		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/triggers"},
-		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/triggers-preview"},
-		{Method: http.MethodPut, Path: "/api/v1/pipelines/:id/triggers/:triggerId"},
-		{Method: http.MethodDelete, Path: "/api/v1/pipelines/:id/triggers/:triggerId"},
-		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/triggers/:triggerId/rotate"},
-		{Method: http.MethodPut, Path: "/api/v1/components/:id/approval-policies"},
-		{Method: http.MethodPost, Path: "/api/v1/components/:id/dependencies"},
-		{Method: http.MethodDelete, Path: "/api/v1/components/:id/dependencies"},
-		{Method: http.MethodPut, Path: "/api/v1/components/:id/configs/:key"},
-		{Method: http.MethodDelete, Path: "/api/v1/components/:id/configs/:key"},
-		{Method: http.MethodPost, Path: "/api/v1/components/:id/config-versions/:version/rollback"},
-		{Method: http.MethodPost, Path: "/api/v1/components/:id/variable-group-bindings"},
-		// —— platformGroup：平台设置 / 权限管理面（RequirePlatformPermission user:manage）
-		{Method: http.MethodPut, Path: "/api/v1/platform/settings/change-window"},
-		{Method: http.MethodPut, Path: "/api/v1/platform/settings/object-storage"},
-		{Method: http.MethodPost, Path: "/api/v1/platform/settings/object-storage/test"},
-		{Method: http.MethodPost, Path: "/api/v1/components/:id/role-bindings"},
-		{Method: http.MethodDelete, Path: "/api/v1/role-bindings/:id"},
-		{Method: http.MethodPost, Path: "/api/v1/platform-roles"},
-		{Method: http.MethodPut, Path: "/api/v1/platform-roles/:id"},
-		{Method: http.MethodDelete, Path: "/api/v1/platform-roles/:id"},
-		{Method: http.MethodPost, Path: "/api/v1/platform-role-bindings"},
-		{Method: http.MethodDelete, Path: "/api/v1/platform-role-bindings/:id"},
-		{Method: http.MethodDelete, Path: "/api/v1/orgs/:id"},
-		{Method: http.MethodPost, Path: "/api/v1/org-memberships"},
-		{Method: http.MethodDelete, Path: "/api/v1/org-memberships/:id"},
-		{Method: http.MethodPost, Path: "/api/v1/component-roles"},
-		{Method: http.MethodPut, Path: "/api/v1/component-roles/:id"},
-		{Method: http.MethodDelete, Path: "/api/v1/component-roles/:id"},
-		{Method: http.MethodPut, Path: "/api/v1/resource-ownership"},
-		{Method: http.MethodDelete, Path: "/api/v1/resource-ownership"},
-		{Method: http.MethodPut, Path: "/api/v1/role-api-mappings"},
-		{Method: http.MethodDelete, Path: "/api/v1/role-api-mappings/:id"},
-		{Method: http.MethodPost, Path: "/api/v1/permission-requests"},
-		{Method: http.MethodPost, Path: "/api/v1/permission-requests/:id/approve"},
-		{Method: http.MethodPost, Path: "/api/v1/permission-requests/:id/reject"},
-		{Method: http.MethodPost, Path: "/api/v1/keycloak/users"},
-		{Method: http.MethodPut, Path: "/api/v1/keycloak/users/:id"},
-		{Method: http.MethodPut, Path: "/api/v1/keycloak/users/:id/password"},
-		{Method: http.MethodDelete, Path: "/api/v1/keycloak/users/:id"},
-		{Method: http.MethodPost, Path: "/api/v1/keycloak/groups"},
-		{Method: http.MethodDelete, Path: "/api/v1/keycloak/groups/:id"},
-		{Method: http.MethodPut, Path: "/api/v1/keycloak/groups/:id/members/:userId"},
-		{Method: http.MethodDelete, Path: "/api/v1/keycloak/groups/:id/members/:userId"},
-		{Method: http.MethodPost, Path: "/api/v1/users"},
-		{Method: http.MethodDelete, Path: "/api/v1/users/:id"},
-		{Method: http.MethodPost, Path: "/api/v1/organizations/:org/groups"},
-		{Method: http.MethodPost, Path: "/api/v1/organizations/:org/groups/:group/users/:userId"},
-		{Method: http.MethodDelete, Path: "/api/v1/organizations/:org/groups/:group/users/:userId"},
-		{Method: http.MethodDelete, Path: "/api/v1/organizations/:org/groups/:group"},
-		{Method: http.MethodPost, Path: "/api/v1/identityprovider"},
-		{Method: http.MethodPut, Path: "/api/v1/identityprovider/:alias"},
-		{Method: http.MethodDelete, Path: "/api/v1/identityprovider/:alias"},
-		{Method: http.MethodPut, Path: "/api/v1/login"},
-		{Method: http.MethodPost, Path: "/api/v1/cluster-permissions"},
-		{Method: http.MethodPost, Path: "/api/v1/cluster-permissions/:id/revoke"},
-		{Method: http.MethodDelete, Path: "/api/v1/cluster-permissions/:id"},
-		// coordination drain 条件挂载（coord 未启用时引擎上无此路由，登记也须
-		// 条件化——census 双向断言会抓无条件登记造成的 dangling），见下方 append。
-	}
-	if coord != nil {
-		// 与上方 `if coord != nil` 的 AdminHandler 挂载点保持同一条件。
-		guardedRoutes = append(guardedRoutes,
-			middleware.RouteKey{Method: http.MethodPost, Path: "/api/v1/admin/coordination/drain"})
-	}
+	// 守卫组路由表（scoped / platformGroup / auditGroup 的全部非安全方法模板）在
+	// guard_tables.go；coordination drain 的登记与挂载同条件（census 双向断言）。
+	guardedRoutes := guardedRoutes(coord)
 	// #8 收口：fail-open 契约的机械对账（启动期 fail-fast）。所有 /api/v1
 	// 写路由必须命中「规则表 ∪ RunnerFlowWhitelist ∪ 守卫组 ∪ 显式 pre-auth 面」。
 	// 显式 pre-auth 面各有独立门、刻意不经 JWT+RBAC：
@@ -1073,7 +937,7 @@ func main() {
 	//   /api/v1/alerts/webhook —— 告警 ingestion（配置了 HUB_ALERT_WEBHOOK_TOKEN 才挂载）；
 	//   webhooks/pipeline-triggers/:triggerId —— 外部触发 webhook（自带触发凭据）。
 	extra := []string{"/api/v1/auth/", "/api/v1/storage/", "/api/v1/alerts/webhook"}
-	if err := middleware.AssertMutationCoverage(r, domainRules, middleware.RunnerFlowWhitelist, guardedRoutes,
+	if err := middleware.AssertMutationCoverage(r, domainRules(), middleware.RunnerFlowWhitelist, guardedRoutes,
 		extra, []string{"/api/v1/webhooks/pipeline-triggers/:triggerId"}); err != nil {
 		applog.Fatalf("hub: %v", err)
 	}
@@ -1132,142 +996,4 @@ func main() {
 		applog.Errorf("hub: db close error: %v", err)
 	}
 	applog.Infof("hub: server exiting")
-}
-
-// coordGate returns the background-sweep gate (coordination-design §2.6 A 类):
-// 扫描是唯一执行者后台工作，仅 master 执行，standby 静默跳过、接管后自动恢复；
-// 双集群开关关闭（coord == nil）返回 nil = 无条件执行（单实例模式）。
-func coordGate(coord *coordination.Coordinator) func() bool {
-	if coord == nil {
-		return nil
-	}
-	return func() bool { return coord.Role() == coordination.RoleMaster }
-}
-
-// orgMembershipSource adapts the org_members repository onto the middleware
-// OrgMembershipSource interface, keeping middleware free of an org-layer
-// import.
-func orgMembershipSource(repo *orgrepo.OrgMemberRepository) middleware.OrgMembershipSource {
-	return middlewareOrgMembershipSource{repo: repo}
-}
-
-type middlewareOrgMembershipSource struct {
-	repo *orgrepo.OrgMemberRepository
-}
-
-func (s middlewareOrgMembershipSource) ResolveForSubjects(subjectIDs []string) ([]middleware.OrgMembership, error) {
-	rows, err := s.repo.ResolveForSubjects(subjectIDs)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]middleware.OrgMembership, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, middleware.OrgMembership{OrgSlug: r.OrgSlug, Role: r.Role})
-	}
-	return out, nil
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "..."
-}
-
-// hubPort extracts the listen port from the hub Addr so pod-to-pod calls can
-// target the internal report endpoint.
-func hubPort(addr string) int {
-	if _, port, err := net.SplitHostPort(addr); err == nil {
-		if p, perr := strconv.Atoi(port); perr == nil {
-			return p
-		}
-	}
-	return 8080
-}
-
-// componentMetaResolver implements runsvc.ComponentMetaStore: it maps a
-// pipeline to its owning component + org so the run service can denormalize
-// org_id / component_id onto hub-side PipelineApproval rows (DATA-MODEL §7.4).
-type componentMetaResolver struct {
-	pipelineRepo  runsvc.PipelineDefStore
-	componentRepo *componentrepo.ComponentRepository
-}
-
-func (r *componentMetaResolver) ResolveComponentOrg(pipelineID uuid.UUID) (uuid.UUID, uuid.UUID, error) {
-	p, err := r.pipelineRepo.GetByID(pipelineID)
-	if err != nil {
-		return uuid.Nil, uuid.Nil, err
-	}
-	orgID, err := r.componentRepo.GetOrgID(p.ComponentID)
-	if err != nil {
-		return uuid.Nil, uuid.Nil, err
-	}
-	return p.ComponentID, orgID, nil
-}
-
-// gormApproveTxCoordinator implements runsvc.ApproveTxCoordinator (#4 收口)：
-// 把 approve 双写（dispatch job 入队 + 审批记录置终态）包进同一 *gorm.DB
-// 事务——两个 store 同一 gdb，事务内在 tx 上重建各自的作用域 repo。任一写
-// 失败整体回滚，决策未接受，客户端重试即从头走（消灭 Approved-but-ungranted
-// 窗口）。放在组合根：run service 保持只依赖自己的窄接口。
-type gormApproveTxCoordinator struct {
-	db *gorm.DB
-}
-
-func (c gormApproveTxCoordinator) WithinApprovalTx(fn func(runsvc.DispatchJobStore, runsvc.PipelineApprovalStore) error) error {
-	return c.db.Transaction(func(tx *gorm.DB) error {
-		return fn(runrepo.NewDispatchJobRepository(tx), runrepo.NewPipelineApprovalRepository(tx))
-	})
-}
-
-// environmentMetaResolver implements runsvc.EnvironmentMetaStore: it maps the
-// trigger-time (component, target, namespace) triple to the single matching
-// environment row, so run rows carry environment_id for the 环境覆盖档 approval
-// policy (ui-12 §5.1). Repository errors and ambiguous matches both degrade to
-// ok=false — attribution is best-effort and never blocks a trigger.
-type environmentMetaResolver struct {
-	envRepo *envrepo.EnvironmentRepository
-}
-
-func (r *environmentMetaResolver) UniqueByComponentTargetNamespace(componentID, targetID uuid.UUID, namespace string) (uuid.UUID, bool) {
-	envID, ok, err := r.envRepo.UniqueForComponentTargetNamespace(componentID, targetID, namespace)
-	if err != nil {
-		applog.Warnf("run: environment attribution lookup failed (component=%s target=%s ns=%s): %v", componentID, targetID, namespace, err)
-		return uuid.Nil, false
-	}
-	return envID, ok
-}
-
-// kubeconfigResolver implements k8srbac.KubeconfigResolver by composing the
-// environment + credential services: environment.KubeCredRef (string id of a
-// kubeconfig credential) → credentials table Value (plaintext kubeconfig).
-// ACCESS-CONTROL §7: hub 复用环境凭据直连目标集群，不持 CA。
-type kubeconfigResolver struct {
-	envSvc  *envsvc.EnvironmentService
-	credSvc *credsvc.CredentialService
-}
-
-func (r *kubeconfigResolver) Resolve(ctx context.Context, environmentID uuid.UUID) (string, error) {
-	env, err := r.envSvc.Get(environmentID)
-	if err != nil {
-		return "", fmt.Errorf("k8srbac resolver: environment %s: %w", environmentID, err)
-	}
-	credRef := env.AccessConfig.KubeCredRef
-	if credRef == "" {
-		// Missing credential config is a user-fixable precondition, not a
-		// server fault: surface as 400 so the console shows actionable text.
-		return "", common.ErrBadRequest.WithError(fmt.Errorf("environment %s has no kubeCredRef configured", environmentID))
-	}
-	credID, err := uuid.Parse(credRef)
-	if err != nil {
-		return "", common.ErrBadRequest.WithError(fmt.Errorf("environment %s kubeCredRef %q is not a uuid", environmentID, credRef))
-	}
-	cred, err := r.credSvc.Get(credID)
-	if err != nil {
-		return "", fmt.Errorf("k8srbac resolver: credential %s: %w", credID, err)
-	}
-	if cred.Value == "" {
-		return "", common.ErrBadRequest.WithError(fmt.Errorf("credential %s has empty kubeconfig", credID))
-	}
-	return cred.Value, nil
 }
