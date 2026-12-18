@@ -91,6 +91,12 @@ type DispatchJob struct {
 	// cleanup; empty until the executor launches one.
 	ExecPodRef string `gorm:"size:256" json:"execPodRef,omitempty"`
 
+	// ClaimedAt is when the executor won the CAS on this row (SQL now(),
+	// same clock as CreatedAt). It exists so enqueue→claim latency is a pure
+	// in-database subtraction — the T-1 metric (hub issue #39). Empty until
+	// the first claim; a re-claimed row keeps its latest claim time.
+	ClaimedAt *time.Time `json:"claimedAt,omitempty"`
+
 	CreatedAt time.Time `gorm:"index:idx_dispatch_jobs_target_state_created,priority:3;index:idx_dispatch_jobs_state_created,priority:2" json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }

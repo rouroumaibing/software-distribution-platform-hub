@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -62,6 +63,14 @@ type Executor struct {
 	// a hub restart, held rows released by the queued-run sweep, and failed
 	// rows whose backoff has elapsed.
 	wake chan struct{}
+	// wakeOverflow records that a Wake() arrived while the channel was
+	// already full. That signal was coalesced on the assumption one round
+	// drains every claimable row — but the row the dropped signal belonged
+	// to may still have been unwritten when the round listed pending rows
+	// (Create runs before Wake on the enqueue path, yet a concurrent
+	// request's Create can land after this round's SELECT). Re-arming at
+	// the end of a round closes that window without a per-row query.
+	wakeOverflow atomic.Bool
 }
 
 func NewExecutor(store DispatchStore, resolver ConnResolver, driver JobDriver, mint TokenMinter, cfg Config) *Executor {
@@ -95,6 +104,17 @@ func (e *Executor) Wake() {
 	select {
 	case e.wake <- struct{}{}:
 	default:
+		// A signal is already queued; remember that one more arrived so the
+		// round it triggers ends with a re-check (see wakeOverflow).
+		e.wakeOverflow.Store(true)
+	}
+}
+
+// rearmIfOverflow schedules one more round when Wake() signals were
+// coalesced during the last one. Called at the end of every round.
+func (e *Executor) rearmIfOverflow() {
+	if e.wakeOverflow.CompareAndSwap(true, false) {
+		e.Wake()
 	}
 }
 
@@ -121,11 +141,14 @@ func (e *Executor) Run(ctx context.Context) {
 	}
 }
 
-// round runs one claim pass; errors are logged, never fatal.
+// round runs one claim pass; errors are logged, never fatal. A round that
+// coalesced wake signals re-arms itself once so a row written after the
+// round's SELECT is still claimed without waiting for the ticker.
 func (e *Executor) round(ctx context.Context) {
 	if _, err := e.RunExecutionRound(ctx); err != nil {
 		applog.Infof("executor: execution round failed: %v", err)
 	}
+	e.rearmIfOverflow()
 }
 
 // RunExecutionRound claims pending execution rows and launches one Job per

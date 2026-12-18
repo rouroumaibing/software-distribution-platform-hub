@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -203,5 +204,73 @@ func TestRun_WakeAndTickCollapseToOneLaunch(t *testing.T) {
 
 	if n := drv.count(); n != 1 {
 		t.Fatalf("row launched %d times across wake+tick; want exactly 1", n)
+	}
+}
+
+// lateRowStore returns a row only from the second ListPendingExec call on: the
+// first round's SELECT misses it because the enqueue path had not committed it
+// yet (the window wakeOverflow exists to close).
+type lateRowStore struct {
+	lockedStore
+	calls   atomic.Int32
+	claimed atomic.Bool
+	late    runmodels.DispatchJob
+}
+
+func (s *lateRowStore) ListPendingExec(limit int) ([]runmodels.DispatchJob, error) {
+	if s.calls.Add(1) < 2 {
+		return nil, nil
+	}
+	return []runmodels.DispatchJob{s.late}, nil
+}
+
+// MarkDispatching claims only the late row (the base fakeStore knows nothing
+// about it and would lose the CAS); a second claim on it loses, as in prod.
+func (s *lateRowStore) MarkDispatching(id uuid.UUID) (int64, error) {
+	if id != s.late.ID || s.claimed.Swap(true) {
+		return 0, nil
+	}
+	return 1, nil
+}
+
+// TestRun_RearmsAfterCoalescedWakePicksUpLateRow: a Wake() that lands while
+// another is queued is dropped, on the assumption the round it interrupts
+// drains everything. When the row behind the dropped signal commits after
+// that round's SELECT, only a re-armed round can claim it before the ticker.
+func TestRun_RearmsAfterCoalescedWakePicksUpLateRow(t *testing.T) {
+	late := runmodels.DispatchJob{ID: uuid.New(), State: runmodels.DispatchJobPending}
+	// base is primed before Run starts so MarkDispatching on the late row
+	// resolves; nothing mutates the store after the loop is running.
+	store := &lateRowStore{late: late, lockedStore: lockedStore{base: newFakeStore()}}
+	e, drv := newWakeExecutor(store)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go e.Run(ctx)
+
+	// Two pokes back-to-back: the second is coalesced and sets overflow.
+	e.Wake()
+	e.Wake()
+
+	// Round 1 sees nothing (late row not yet "committed"), then re-arms;
+	// round 2 lists the late row and launches it.
+	if !waitFor(t, func() bool { return drv.count() == 1 }) {
+		t.Fatalf("late row must be claimed by the re-armed round, launches=%d calls=%d", drv.count(), store.calls.Load())
+	}
+}
+
+// TestRun_NoRearmWithoutOverflow: a single Wake() must not spin extra rounds
+// once the queue is drained — the ticker stays the only fallback.
+func TestRun_NoRearmWithoutOverflow(t *testing.T) {
+	store := &lockedStore{base: newFakeStore()}
+	e, _ := newWakeExecutor(store)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go e.Run(ctx)
+	e.Wake()
+	// give the loop ample time to (wrongly) spin if it re-armed unconditionally
+	time.Sleep(50 * time.Millisecond)
+	if e.wakeOverflow.Load() {
+		t.Fatalf("overflow must not be set by a single wake")
 	}
 }

@@ -38,8 +38,9 @@ func (r *DispatchJobRepository) MarkDispatching(id uuid.UUID) (int64, error) {
 	res := r.DB.Model(&models.DispatchJob{}).
 		Where("id = ? AND state IN (?, ?)", id, models.DispatchJobPending, models.DispatchJobFailed).
 		Updates(map[string]any{
-			"state":    models.DispatchJobDispatching,
-			"attempts": gorm.Expr("attempts + 1"),
+			"state":      models.DispatchJobDispatching,
+			"attempts":   gorm.Expr("attempts + 1"),
+			"claimed_at": gorm.Expr("now()"),
 		})
 	return res.RowsAffected, res.Error
 }
