@@ -21,24 +21,18 @@ import (
 
 // ArtifactRegistry is the G-2 surface the run service uses to register
 // artifacts a task declared in its Produces list once the task reaches
-// Succeeded. Implemented by the artifact service (wired in cmd/hub/main.go
-// via SetArtifactRegistrar); nil disables registration (tests, and hubs
-// without the artifact subsystem).
+// Succeeded. Implemented by the artifact service (wired via
+// PipelineRunOptions.ArtifactRegistrationEnabled); nil disables registration
+// (tests, and hubs without the artifact subsystem).
 type ArtifactRegistry interface {
 	RegisterProduced(componentID, runID, taskRunID uuid.UUID, taskName, version string, storageKeys []string)
 }
 
-// SetArtifactRegistrar wires the G-2 completion hook (see ArtifactRegistry).
-func (s *PipelineRunService) SetArtifactRegistrar(r ArtifactRegistry) { s.artifactRegistry = r }
-
-// SetJobServiceAccount wires the G-1 SA name injected into every dispatched
-// PipelineRunSpec (config SDP_JOB_SERVICE_ACCOUNT). Empty disables injection.
-func (s *PipelineRunService) SetJobServiceAccount(name string) { s.jobServiceAccount = name }
-
 // VarSource supplies the component-variable tiers of the trigger-time param
 // resolution (ui-12 §5.3 / N-26). Implemented by a small adapter over the
-// component config + variable-group services (wired in cmd/hub/main.go);
-// nil disables the tiers (tests, minimal hubs).
+// component config + variable-group services (wired via
+// PipelineRunOptions.VariableTierResolutionEnabled); nil disables the tiers
+// (tests, minimal hubs).
 type VarSource interface {
 	// ComponentParams returns the component's non-secret config entries.
 	ComponentParams(componentID uuid.UUID) []runnerapi.Param
@@ -47,9 +41,6 @@ type VarSource interface {
 	// last application wins duplicate keys).
 	GroupParams(componentID uuid.UUID) []runnerapi.Param
 }
-
-// SetVarSource wires the N-26 variable tiers.
-func (s *PipelineRunService) SetVarSource(v VarSource) { s.varSource = v }
 
 // triggerParams resolves the effective run params for a trigger:
 //

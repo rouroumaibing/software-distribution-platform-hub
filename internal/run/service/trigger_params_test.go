@@ -57,10 +57,10 @@ func TestTriggerParamsResolutionOrder(t *testing.T) {
 func TestTriggerParamsWithVarSource(t *testing.T) {
 	p := &pipelinemodels.Pipeline{Params: datatypes.JSON(`[{"name":"A","default":"decl"}]`)}
 	svc := &PipelineRunService{}
-	svc.SetVarSource(fakeVarSource{
+	svc.varSource = fakeVarSource{
 		group:     []runnerapi.Param{param("A", "from-group"), param("G_ONLY", "g")},
 		component: []runnerapi.Param{param("A", "from-component"), param("C_ONLY", "c")},
-	})
+	}
 
 	got := svc.triggerParams(p, []runnerapi.Param{param("A", "from-run")})
 	m := map[string]string{}
@@ -79,10 +79,10 @@ func TestTriggerParamsWithVarSource(t *testing.T) {
 func TestTriggerParamsComponentBeatsGroup(t *testing.T) {
 	p := &pipelinemodels.Pipeline{}
 	svc := &PipelineRunService{}
-	svc.SetVarSource(fakeVarSource{
+	svc.varSource = fakeVarSource{
 		group:     []runnerapi.Param{param("K", "group")},
 		component: []runnerapi.Param{param("K", "component")},
-	})
+	}
 	got := svc.triggerParams(p, nil)
 	if len(got) != 1 || got[0].Value != "component" {
 		t.Fatalf("component var must beat group var, got %+v", got)

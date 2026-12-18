@@ -43,6 +43,24 @@ type PipelineRunOptions struct {
 	RunConcurrencyLimit int
 	// SweepInterval <= 0 uses the 15s default.
 	SweepInterval time.Duration
+
+	// The collaborators below have a well-defined nil meaning (no *Enabled
+	// switch is needed): nil = the feature is off in this deployment shape.
+	// Production always sets them; test fixtures leave them nil.
+	//
+	// RunTokenMinter mints the per-run short-lived token (runner-auth.md
+	// §3); nil = no tokens are issued and signing falls back to the legacy
+	// declared-set path.
+	RunTokenMinter *runtoken.Minter
+	// GenerationStore persists rerun generations (rerun #30); nil = the
+	// generation gate and history are disabled.
+	GenerationStore GenerationStore
+	// ApproveTxCoordinator runs the approve dual-write in one transaction
+	// (#4); nil = legacy sequential writes.
+	ApproveTxCoordinator ApproveTxCoordinator
+	// SweepGate is the multi-instance leader gate for background sweeps;
+	// nil = sweeps run unconditionally.
+	SweepGate func() bool
 }
 
 // Summary renders the effective policy for the startup log.
@@ -50,11 +68,13 @@ func (o PipelineRunOptions) Summary() string {
 	return fmt.Sprintf(
 		"productionApproval=%t approvalPolicy=%t changeWindow=%t componentGovernance=%t "+
 			"variableTiers=%t artifactRegistration=%t rolloutReflux=%t envAttribution=%t "+
-			"finishedHook=%t notify=%t jobSA=%t concurrency=%d sweep=%s",
+			"finishedHook=%t notify=%t jobSA=%t concurrency=%d sweep=%s "+
+			"runToken=%t generation=%t approveTx=%t sweepGate=%t",
 		o.ProductionApprovalEnabled, o.ApprovalPolicyEnabled, o.ChangeWindowGuardEnabled,
 		o.ComponentGovernanceEnabled, o.VariableTierResolutionEnabled, o.ArtifactRegistrationEnabled,
 		o.RolloutRefluxEnabled, o.EnvironmentAttributionEnabled, o.RunFinishedHookEnabled,
-		o.NotifyEnabled, o.JobServiceAccount != "", o.RunConcurrencyLimit, o.SweepInterval)
+		o.NotifyEnabled, o.JobServiceAccount != "", o.RunConcurrencyLimit, o.SweepInterval,
+		o.RunTokenMinter != nil, o.GenerationStore != nil, o.ApproveTxCoordinator != nil, o.SweepGate != nil)
 }
 
 // PipelineRunService intentionally does NOT satisfy common.CRUDService —
@@ -125,24 +145,6 @@ type RolloutSnapshotStore interface {
 // PolicySummary returns the effective policy recorded at construction.
 func (s *PipelineRunService) PolicySummary() string { return s.policySummary }
 
-// SetRolloutStore is kept for existing test fixtures. Production wiring uses
-// PipelineRunOptions.RolloutRefluxEnabled with an explicit dependency.
-func (s *PipelineRunService) SetRolloutStore(st RolloutSnapshotStore) { s.rolloutStore = st }
-
-// SetRunTokenMinter wires the per-run token minter (runner-auth.md §3).
-// Production wiring calls this from wire.go; nil (tests) = tokens skipped,
-// signing falls back to the legacy declared-set path.
-func (s *PipelineRunService) SetRunTokenMinter(m *runtoken.Minter) { s.runTokenMinter = m }
-
-// SetGenerationStore wires the rerun-generation persistence surface (#30).
-// Nil (tests / unwired) keeps the legacy fakes working with generation
-// features disabled while phase CAS and token mint still apply.
-func (s *PipelineRunService) SetGenerationStore(st GenerationStore) { s.generationStore = st }
-
-// SetEnvironmentMetaStore is kept for existing test fixtures. Production
-// wiring uses PipelineRunOptions.EnvironmentAttributionEnabled.
-func (s *PipelineRunService) SetEnvironmentMetaStore(st EnvironmentMetaStore) { s.environmentMeta = st }
-
 // ApproveTxCoordinator runs the approve dual-write (dispatch job enqueue +
 // approval record terminal state) inside ONE database transaction (#4 收口)。
 // 旧路径两写独立：审批记录写失败仅 Warn，决策已入队而记录停留 Pending ——
@@ -152,10 +154,6 @@ func (s *PipelineRunService) SetEnvironmentMetaStore(st EnvironmentMetaStore) { 
 type ApproveTxCoordinator interface {
 	WithinApprovalTx(fn func(jobs DispatchJobStore, approvals PipelineApprovalStore) error) error
 }
-
-// SetApproveTxCoordinator wires the coordinator. nil (default) keeps the
-// legacy sequential writes.
-func (s *PipelineRunService) SetApproveTxCoordinator(c ApproveTxCoordinator) { s.approveTx = c }
 
 // NewPipelineRunServiceWithOptions builds a service from one explicit policy
 // bundle. Each enabled switch must carry its dependency; disabled switches
@@ -225,6 +223,10 @@ func NewPipelineRunServiceWithOptions(
 		jobServiceAccount:   opts.JobServiceAccount,
 		runConcurrencyLimit: opts.RunConcurrencyLimit,
 		policySummary:       opts.Summary(),
+		runTokenMinter:      opts.RunTokenMinter,
+		generationStore:     opts.GenerationStore,
+		approveTx:           opts.ApproveTxCoordinator,
+		sweepGate:           opts.SweepGate,
 		rolloutRuntimeState: rolloutRuntimeState{
 			rolloutStarted: map[uuid.UUID]uuid.UUID{},
 		},

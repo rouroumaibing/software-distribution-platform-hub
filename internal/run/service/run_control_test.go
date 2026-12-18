@@ -174,9 +174,9 @@ func TestRerunTaskMintsFreshTokenAndMarksGeneration(t *testing.T) {
 	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-d6", Phase: runnerapi.PipelineRunFailed}
 	svc := controlService(run)
 	minter := runtoken.NewMinter([]byte("d6-test-secret"), 0)
-	svc.SetRunTokenMinter(minter)
+	svc.runTokenMinter = minter
 	gen := &recordingGenerationStore{}
-	svc.SetGenerationStore(gen)
+	svc.generationStore = gen
 
 	if err := svc.RerunTask(context.Background(), run.ID, "build", "alice"); err != nil {
 		t.Fatalf("RerunTask: %v", err)
@@ -218,7 +218,7 @@ func TestRerunTaskMintsFreshTokenAndMarksGeneration(t *testing.T) {
 func TestRerunTaskFailsWhenTokenMintFails(t *testing.T) {
 	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-fail-mint", Phase: runnerapi.PipelineRunFailed}
 	svc := controlService(run)
-	svc.SetRunTokenMinter(runtoken.NewMinter([]byte{}, 0))
+	svc.runTokenMinter = runtoken.NewMinter([]byte{}, 0)
 
 	if err := svc.RerunTask(context.Background(), run.ID, "build", "alice"); err == nil {
 		t.Fatal("RerunTask succeeded despite mint failure; want fail-fast (no old-token fallback)")
@@ -236,7 +236,7 @@ func TestTaskAttemptsReturnsArchivedGenerations(t *testing.T) {
 		taskRepo: taskRunStoreWithTask{},
 	}
 	gen := &recordingGenerationStore{attempts: []models.TaskRunAttempt{{UID: "u1"}, {UID: "u2"}}}
-	svc.SetGenerationStore(gen)
+	svc.generationStore = gen
 	out, err := svc.TaskAttempts(uuid.New(), "build")
 	if err != nil {
 		t.Fatalf("TaskAttempts: %v", err)

@@ -60,7 +60,7 @@ func refluxService(run *models.PipelineRun, store RolloutSnapshotStore) *Pipelin
 		dispatchRepo: newFakeDispatchStore(),
 	}
 	if store != nil {
-		svc.SetRolloutStore(store)
+		svc.rolloutStore = store
 	}
 	return svc
 }

@@ -331,7 +331,7 @@ func TestRedispatchMintsFreshRunToken(t *testing.T) {
 	store := newFakeDispatchStore()
 	svc := newFullTestService(store)
 	minter := runtoken.NewMinter([]byte("redispatch-test-secret"), 0)
-	svc.SetRunTokenMinter(minter)
+	svc.runTokenMinter = minter
 
 	runID, targetID := uuid.New(), uuid.New()
 	if err := svc.repo.Create(&models.PipelineRun{ID: runID, TargetID: targetID, Phase: runnerapi.PipelineRunFailed}); err != nil {
@@ -378,7 +378,7 @@ func TestRedispatchMintsFreshRunToken(t *testing.T) {
 func TestRedispatchFailsWhenTokenMintFails(t *testing.T) {
 	store := newFakeDispatchStore()
 	svc := newFullTestService(store)
-	svc.SetRunTokenMinter(runtoken.NewMinter([]byte{}, 0))
+	svc.runTokenMinter = runtoken.NewMinter([]byte{}, 0)
 
 	runID, targetID := uuid.New(), uuid.New()
 	if err := svc.repo.Create(&models.PipelineRun{ID: runID, TargetID: targetID, Phase: runnerapi.PipelineRunFailed}); err != nil {

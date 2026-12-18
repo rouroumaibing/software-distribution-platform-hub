@@ -1080,10 +1080,6 @@ func (s *PipelineRunService) execKindFor(targetID uuid.UUID) (models.ExecKind, e
 			tg.Name, tg.AccessMode, tg.EnvType))
 }
 
-// SetSweepGate installs the background-sweep gate (coordination Role check).
-// See the sweepGate field comment.
-func (s *PipelineRunService) SetSweepGate(gate func() bool) { s.sweepGate = gate }
-
 // gated reports whether background sweeps may run on this instance.
 func (s *PipelineRunService) gated() bool { return s.sweepGate == nil || s.sweepGate() }
 
@@ -1331,26 +1327,7 @@ func isTerminalPhase(p runnerapi.PipelineRunPhase) bool {
 	return p == runnerapi.PipelineRunSucceeded || p == runnerapi.PipelineRunFailed || p == runnerapi.PipelineRunCancelled
 }
 
-// SetRunFinishedHook wires the run.finished event sink (ui-12 §4.3). Nil
-// (default) disables event notification.
-func (s *PipelineRunService) SetRunFinishedHook(hook func(pipelineID uuid.UUID, phase string)) {
-	s.finishedHook = hook
-}
-
-// SetNotifySink wires the §5.2 邮件订阅分发口. Nil = feature off.
-func (s *PipelineRunService) SetNotifySink(hook func(evt, subject, title, body string)) {
-	s.notifySink = hook
-}
-
-// SetChangeWindowGuard wires the §5.1 变更窗口闸门. Nil = feature off.
-func (s *PipelineRunService) SetChangeWindowGuard(g func() error) {
-	s.changeWindowGuard = g
-}
-
 // ComponentGuard is the §6.1 治理守卫窄接口：查组件生命周期。
 type ComponentGuard interface {
 	LifecycleOf(componentID uuid.UUID) (string, error)
 }
-
-// SetComponentGuard wires the §6.1 治理守卫. Nil = no governance constraint.
-func (s *PipelineRunService) SetComponentGuard(g ComponentGuard) { s.componentGuard = g }

@@ -422,6 +422,14 @@ func wirePipelineRuntime(ctx context.Context, cfg *config.Config, deps runServic
 		NotifySink:          deps.notifySink,
 		JobServiceAccount:   cfg.JobServiceAccount,
 		RunConcurrencyLimit: cfg.RunConcurrencyLimit,
+		// runner-auth.md §3：per-run token 铸造器（nil = 跳过，签发端点降级
+		// legacy 声明集路径）。rerun #30：代际归档/历史/代际门持久化面。
+		// approveTx：审批双写事务化（#4）。sweepGate：协调框架 master 门，
+		// nil = 无条件扫描。
+		RunTokenMinter:       deps.runTokenMinter,
+		GenerationStore:      deps.generationStore,
+		ApproveTxCoordinator: deps.approveTx,
+		SweepGate:            deps.sweepGate,
 	}
 	runSvc, err := runsvc.NewPipelineRunServiceWithOptions(deps.runRepo, deps.taskRepo,
 		deps.pipelineRepo, deps.stageRepo, deps.taskTemplateRepo, deps.targetSvc,
@@ -430,21 +438,7 @@ func wirePipelineRuntime(ctx context.Context, cfg *config.Config, deps runServic
 	if err != nil {
 		applog.Fatalf("hub: pipeline run policy invalid: %v", err)
 	}
-	// runner-auth.md §3：per-run token 铸造器随装配注入（nil = 跳过，签发
-	// 端点降级 legacy 声明集路径）。
-	runSvc.SetRunTokenMinter(deps.runTokenMinter)
-	// rerun #30：代际归档/历史/代际门持久化面；同一 TaskRunRepository 实例。
-	if deps.generationStore != nil {
-		runSvc.SetGenerationStore(deps.generationStore)
-	}
 	applog.Infof("hub: pipeline run service policy: %s", runSvc.PolicySummary())
-
-	if deps.sweepGate != nil {
-		runSvc.SetSweepGate(deps.sweepGate)
-	}
-	if deps.approveTx != nil {
-		runSvc.SetApproveTxCoordinator(deps.approveTx)
-	}
 
 	// 每实例 pending 投递泵：刻意不挂 sweepGate（连接注册表是 Pod 本地态，
 	go runSvc.RunApprovalTimeouts(ctx, cfg.ApprovalTimeoutInterval)

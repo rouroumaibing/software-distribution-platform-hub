@@ -20,6 +20,11 @@ import (
 
 // SetRolloutDriver injects the coordinator. Nil disables hub-owned rollouts
 // (legacy fixtures / non-exec mode).
+//
+// This is deliberately a setter rather than a PipelineRunOptions field: the
+// coordinator is constructed with runSvc.FinishRolloutTask as a callback, so
+// it cannot exist before the service does. The dependency is a genuine cycle
+// (service → driver → service), which a constructor option cannot express.
 func (s *PipelineRunService) SetRolloutDriver(d RolloutDriver) {
 	s.rolloutDriver = d
 }

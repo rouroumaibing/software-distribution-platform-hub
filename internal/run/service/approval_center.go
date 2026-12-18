@@ -17,17 +17,13 @@ import (
 // 触发时按 (component, target, namespace) 唯一命中解析环境；命中且存在环境
 // 覆盖档 → 用覆盖档，否则回退组件默认档（applyApprovalPolicy）。
 
-// ApprovalPolicyStore persists approval policy rows.
+// ApprovalPolicyStore persists approval policy rows. Wired via
+// PipelineRunOptions.ApprovalPolicyEnabled; nil disables policy-driven
+// assignee seeding and the policy endpoints degrade to empty.
 type ApprovalPolicyStore interface {
 	UpsertPolicy(*models.ApprovalPolicy) error
 	ListPolicies(componentID uuid.UUID) ([]models.ApprovalPolicy, error)
 	PolicyFor(componentID, environmentID uuid.UUID) (*models.ApprovalPolicy, error)
-}
-
-// SetApprovalPolicyStore wires the policy store; nil (default) disables
-// policy-driven assignee seeding and the policy endpoints degrade to empty.
-func (s *PipelineRunService) SetApprovalPolicyStore(store ApprovalPolicyStore) {
-	s.approvalPolicyStore = store
 }
 
 // ListCenterView is one of the approval center's three views.

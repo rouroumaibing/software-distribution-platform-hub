@@ -62,7 +62,7 @@ func TestTriggerQueueParksAndPromotes(t *testing.T) {
 	svc := newFullTestService(store)
 	svc.repo = runStore
 	svc.pipelineRepo = policyPipelineDefStore{policy: pipelinemodels.ConcurrencyQueue}
-	svc.SetRunConcurrencyLimit(1)
+	svc.runConcurrencyLimit = 1
 
 	pid := uuid.New()
 	req := &models.TriggerRequest{TargetIDs: []uuid.UUID{uuid.New()}, TriggeredBy: "tester"}

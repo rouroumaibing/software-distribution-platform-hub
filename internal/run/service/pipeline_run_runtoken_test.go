@@ -19,7 +19,7 @@ func TestEnqueueDispatchCarriesRunToken(t *testing.T) {
 	minter := runtoken.NewMinter([]byte("test-secret"), 0)
 	store := newFakeDispatchStore()
 	svc := newTestService(store)
-	svc.SetRunTokenMinter(minter)
+	svc.runTokenMinter = minter
 
 	runID := uuid.New()
 	if err := svc.enqueueDispatch(runID, uuid.New(), samplePayload()); err != nil {

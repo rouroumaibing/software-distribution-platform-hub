@@ -360,7 +360,7 @@ func TestProductionGuard_RefusesProductionTriggerWithoutApprovalGate(t *testing.
 	store := newFakeDispatchStore()
 	svc := newFullTestService(store)
 	targetID := uuid.New()
-	svc.SetProductionPolicy(&stubProductionPolicy{prod: []uuid.UUID{targetID}})
+	svc.productionPolicy = &stubProductionPolicy{prod: []uuid.UUID{targetID}}
 
 	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{TargetID: &targetID})
 
@@ -390,7 +390,7 @@ func TestProductionGuard_RefusesFanoutBeforeCreatingAnyRun(t *testing.T) {
 	store := newFakeDispatchStore()
 	svc := newFullTestService(store)
 	prod, other := uuid.New(), uuid.New()
-	svc.SetProductionPolicy(&stubProductionPolicy{prod: []uuid.UUID{prod}})
+	svc.productionPolicy = &stubProductionPolicy{prod: []uuid.UUID{prod}}
 
 	if _, err := svc.Trigger(uuid.New(), &models.TriggerRequest{TargetIDs: []uuid.UUID{other, prod}}); err == nil {
 		t.Fatalf("one production target in a fan-out must refuse the whole trigger")
@@ -404,7 +404,7 @@ func TestProductionGuard_AllowsProductionWithApprovalGate(t *testing.T) {
 	store := newFakeDispatchStore()
 	svc := approvalGateService(store)
 	targetID := uuid.New()
-	svc.SetProductionPolicy(&stubProductionPolicy{prod: []uuid.UUID{targetID}})
+	svc.productionPolicy = &stubProductionPolicy{prod: []uuid.UUID{targetID}}
 
 	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{TargetID: &targetID})
 	if err != nil {
@@ -419,7 +419,7 @@ func TestProductionGuard_AllowsNonProductionWithoutGate(t *testing.T) {
 	svc := newFullTestService(newFakeDispatchStore())
 	targetID := uuid.New()
 	policy := &stubProductionPolicy{prod: nil} // 该 target 不是生产环境
-	svc.SetProductionPolicy(policy)
+	svc.productionPolicy = policy
 
 	if _, err := svc.Trigger(uuid.New(), &models.TriggerRequest{TargetID: &targetID}); err != nil {
 		t.Fatalf("non-production triggers are unaffected: %v", err)
@@ -434,7 +434,7 @@ func TestProductionGuard_AllowsNonProductionWithoutGate(t *testing.T) {
 func TestProductionGuard_FailsClosedWhenPolicyLookupFails(t *testing.T) {
 	svc := newFullTestService(newFakeDispatchStore())
 	targetID := uuid.New()
-	svc.SetProductionPolicy(&stubProductionPolicy{err: errors.New("db down")})
+	svc.productionPolicy = &stubProductionPolicy{err: errors.New("db down")}
 
 	_, err := svc.Trigger(uuid.New(), &models.TriggerRequest{TargetID: &targetID})
 	if err == nil {

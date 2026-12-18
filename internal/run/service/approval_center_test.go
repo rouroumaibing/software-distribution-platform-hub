@@ -54,7 +54,7 @@ func (f *fakePolicyStore) PolicyFor(componentID, environmentID uuid.UUID) (*mode
 func TestUpsertApprovalPolicy_Validation(t *testing.T) {
 	store := newFakePolicyStore()
 	svc := &PipelineRunService{}
-	svc.SetApprovalPolicyStore(store)
+	svc.approvalPolicyStore = store
 
 	if err := svc.UpsertApprovalPolicy(&models.ApprovalPolicy{ComponentID: uuid.New(), Mode: "sometimes"}, "u"); err == nil {
 		t.Fatalf("非法 mode 应被拒")
@@ -80,7 +80,7 @@ func TestUpsertApprovalPolicy_RequiresStore(t *testing.T) {
 func TestApplyApprovalPolicy_SeedsAssignee(t *testing.T) {
 	store := newFakePolicyStore()
 	svc := &PipelineRunService{}
-	svc.SetApprovalPolicyStore(store)
+	svc.approvalPolicyStore = store
 	componentID := uuid.New()
 	_ = svc.UpsertApprovalPolicy(&models.ApprovalPolicy{
 		ComponentID: componentID, Mode: "n", MinApprovals: 2, Assignees: `["alice","bob"]`,
@@ -104,7 +104,7 @@ func TestApplyApprovalPolicy_EnvOverrideNotUsedWithoutBinding(t *testing.T) {
 	// 所有环境的审批行为。绑定解析在触发路径（EnvironmentMetaStore）。
 	store := newFakePolicyStore()
 	svc := &PipelineRunService{}
-	svc.SetApprovalPolicyStore(store)
+	svc.approvalPolicyStore = store
 	componentID := uuid.New()
 	envID := uuid.New()
 	_ = svc.UpsertApprovalPolicy(&models.ApprovalPolicy{
@@ -122,7 +122,7 @@ func TestApplyApprovalPolicy_EnvOverrideWinsWhenBound(t *testing.T) {
 	// run 已绑定环境且存在环境覆盖档 → 覆盖档优先（ui-12 §5.1 两档语义）。
 	store := newFakePolicyStore()
 	svc := &PipelineRunService{}
-	svc.SetApprovalPolicyStore(store)
+	svc.approvalPolicyStore = store
 	componentID := uuid.New()
 	envID := uuid.New()
 	_ = svc.UpsertApprovalPolicy(&models.ApprovalPolicy{
@@ -143,7 +143,7 @@ func TestApplyApprovalPolicy_EnvBoundFallsBackToDefault(t *testing.T) {
 	// 绑定了环境但该环境无覆盖档 → 回退组件默认档（不是空指派）。
 	store := newFakePolicyStore()
 	svc := &PipelineRunService{}
-	svc.SetApprovalPolicyStore(store)
+	svc.approvalPolicyStore = store
 	componentID := uuid.New()
 	envID := uuid.New()
 	_ = svc.UpsertApprovalPolicy(&models.ApprovalPolicy{

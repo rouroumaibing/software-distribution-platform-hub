@@ -23,11 +23,9 @@ var activeRunPhases = []string{
 }
 
 // DefaultRunConcurrencyLimit 是 O-41 排队口径的同 pipeline 最大活跃 run 数
-// （上限 N），可经 HUB_RUN_CONCURRENCY_LIMIT 覆盖（main 装配层）。
+// （上限 N），由 PipelineRunOptions.RunConcurrencyLimit 覆盖；<=0 视为未配置，
+// 回落默认值。
 const DefaultRunConcurrencyLimit = 4
-
-// SetRunConcurrencyLimit 覆盖 O-41 的上限 N；<=0 视为未配置，回落默认值。
-func (s *PipelineRunService) SetRunConcurrencyLimit(n int) { s.runConcurrencyLimit = n }
 
 func (s *PipelineRunService) concurrencyLimit() int {
 	if s.runConcurrencyLimit > 0 {
