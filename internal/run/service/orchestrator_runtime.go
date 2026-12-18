@@ -16,7 +16,7 @@ import (
 
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
 )
 
 // Advance is the sink the exec callback calls after a segment-done frame.

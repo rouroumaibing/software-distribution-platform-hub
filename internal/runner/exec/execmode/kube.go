@@ -20,8 +20,8 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
-	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerexec/api/v1alpha1"
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerexec/jobbuild"
+	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1alpha1"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/jobbuild"
 )
 
 //go:embed crds/*.yaml

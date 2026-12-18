@@ -1,4 +1,4 @@
-// Package runnerexec holds the exec body: the code that runs inside the
+// Package exec holds the exec body: the code that runs inside the
 // one-shot Job the hub launches (image software-distribution-platform-runner,
 // entry cmd/runner). It connects to the target cluster or host itself and
 // materialises one execution segment as task Jobs there, then reports
@@ -17,11 +17,11 @@
 //
 //   - It is not the hub side. The hub's claim/launch/cleanup logic lives in
 //     internal/executor, which never imports this package's loop.
-//   - It is not internal/runner. That package is a derived, read-only
+//   - It is not internal/runner/hub. That package is a derived, read-only
 //     snapshot of api/v1alpha1 types for hub code that must not depend on
 //     the exec body; api/v1alpha1 here is the source, runner the mirror.
 //
 // The "runner" in the package and image name is historical: the standalone
 // runner repository was retired (issue #38) and its exec closure moved here.
 // The image name is kept because EXEC_IMAGE is a deployment contract.
-package runnerexec
+package exec

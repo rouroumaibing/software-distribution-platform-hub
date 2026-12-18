@@ -11,7 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
 	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
 

@@ -1,7 +1,7 @@
 // Package runner is a hub-side replica of the hub<->exec-Job wire-protocol
 // types defined in the in-repo exec closure's api/v1alpha1 package.
 //
-// Source of truth: internal/runnerexec/api/v1alpha1 (migrated from the
+// Source of truth: internal/runner/exec/api/v1alpha1 (migrated from the
 // runner repository in issue #38; the standalone repo is retired).
 //
 // What it is: the set of wire types that hub code (run service, executor,
@@ -10,13 +10,13 @@
 // holds NO executable code — only structs and constants.
 //
 // What it is NOT: it is not the exec body. The executable lives in
-// internal/runnerexec (entry point cmd/runner, image
+// internal/runner/exec (entry point cmd/runner, image
 // software-distribution-platform-runner). It is also not a second source of
 // truth. It is a derived, read-only snapshot; the consistency check is
 // intra-repo: go run ./hack/protocol-contract.
 //
 // Consistency rules (see shared/ADR-dispatch-durable-queue.md §8):
-//   - internal/runnerexec/api/v1alpha1 remains the single source of truth;
+//   - internal/runner/exec/api/v1alpha1 remains the single source of truth;
 //   - when the wire protocol changes, update the source FIRST, then mirror the
 //     change here (copy JSON tags and constant values verbatim, keep the
 //     transitive closure complete);

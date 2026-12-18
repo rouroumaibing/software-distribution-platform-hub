@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
 
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/metrics"

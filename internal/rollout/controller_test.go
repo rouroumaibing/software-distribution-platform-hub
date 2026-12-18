@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
 )
 
 // fakeTarget drives the controller with a scripted workload view and records

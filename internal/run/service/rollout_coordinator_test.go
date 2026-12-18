@@ -8,7 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/rollout"
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
 )
 
 type coordSnapshotStore struct{ upserts int }

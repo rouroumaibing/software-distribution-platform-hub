@@ -1,6 +1,6 @@
 // Command protocol-contract checks that the hub-side runner snapshot is
 // a faithful projection of the in-repo exec wire types
-// (internal/runnerexec/api/v1alpha1, migrated from the runner repo in
+// (internal/runner/exec/api/v1alpha1, migrated from the runner repo in
 // issue #38).
 //
 // Source of truth: runner api/v1alpha1. The hub replica intentionally carries
@@ -199,12 +199,12 @@ func sortedKeys[V any](m map[string]V) []string {
 }
 
 func main() {
-	// issue #38: 协议真源已迁入本仓（internal/runnerexec/api/v1alpha1，exec 闭包迁移），
+	// issue #38: 协议真源已迁入本仓（internal/runner/exec/api/v1alpha1，exec 闭包迁移），
 	// 对账由跨仓降级为仓内 —— 不再有 pin / checkout 时序窗口。
-	runnerDir := flag.String("truth", "internal/runnerexec/api/v1alpha1", "in-repo wire-type source dir")
+	runnerDir := flag.String("truth", "internal/runner/exec/api/v1alpha1", "in-repo wire-type source dir")
 	flag.Parse()
 
-	hubDir := "internal/runner"
+	hubDir := "internal/runner/hub"
 
 	skip := func(name string) bool {
 		return strings.HasSuffix(name, "_test.go") || strings.HasPrefix(name, "zz_generated")
@@ -287,7 +287,7 @@ func main() {
 		for _, p := range problems {
 			fmt.Fprintln(os.Stderr, "  -", p)
 		}
-		fmt.Fprintln(os.Stderr, "exec api/v1alpha1 is the source of truth; mirror changes into internal/runner")
+		fmt.Fprintln(os.Stderr, "exec api/v1alpha1 is the source of truth; mirror changes into internal/runner/hub")
 		os.Exit(1)
 	}
 	fmt.Printf("protocol contract PASS (%d wire types match runner api/v1alpha1)\n", len(hubTypes))

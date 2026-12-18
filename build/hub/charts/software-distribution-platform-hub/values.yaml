@@ -38,7 +38,7 @@ image:
   # 留空则不渲染 imagePullSecrets（公开 registry 场景）。
   imagePullSecrets: default-secret
 # exec Job 执行镜像（issue #38）：hub executor 起一次性 task Job 用的镜像（EXEC_IMAGE），
-# 由本仓 build/runner/build.sh 构建（源码 internal/runnerexec + cmd/runner）。tag 用
+# 由本仓 build/runner/build.sh 构建（源码 internal/runner/exec + cmd/runner）。tag 用
 # 构建时渲染的不可变 tag（SemVer.stamp），部署方 --set 注入；与 image.imageAddr 同理
 # **必填、无默认**（模板 required 守门），本值不在 hub 打包渲染链上（hub build.sh 不渲染它）。
 execImage: ""

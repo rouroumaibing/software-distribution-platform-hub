@@ -1,6 +1,6 @@
 #!/bin/bash
 # 构建 software-distribution-platform-runner 执行镜像（issue #38：源码已迁入
-# 本仓 internal/runnerexec + cmd/runner，本脚本取代 runner 仓 build/runner/build.sh）：
+# 本仓 internal/runner/exec + cmd/runner，本脚本取代 runner 仓 build/runner/build.sh）：
 #   宿主机交叉编译 -> images/ 二进制 tar.gz -> 运行时镜像 + docker save
 #   交付包命名规范见 docs 仓 shared/VERSIONING.md：
 #   {短名}_{版本}_{架构}_{北京时间秒级时间戳}.tar.gz（如 runner_26.12.0_amd64_20261130164426.tar.gz）

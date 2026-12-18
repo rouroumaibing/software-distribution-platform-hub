@@ -18,7 +18,7 @@ import (
 	"time"
 
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
 	"gorm.io/gorm"
 )
 

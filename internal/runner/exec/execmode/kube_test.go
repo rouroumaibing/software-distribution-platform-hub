@@ -5,8 +5,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerexec/api/v1alpha1"
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerexec/jobbuild"
+	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1alpha1"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/jobbuild"
 )
 
 // TestSyntheticTaskRunBuildsTargetJob proves the k8s path uses the shared

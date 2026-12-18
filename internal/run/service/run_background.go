@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
 
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 )

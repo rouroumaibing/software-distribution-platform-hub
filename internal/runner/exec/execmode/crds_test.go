@@ -10,7 +10,7 @@ import (
 
 // TestEmbeddedCRDsMatchManifestSource guards against drift between the CRDs
 // baked into the exec container and the generated manifests in
-// a regeneration, re-copy the bases into internal/runnerexec/execmode/crds/.
+// a regeneration, re-copy the bases into internal/runner/exec/execmode/crds/.
 // controller-gen output (runner-repo make manifests). If this test fails after
 func TestEmbeddedCRDsMatchManifestSource(t *testing.T) {
 	srcDir := filepath.Join("..", "config", "crd", "bases")

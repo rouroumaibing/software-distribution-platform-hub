@@ -8,7 +8,7 @@ import (
 
 	// Reuse the runner's CRD enum types so a template's Type can be copied
 	// straight into runnerapi.PipelineTaskSpec.Type at trigger time.
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
 )
 
 // PipelineTaskTemplate is the definition-level counterpart of

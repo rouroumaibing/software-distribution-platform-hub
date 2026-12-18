@@ -14,7 +14,7 @@ package main
 import (
 	"os"
 
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerexec/execmode"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/execmode"
 )
 
 // runnerVersion / buildDate are injected at build time via -ldflags

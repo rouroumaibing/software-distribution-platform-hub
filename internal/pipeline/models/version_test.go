@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
 )
 
 // 覆盖 C-09 的对比规则（纯逻辑，无 DB）。这些是"版本对比"功能的**判定核心**：
