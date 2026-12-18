@@ -143,11 +143,11 @@ func TestRolloutCoordinatorStopRun(t *testing.T) {
 // Observe/ApplyWeight methods run on the poller goroutine; the mutex keeps
 // the applied slice consistent if a test ever inspects it concurrently.
 type coordTarget struct {
-	mu              sync.Mutex
-	view            rollout.WorkloadView
-	reflectApplied  bool
-	healthFn        func(int32, int32) bool
-	applied         []struct{ c, w int32 }
+	mu             sync.Mutex
+	view           rollout.WorkloadView
+	reflectApplied bool
+	healthFn       func(int32, int32) bool
+	applied        []struct{ c, w int32 }
 }
 
 func (t *coordTarget) Observe(_ context.Context, _, _ string, _ *rollout.RolloutSpecView) (rollout.WorkloadView, error) {
