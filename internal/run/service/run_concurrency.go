@@ -45,9 +45,21 @@ func (s *PipelineRunService) concurrencyPolicyOf(pipelineID uuid.UUID) (string, 
 	return p.ConcurrencyPolicy, nil
 }
 
-// guardConcurrency enforces the forbid branch of O-41: any capacity-occupying
-// run rejects a new trigger with 409 before anything is persisted. allow/queue
-// pass through — queue defers to shouldQueue at run assembly time.
+// guardConcurrency is the forbid branch's *advisory* pre-check (O-41): a
+// capacity-occupying run rejects a new trigger with 409 before the trigger
+// does any further work (spec assembly, seed rows).
+//
+// This is NOT the authoritative gate. The count runs outside the trigger
+// transaction, so a concurrent trigger can insert an active run between the
+// count and the insert — the authoritative decision is made again inside
+// CreateRunWithQuota under the pipeline row lock (SELECT ... FOR UPDATE),
+// which is where a racing trigger is actually rejected with
+// ErrConcurrencyForbid. The two checks must both stay: this one is the cheap
+// early exit for the common case, the transactional one is the correctness
+// guarantee. Do not tighten the 409 message to a precise count — the number
+// can be stale by the time the client reads it.
+//
+// allow/queue pass through — queue defers to shouldQueue at run assembly time.
 func (s *PipelineRunService) guardConcurrency(pipelineID uuid.UUID, policy string) error {
 	if policy != pipelinemodels.ConcurrencyForbid {
 		return nil
@@ -59,7 +71,7 @@ func (s *PipelineRunService) guardConcurrency(pipelineID uuid.UUID, policy strin
 	if n >= 1 {
 		return common.DomainErrorWithReasons(common.KindRun, http.StatusConflict, 2,
 			"Pipeline Run Concurrency Forbidden",
-			fmt.Sprintf("pipeline %s has %d active run(s); concurrency policy 'forbid' rejects new triggers until they finish", pipelineID, n))
+			fmt.Sprintf("pipeline %s has an active run; concurrency policy 'forbid' rejects new triggers until they finish", pipelineID))
 	}
 	return nil
 }

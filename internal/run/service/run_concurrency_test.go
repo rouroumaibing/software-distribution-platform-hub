@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -49,6 +50,36 @@ func TestTriggerForbidRejectsSecondRun(t *testing.T) {
 	}
 	if len(runStore.runs) != 1 {
 		t.Fatalf("forbid must not persist the rejected run, got %d runs", len(runStore.runs))
+	}
+	// The pre-check's 409 is advisory: its count ran outside the trigger
+	// transaction and may be stale, so the message must not quote a number.
+	// The authoritative gate is CreateRunWithQuota's row-locked count.
+	for _, r := range ae.Reasons {
+		if strings.Contains(r, "active run(s)") {
+			t.Fatalf("forbid 409 must not quote a stale active-run count, got %q", r)
+		}
+	}
+}
+
+// TestTriggerForbidFallbackPathRejectsSecondRun: the non-transactional store
+// fallback (unit-test fakes) must still enforce forbid — the pre-check is the
+// only gate on that path, so losing it would let a second run through.
+func TestTriggerForbidFallbackPathRejectsSecondRun(t *testing.T) {
+	store := newFakeDispatchStore()
+	runStore := newFakePipelineRunStore()
+	svc := newFullTestService(store)
+	svc.repo = runStore
+	svc.pipelineRepo = policyPipelineDefStore{policy: pipelinemodels.ConcurrencyForbid}
+
+	pid := uuid.New()
+	req := &models.TriggerRequest{TargetIDs: []uuid.UUID{uuid.New()}, TriggeredBy: "tester"}
+	if _, err := svc.Trigger(pid, req); err != nil {
+		t.Fatalf("first trigger under forbid must succeed: %v", err)
+	}
+	_, err := svc.Trigger(pid, req)
+	var ae *common.APIError
+	if !errors.As(err, &ae) || ae.Code != http.StatusConflict {
+		t.Fatalf("second trigger under forbid must be 409, got %v", err)
 	}
 }
 

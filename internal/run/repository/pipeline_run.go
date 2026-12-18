@@ -275,6 +275,10 @@ func (r *PipelineRunRepository) ApplyStatusFrame(id uuid.UUID, phase runnerapi.P
 // quota check (forbid rejects with ErrConcurrencyForbid; queue yields a
 // PendingQueue phase). A seed failure rolls the whole trigger back: no run row
 // can outlive its missing task rows.
+//
+// This is the authoritative O-41 gate. The service-level guardConcurrency
+// pre-check runs an unlocked count outside this transaction and can be raced;
+// whatever it decided, the decision below is the one that holds.
 func (r *PipelineRunRepository) CreateRunWithQuota(run *models.PipelineRun, pipelineID uuid.UUID, policy string, limit int64, activePhases []string, taskRuns []models.TaskRun, approvals []models.PipelineApproval) error {
 	return r.DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec("SELECT id FROM pipelines WHERE id = ? FOR UPDATE", pipelineID).Error; err != nil {
