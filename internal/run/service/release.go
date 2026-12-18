@@ -1,10 +1,13 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
+	datatypes "gorm.io/datatypes"
 
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
 
@@ -70,15 +73,74 @@ func mapReleaseState(state string) (string, error) {
 	}
 }
 
-// Update applies the provided fields onto the existing row (preserving the FK
-// and any fields the caller left out) and persists.
-func (s *ReleaseService) Update(id uuid.UUID, m *models.RolloutRun) error {
+// RolloutRunPatch is the editable field set of a rollout run (the PUT body
+// after whitelist binding). Every field is a pointer: nil = keep the stored
+// value. There is deliberately no TaskRunID — it is the key the runner's
+// status sync upserts by, and must never move under a row.
+type RolloutRunPatch struct {
+	WorkloadRef      *string
+	Phase            *runnerapi.RolloutPhase
+	CurrentStepIndex *int
+	CurrentWeight    *int
+	StepHistory      *json.RawMessage
+	StartTime        *time.Time
+	CompletionTime   *time.Time
+}
+
+// ApplyPatch loads the row, copies only the fields present in the patch onto
+// it, and persists. TaskRunID, ID and the gorm:"-" PipelineRunID are never
+// touched: the row's identity and its runner-side join key are immutable
+// through this path.
+func (s *ReleaseService) ApplyPatch(id uuid.UUID, p *RolloutRunPatch) (*models.RolloutRun, error) {
 	existing, err := s.repo.GetByID(id)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	m.ID = existing.ID
-	return s.repo.Update(m)
+	if err := applyRolloutRunPatch(existing, p); err != nil {
+		return nil, err
+	}
+	if err := s.repo.Update(existing); err != nil {
+		return nil, err
+	}
+	return existing, nil
+}
+
+// applyRolloutRunPatch is the pure field-copy half of ApplyPatch (split out
+// so the whitelist contract is unit-testable without a database). It mutates
+// only the fields the patch names; everything else on the row is left as
+// loaded.
+func applyRolloutRunPatch(existing *models.RolloutRun, p *RolloutRunPatch) error {
+	if p.WorkloadRef != nil {
+		existing.WorkloadRef = *p.WorkloadRef
+	}
+	if p.Phase != nil {
+		existing.Phase = *p.Phase
+	}
+	if p.CurrentStepIndex != nil {
+		existing.CurrentStepIndex = *p.CurrentStepIndex
+	}
+	if p.CurrentWeight != nil {
+		existing.CurrentWeight = *p.CurrentWeight
+	}
+	if p.StepHistory != nil {
+		// stepHistory is a jsonb array the hub appends to; reject anything
+		// that is not an array so a PUT cannot corrupt the column shape the
+		// console's progression timeline reads.
+		var probe []json.RawMessage
+		if err := json.Unmarshal(*p.StepHistory, &probe); err != nil {
+			return common.DomainErrorWithReasons(common.KindRun, http.StatusBadRequest, 6,
+				"Invalid stepHistory",
+				"stepHistory must be a JSON array of {at, phase, weight} entries")
+		}
+		existing.StepHistory = datatypes.JSON(*p.StepHistory)
+	}
+	if p.StartTime != nil {
+		existing.StartTime = p.StartTime
+	}
+	if p.CompletionTime != nil {
+		existing.CompletionTime = p.CompletionTime
+	}
+	return nil
 }
 
 func (s *ReleaseService) Delete(id uuid.UUID) error { return s.repo.Delete(id) }

@@ -1,8 +1,10 @@
 package handler
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -11,6 +13,7 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/service"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
 )
 
 // ReleaseHandler serves the /releases CRUD surface consumed by the console's
@@ -32,6 +35,23 @@ func (h *ReleaseHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.GET("/releases/:id", h.Get)
 	rg.PUT("/releases/:id", h.Update)
 	rg.DELETE("/releases/:id", h.Delete)
+}
+
+// rolloutRunPatch is the PUT /releases/:id request body: a field-level
+// whitelist (json tags over service.RolloutRunPatch). Binding the JSON
+// straight onto models.RolloutRun let any key in the body overwrite any
+// column — notably task_run_id, the key the runner's status sync upserts by,
+// so a PUT could redirect a task's future rollout snapshots onto another row.
+// The patch struct has no TaskRunID / ID field at all, so those keys are
+// dropped by the binder rather than trusted.
+type rolloutRunPatch struct {
+	WorkloadRef      *string                 `json:"workloadRef"`
+	Phase            *runnerapi.RolloutPhase `json:"phase"`
+	CurrentStepIndex *int                    `json:"currentStepIndex"`
+	CurrentWeight    *int                    `json:"currentWeight"`
+	StepHistory      *json.RawMessage        `json:"stepHistory"`
+	StartTime        *time.Time              `json:"startTime"`
+	CompletionTime   *time.Time              `json:"completionTime"`
 }
 
 func (h *ReleaseHandler) Create(c *gin.Context) {
@@ -101,22 +121,27 @@ func (h *ReleaseHandler) Update(c *gin.Context) {
 		common.Fail(c, http.StatusBadRequest, err)
 		return
 	}
-	existing, err := h.svc.Get(id)
-	if err != nil {
-		common.Fail(c, http.StatusNotFound, err)
-		return
-	}
-	// Bind onto the loaded row so only the fields present in the JSON body are
-	// overwritten; the FK and omitted fields are preserved.
-	if err := c.ShouldBindJSON(existing); err != nil {
+	// Bind into the whitelist DTO, never into the row model: keys outside the
+	// patch (id, taskRunId, pipelineRunId, …) are ignored by the binder.
+	var patch rolloutRunPatch
+	if err := c.ShouldBindJSON(&patch); err != nil {
 		common.Fail(c, http.StatusBadRequest, err)
 		return
 	}
-	if err := h.svc.Update(id, existing); err != nil {
-		common.Fail(c, http.StatusInternalServerError, err)
+	item, err := h.svc.ApplyPatch(id, &service.RolloutRunPatch{
+		WorkloadRef:      patch.WorkloadRef,
+		Phase:            patch.Phase,
+		CurrentStepIndex: patch.CurrentStepIndex,
+		CurrentWeight:    patch.CurrentWeight,
+		StepHistory:      patch.StepHistory,
+		StartTime:        patch.StartTime,
+		CompletionTime:   patch.CompletionTime,
+	})
+	if err != nil {
+		common.AbortWithError(c, err)
 		return
 	}
-	common.OK(c, existing)
+	common.OK(c, item)
 }
 
 func (h *ReleaseHandler) Delete(c *gin.Context) {
