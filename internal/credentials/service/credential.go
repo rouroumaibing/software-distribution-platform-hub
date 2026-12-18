@@ -2,10 +2,12 @@ package service
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/google/uuid"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
+	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/credentials/codec"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/credentials/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/credentials/repository"
@@ -17,6 +19,30 @@ type CredentialService struct {
 
 func NewCredentialService(repo *repository.CredentialRepository) *CredentialService {
 	return &CredentialService{repo: repo}
+}
+
+// warnedPlaintext dedupes the legacy-plaintext warning per credential id so a
+// hot read path does not flood the log with the same row on every request.
+var warnedPlaintext sync.Map
+
+// plaintextWarnf is the sink for the legacy-plaintext warning; a variable so
+// tests can assert on it without capturing klog output.
+var plaintextWarnf = applog.Warnf
+
+// warnIfLegacyPlaintext logs once per row when a key IS configured but the
+// stored value has no ciphertext prefix. That combination means the row was
+// written before the key existed and will never be re-encrypted on its own:
+// Decrypt passes it through, so a metadata-only edit keeps it plaintext too.
+// Re-writing the credential's value through the API is what upgrades it.
+// With no key configured plaintext is the documented dev mode — not a warning.
+func warnIfLegacyPlaintext(id uuid.UUID, stored string) {
+	if len(codec.Key()) == 0 || codec.IsEncrypted(stored) || stored == "" {
+		return
+	}
+	if _, loaded := warnedPlaintext.LoadOrStore(id, struct{}{}); loaded {
+		return
+	}
+	plaintextWarnf("credentials: %s is stored without encryption (written before CREDENTIAL_ENCRYPTION_KEY was set); re-save its value to encrypt it at rest", id)
 }
 
 // Create encrypts the secret value at rest before persisting. With no
@@ -37,6 +63,7 @@ func (s *CredentialService) Get(id uuid.UUID) (*models.Credential, error) {
 		return nil, err
 	}
 	if c != nil {
+		warnIfLegacyPlaintext(c.ID, c.Value)
 		// Best-effort decrypt: an undecryptable row (e.g. key rotated away)
 		// is kept as-is rather than failing the whole read.
 		if dec, derr := codec.Decrypt(c.Value); derr == nil {
@@ -82,6 +109,7 @@ func (s *CredentialService) ListByScope(scope, scopeID string, p common.Paginati
 		return nil, 0, err
 	}
 	for i := range items {
+		warnIfLegacyPlaintext(items[i].ID, items[i].Value)
 		if dec, derr := codec.Decrypt(items[i].Value); derr == nil {
 			items[i].Value = dec
 		}

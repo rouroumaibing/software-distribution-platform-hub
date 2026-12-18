@@ -51,15 +51,44 @@ var (
 	// warned gates the one-time plaintext-mode log; atomic so concurrent
 	// Encrypt/Decrypt calls on the hot path cannot race the flag.
 	warned atomic.Bool
+	// fatalf is the process-exit hook for a misconfigured key. A variable so
+	// tests can observe the failure without taking the test binary down.
+	fatalf = applog.Fatalf
 )
 
-// Key returns the configured encryption key (raw bytes; 32 => AES-256). An
-// empty result means encryption is disabled (dev / no secret configured).
-// Read once and cached so a hot path never re-reads the environment.
+// ResetForTest clears the cached key so the next Key() re-reads the
+// environment. Exported for cross-package tests (the credential service's
+// tests need to exercise both the keyed and the no-key code paths); it is a
+// no-op for production callers, who never call it.
+func ResetForTest() {
+	key = nil
+	keyOnce = sync.Once{}
+	warned.Store(false)
+}
+
+// Key returns the configured encryption key (raw bytes; 16/24/32 => AES-128/
+// 192/256). An empty result means encryption is disabled (dev / no secret
+// configured). Read once and cached so a hot path never re-reads the
+// environment.
+//
+// A configured key of an unsupported length is a deployment error, not a
+// runtime condition: every Encrypt would fail, and since sessions and
+// Keycloak tokens go through this codec too, that means nobody could log in.
+// Fail the process at first use with a message that names the fix.
 func Key() []byte {
 	keyOnce.Do(func() {
-		if raw := os.Getenv("CREDENTIAL_ENCRYPTION_KEY"); raw != "" {
+		raw := os.Getenv("CREDENTIAL_ENCRYPTION_KEY")
+		if raw == "" {
+			return
+		}
+		switch n := len(raw); n {
+		case 16, 24, 32:
 			key = []byte(raw)
+		default:
+			// crypto/aes accepts exactly 16 / 24 / 32 bytes. The most common
+			// way to get here is "openssl rand -hex 32" (64 hex chars) after a
+			// guide said "32 bytes" — say so instead of a bare length error.
+			fatalf("credentials: CREDENTIAL_ENCRYPTION_KEY has %d bytes; AES needs exactly 16, 24 or 32 (for 32 printable bytes: openssl rand -base64 48 | cut -c1-32)", n)
 		}
 	})
 	return key
@@ -89,6 +118,15 @@ func Encrypt(plaintext string) (string, error) {
 	}
 	sealed := gcm.Seal(nonce, nonce, []byte(plaintext), nil)
 	return prefix + base64.StdEncoding.EncodeToString(sealed), nil
+}
+
+// IsEncrypted reports whether a stored value carries the ciphertext prefix.
+// The service layer uses it to surface legacy plaintext rows: Decrypt passes
+// such values through unchanged by design, so without this check a row
+// written before encryption was enabled (or while the key was missing) stays
+// plaintext forever with nothing in the logs to say so.
+func IsEncrypted(stored string) bool {
+	return strings.HasPrefix(stored, prefix)
 }
 
 // Decrypt reverses Encrypt. A value without the prefix is treated as plaintext
