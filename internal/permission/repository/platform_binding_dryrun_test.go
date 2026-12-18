@@ -62,7 +62,8 @@ func TestPlatformListMatching_ExcludesExpiredGrants(t *testing.T) {
 	repo := NewPlatformRoleBindingRepository(gdb)
 
 	org := uuid.New()
-	if _, err := repo.ListMatching(&org, "sub-1", []string{"/admin"}); err != nil {
+	// groups 是鉴权视图（KC 组 id），路径不是匹配键。
+	if _, err := repo.ListMatching(&org, "sub-1", []string{"kc-admin-id"}); err != nil {
 		t.Fatalf("ListMatching: %v", err)
 	}
 	sql := rec.joined()
@@ -151,6 +152,13 @@ func TestPlatformExistsActive_ExcludesExpiredGrants(t *testing.T) {
 	}
 	if !strings.Contains(sql, "platform_role_id") {
 		t.Fatalf("重复校验必须带上角色维度:\n%s", sql)
+	}
+	// 组授权以 KC 组 id 为判重键：同一路径在删组重建后是新组，旧行不能挡新授权。
+	if !strings.Contains(sql, "subject_kc_id = '/admin'") {
+		t.Fatalf("组授权重复校验应按 subject_kc_id 判重:\n%s", sql)
+	}
+	if strings.Contains(sql, "subject_id = ") {
+		t.Fatalf("组授权重复校验不应按 subject_id 判重:\n%s", sql)
 	}
 }
 

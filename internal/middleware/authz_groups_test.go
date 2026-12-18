@@ -8,9 +8,10 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// TestAuthzGroups_UnionOfPathsAndIDs：鉴权组视图 = 路径 ∪ 组 id；display 侧
-// CurrentGroups 必须保持纯路径（userinfo 会把 groups 回显给 console）。
-func TestAuthzGroups_UnionOfPathsAndIDs(t *testing.T) {
+// TestAuthzGroups_IDsOnly：鉴权组视图 = 纯 KC 组 id（绑定以 id 为唯一匹配键，
+// 路径只是显示名，不参与匹配）；display 侧 CurrentGroups 保持纯路径（userinfo
+// 会把 groups 回显给 console）。
+func TestAuthzGroups_IDsOnly(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
@@ -24,32 +25,26 @@ func TestAuthzGroups_UnionOfPathsAndIDs(t *testing.T) {
 		t.Fatalf("CurrentGroupIDs mismatch: %v", got)
 	}
 	got := AuthzGroups(c)
-	if len(got) != 4 {
-		t.Fatalf("AuthzGroups must be the union: %v", got)
-	}
-	for _, want := range []string{"/admin", "/org:team-a", "kc-group-1", "kc-group-2"} {
-		found := false
-		for _, g := range got {
-			if g == want {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatalf("AuthzGroups missing %q: %v", want, got)
-		}
+	if len(got) != 2 || got[0] != "kc-group-1" || got[1] != "kc-group-2" {
+		t.Fatalf("AuthzGroups must be exactly the group ids: %v", got)
 	}
 }
 
-func TestAuthzGroups_NoIDsMeansPathsOnly(t *testing.T) {
+// TestAuthzGroups_NoIDsMeansNoGroupIdentity：无会话的认证路径（bearer JWT、
+// PAT、run token）拿不到组 id，组授权对其不生效——与 PAT 的既有契约一致。
+func TestAuthzGroups_NoIDsMeansNoGroupIdentity(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
 	c.Set(contextKeyGroups, []string{"/admin"})
-	// JWT 路径：无 group ids（token claim 只有路径）。
-	if got := AuthzGroups(c); len(got) != 1 || got[0] != "/admin" {
-		t.Fatalf("JWT path must fall back to pure paths: %v", got)
+	if got := AuthzGroups(c); len(got) != 0 {
+		t.Fatalf("a request without session-resolved ids must carry no group identity, got %v", got)
 	}
 	if got := CurrentGroupIDs(c); got != nil {
 		t.Fatalf("JWT path must carry no group ids: %v", got)
+	}
+	// 路径仍可用于展示，但绝不能流入鉴权视图。
+	if got := CurrentGroups(c); len(got) != 1 || got[0] != "/admin" {
+		t.Fatalf("CurrentGroups must keep the display paths: %v", got)
 	}
 }

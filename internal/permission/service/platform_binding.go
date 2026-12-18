@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -25,12 +26,14 @@ const (
 const OrgGroupPrefix = "/org:"
 
 // PlatformBindingStore is the narrow persistence surface the service needs.
+// ExistsActive's third argument is the subject *key*: the Keycloak group id
+// for group rows (what the grant is deduped on), the `sub` for user rows.
 type PlatformBindingStore interface {
 	List(orgID *uuid.UUID, subjectType, subjectID string) ([]models.PlatformRoleBinding, error)
 	GetByID(id uuid.UUID) (*models.PlatformRoleBinding, error)
 	Create(item *models.PlatformRoleBinding) error
 	Delete(id uuid.UUID) error
-	ExistsActive(orgID *uuid.UUID, subjectType, subjectID string, roleID uuid.UUID) (bool, error)
+	ExistsActive(orgID *uuid.UUID, subjectType, subjectKey string, roleID uuid.UUID) (bool, error)
 }
 
 // PlatformRoleLookup resolves the role a binding points at. Split out from
@@ -42,14 +45,19 @@ type PlatformRoleLookup interface {
 
 // PlatformBindingService grants platform-level roles to subjects (§5.1 ②).
 type PlatformBindingService struct {
-	store    PlatformBindingStore
-	roleRepo PlatformRoleLookup
-	now      func() time.Time
+	store           PlatformBindingStore
+	roleRepo        PlatformRoleLookup
+	groupIDResolver GroupIDResolver
+	now             func() time.Time
 }
 
 func NewPlatformBindingService(store PlatformBindingStore, roleRepo PlatformRoleLookup) *PlatformBindingService {
 	return &PlatformBindingService{store: store, roleRepo: roleRepo, now: time.Now}
 }
+
+// SetGroupIDResolver injects the Keycloak group-path → id resolver used when a
+// group binding is created (see BindingService.SetGroupIDResolver).
+func (s *PlatformBindingService) SetGroupIDResolver(r GroupIDResolver) { s.groupIDResolver = r }
 
 func errSubjectTypeInvalid() *common.APIError {
 	return common.DomainError(common.KindPermission, http.StatusBadRequest, 20, "subjectType must be user or group")
@@ -132,7 +140,7 @@ func (s *PlatformBindingService) List(orgID *uuid.UUID, subjectType, subjectID s
 }
 
 // Create validates and inserts a platform binding.
-func (s *PlatformBindingService) Create(in *models.PlatformRoleBinding) error {
+func (s *PlatformBindingService) Create(ctx context.Context, in *models.PlatformRoleBinding) error {
 	st, id, err := NormalizeSubject(in.SubjectType, in.SubjectID)
 	if err != nil {
 		return err
@@ -150,7 +158,20 @@ func (s *PlatformBindingService) Create(in *models.PlatformRoleBinding) error {
 		// no-op: reject it instead of storing a row nothing will ever honour.
 		return errExpiryNotFuture()
 	}
-	exists, eerr := s.store.ExistsActive(in.OrgID, in.SubjectType, in.SubjectID, in.PlatformRoleID)
+	// Group subjects are resolved to their KC group id before the duplicate
+	// check so the row is id-keyed from creation (same rule as component
+	// bindings). The dedup key follows: a grant for the same path under a
+	// different (recreated) group is a different grant, not a duplicate.
+	if in.SubjectType == SubjectTypeGroup {
+		if err := resolveGroupKCID(ctx, s.groupIDResolver, &in.SubjectKCID, in.SubjectID); err != nil {
+			return err
+		}
+	}
+	subjectKey := in.SubjectID
+	if in.SubjectType == SubjectTypeGroup {
+		subjectKey = in.SubjectKCID
+	}
+	exists, eerr := s.store.ExistsActive(in.OrgID, in.SubjectType, subjectKey, in.PlatformRoleID)
 	if eerr != nil {
 		return eerr
 	}

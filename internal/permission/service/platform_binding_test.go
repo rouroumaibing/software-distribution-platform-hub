@@ -1,6 +1,8 @@
 package service
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -14,14 +16,15 @@ import (
 // not only the returned error but also that a rejected request never reached
 // persistence (the hub's deletion tests use the same "不碰 repo" assertion).
 type stubBindingStore struct {
-	items    []models.PlatformRoleBinding
-	created  []*models.PlatformRoleBinding
-	deleted  []uuid.UUID
-	exists   bool
-	listErr  error
-	getErr   error
-	getItem  *models.PlatformRoleBinding
-	lastList struct {
+	items         []models.PlatformRoleBinding
+	created       []*models.PlatformRoleBinding
+	deleted       []uuid.UUID
+	exists        bool
+	lastExistsKey string
+	listErr       error
+	getErr        error
+	getItem       *models.PlatformRoleBinding
+	lastList      struct {
 		orgID       *uuid.UUID
 		subjectType string
 		subjectID   string
@@ -55,7 +58,9 @@ func (s *stubBindingStore) Delete(id uuid.UUID) error {
 	return nil
 }
 
-func (s *stubBindingStore) ExistsActive(*uuid.UUID, string, string, uuid.UUID) (bool, error) {
+// ExistsActive receives the subject key (KC group id for group rows).
+func (s *stubBindingStore) ExistsActive(_ *uuid.UUID, _, subjectKey string, _ uuid.UUID) (bool, error) {
+	s.lastExistsKey = subjectKey
 	return s.exists, nil
 }
 
@@ -103,12 +108,16 @@ func TestPlatformBindingCreate_RejectsInvalidSubject(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &stubBindingStore{}
 			svc := NewPlatformBindingService(store, stubRoleLookup{found: true})
+			svc.SetGroupIDResolver(newAdminResolver())
 
-			err := svc.Create(&models.PlatformRoleBinding{
+			err := svc.Create(context.Background(), &models.PlatformRoleBinding{
 				SubjectType:    tc.subjectType,
 				SubjectID:      tc.subjectID,
 				PlatformRoleID: uuid.New(),
 			})
+			if len(svcGroupResolver(svc).calls) != 0 {
+				t.Fatalf("shape-invalid subject must be rejected before touching the resolver: %v", svcGroupResolver(svc).calls)
+			}
 
 			if got := errCode(t, err); got != tc.wantCode {
 				t.Fatalf("错误码 = %s，期望 %s", got, tc.wantCode)
@@ -127,9 +136,10 @@ func TestPlatformBindingCreate_TrimsSubjectAndPersists(t *testing.T) {
 	} {
 		store := &stubBindingStore{}
 		svc := NewPlatformBindingService(store, stubRoleLookup{found: true})
+		svc.SetGroupIDResolver(newAdminResolver())
 
 		in := &models.PlatformRoleBinding{SubjectType: tc.st, SubjectID: tc.id, PlatformRoleID: uuid.New()}
-		if err := svc.Create(in); err != nil {
+		if err := svc.Create(context.Background(), in); err != nil {
 			t.Fatalf("%s/%s 应通过，实际 %v", tc.st, tc.id, err)
 		}
 		if len(store.created) != 1 {
@@ -138,6 +148,68 @@ func TestPlatformBindingCreate_TrimsSubjectAndPersists(t *testing.T) {
 		if in.SubjectType != tc.st || in.SubjectID != tc.want {
 			t.Fatalf("写入值为 %s/%s，期望 %s/%s", in.SubjectType, in.SubjectID, tc.st, tc.want)
 		}
+		wantKCID := ""
+		if tc.st == "group" {
+			wantKCID = stubAdminKCID
+			if store.lastExistsKey != stubAdminKCID {
+				t.Fatalf("组授权判重键 = %q，期望 KC 组 id %q", store.lastExistsKey, stubAdminKCID)
+			}
+		} else if store.lastExistsKey != tc.want {
+			t.Fatalf("用户授权判重键 = %q，期望 sub %q", store.lastExistsKey, tc.want)
+		}
+		if in.SubjectKCID != wantKCID {
+			t.Fatalf("subject_kc_id = %q，期望 %q", in.SubjectKCID, wantKCID)
+		}
+	}
+}
+
+// svcGroupResolver digs the stub resolver back out of the service for
+// call-count assertions.
+func svcGroupResolver(s *PlatformBindingService) *stubGroupResolver {
+	return s.groupIDResolver.(*stubGroupResolver)
+}
+
+// TestPlatformBindingCreate_GroupResolvesKCIDOrFailClosed：组授权的 KC 组 id
+// 在写入前解析——resolver 未配置（503）、KC 不可达（502）、组不存在（404）
+// 三种情况都 fail-closed，一行都不落库。
+func TestPlatformBindingCreate_GroupResolvesKCIDOrFailClosed(t *testing.T) {
+	base := func() *models.PlatformRoleBinding {
+		return &models.PlatformRoleBinding{SubjectType: "group", SubjectID: "/team-a", PlatformRoleID: uuid.New()}
+	}
+	t.Run("resolved id is written and used as dedup key", func(t *testing.T) {
+		store := &stubBindingStore{}
+		svc := NewPlatformBindingService(store, stubRoleLookup{found: true})
+		svc.SetGroupIDResolver(&stubGroupResolver{ids: map[string]string{"/team-a": "kc-team-a"}})
+		in := base()
+		if err := svc.Create(context.Background(), in); err != nil {
+			t.Fatalf("应通过，实际 %v", err)
+		}
+		if in.SubjectKCID != "kc-team-a" || store.lastExistsKey != "kc-team-a" {
+			t.Fatalf("id 未落库 / 未作判重键: kcID=%q key=%q", in.SubjectKCID, store.lastExistsKey)
+		}
+	})
+	cases := []struct {
+		name     string
+		resolver GroupIDResolver
+		wantCode string
+	}{
+		{"resolver not configured", nil, "ERR.10503040"},
+		{"identity provider unreachable", &stubGroupResolver{err: errors.New("connection refused")}, "ERR.10502041"},
+		{"group does not exist", &stubGroupResolver{}, "ERR.10404042"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &stubBindingStore{}
+			svc := NewPlatformBindingService(store, stubRoleLookup{found: true})
+			svc.SetGroupIDResolver(tc.resolver)
+			in := base()
+			if got := errCode(t, svc.Create(context.Background(), in)); got != tc.wantCode {
+				t.Fatalf("错误码 = %s，期望 %s", got, tc.wantCode)
+			}
+			if len(store.created) != 0 || in.SubjectKCID != "" {
+				t.Fatalf("fail-closed 被破坏：写库 %d 行，subject_kc_id=%q", len(store.created), in.SubjectKCID)
+			}
+		})
 	}
 }
 
@@ -147,7 +219,7 @@ func TestPlatformBindingCreate_RequiresExistingRole(t *testing.T) {
 	t.Run("nil role id", func(t *testing.T) {
 		store := &stubBindingStore{}
 		svc := NewPlatformBindingService(store, stubRoleLookup{found: true})
-		err := svc.Create(&models.PlatformRoleBinding{SubjectType: "user", SubjectID: "sub-1"})
+		err := svc.Create(context.Background(), &models.PlatformRoleBinding{SubjectType: "user", SubjectID: "sub-1"})
 		if got := errCode(t, err); got != "ERR.10400024" {
 			t.Fatalf("错误码 = %s，期望 ERR.10400024", got)
 		}
@@ -159,7 +231,7 @@ func TestPlatformBindingCreate_RequiresExistingRole(t *testing.T) {
 	t.Run("role not found", func(t *testing.T) {
 		store := &stubBindingStore{}
 		svc := NewPlatformBindingService(store, stubRoleLookup{found: false})
-		err := svc.Create(&models.PlatformRoleBinding{SubjectType: "user", SubjectID: "sub-1", PlatformRoleID: uuid.New()})
+		err := svc.Create(context.Background(), &models.PlatformRoleBinding{SubjectType: "user", SubjectID: "sub-1", PlatformRoleID: uuid.New()})
 		if got := errCode(t, err); got != "ERR.10404001" {
 			t.Fatalf("错误码 = %s，期望 ERR.10404001", got)
 		}
@@ -174,7 +246,7 @@ func TestPlatformBindingCreate_Expiry(t *testing.T) {
 		store := &stubBindingStore{}
 		svc := NewPlatformBindingService(store, stubRoleLookup{found: true})
 		past := time.Now().Add(-time.Minute)
-		err := svc.Create(&models.PlatformRoleBinding{
+		err := svc.Create(context.Background(), &models.PlatformRoleBinding{
 			SubjectType: "user", SubjectID: "sub-1", PlatformRoleID: uuid.New(), ExpiresAt: &past,
 		})
 		if got := errCode(t, err); got != "ERR.10400025" {
@@ -189,7 +261,7 @@ func TestPlatformBindingCreate_Expiry(t *testing.T) {
 		for _, exp := range []*time.Time{nil, ptrTime(time.Now().Add(time.Hour))} {
 			store := &stubBindingStore{}
 			svc := NewPlatformBindingService(store, stubRoleLookup{found: true})
-			err := svc.Create(&models.PlatformRoleBinding{
+			err := svc.Create(context.Background(), &models.PlatformRoleBinding{
 				SubjectType: "user", SubjectID: "sub-1", PlatformRoleID: uuid.New(), ExpiresAt: exp,
 			})
 			if err != nil {
@@ -205,7 +277,7 @@ func TestPlatformBindingCreate_Expiry(t *testing.T) {
 func TestPlatformBindingCreate_RejectsDuplicateActiveGrant(t *testing.T) {
 	store := &stubBindingStore{exists: true}
 	svc := NewPlatformBindingService(store, stubRoleLookup{found: true})
-	err := svc.Create(&models.PlatformRoleBinding{SubjectType: "user", SubjectID: "sub-1", PlatformRoleID: uuid.New()})
+	err := svc.Create(context.Background(), &models.PlatformRoleBinding{SubjectType: "user", SubjectID: "sub-1", PlatformRoleID: uuid.New()})
 	if got := errCode(t, err); got != "ERR.10409005" {
 		t.Fatalf("错误码 = %s，期望 ERR.10409005", got)
 	}

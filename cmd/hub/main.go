@@ -196,7 +196,12 @@ func main() {
 	// so this closes the "rebuilt env has zero platform grants" gap without a
 	// manual SQL import. Failure is fatal — a hub with no platform grant is a
 	// hub where every authenticated user lands on /forbidden.
-	if err := permissionsvc.EnsureBuiltinPlatformRBAC(platformRoleRepo, platformBindRepo); err != nil {
+	//
+	// The grant is id-keyed: the admin client resolves the /admin group's
+	// Keycloak id at seed time, so the kcAdmin client has to exist before the
+	// seed runs. A realm without the /admin group fails startup here.
+	kcAdmin := keycloak.NewClient(cfg.KeycloakIssuer, cfg.KeycloakAdminClientID, cfg.KeycloakAdminClientSecret)
+	if err := permissionsvc.EnsureBuiltinPlatformRBAC(ctx, platformRoleRepo, platformBindRepo, kcAdmin); err != nil {
 		applog.Fatalf("hub: ensure builtin platform RBAC: %v", err)
 	}
 	if err := permissionsvc.EnsureBuiltinPlatformViewerRole(platformRoleRepo); err != nil {
@@ -245,7 +250,6 @@ func main() {
 	// and the subject↔org relations live in org_members (ACCESS-CONTROL §3).
 	// Keycloak is identity-only — no carrier groups, no org_admin attribute
 	// sync.
-	kcAdmin := keycloak.NewClient(cfg.KeycloakIssuer, cfg.KeycloakAdminClientID, cfg.KeycloakAdminClientSecret)
 	orgMemberRepo := orgrepo.NewOrgMemberRepository(gdb)
 	orgSvc := orgsvc.NewOrgService(orgRepo, serviceTreeRepo, orgMemberRepo)
 	// Startup orchestration (ACCESS-CONTROL §2.2): create the default org and
@@ -584,28 +588,13 @@ func main() {
 	// wiring lives in auth_setup.go.
 	_ = setupBFFAuth(r, gdb, auth, kcAdmin, cfg.KeycloakIssuer, cfg.KeycloakClientID, cfg.KeycloakRedirectURI, loginMode, auditReporter)
 
-	// B4 根治：存量 path 键组绑定 → KC 组 id（启动一次 + 周期重扫；周期
-	// 上限即 path 匹配窗口，同组删除由 hub 级联与事件轮询兜底）。
-	backfill := permissionsvc.NewGroupIDBackfill(gdb, kcAdmin)
-	go func() {
-		ctx := context.Background()
-		runBackfill := func() {
-			stats, err := backfill.Run(ctx)
-			if err != nil {
-				applog.Errorf("hub: group-id backfill run failed: %v", err)
-				return
-			}
-			if stats.Resolved > 0 || stats.Failed > 0 {
-				applog.Infof("hub: group-id backfill resolved=%d dangling=%d", stats.Resolved, stats.Failed)
-			}
-		}
-		runBackfill()
-		ticker := time.NewTicker(5 * time.Minute)
-		defer ticker.Stop()
-		for range ticker.C {
-			runBackfill()
-		}
-	}()
+	// Group bindings are id-keyed at creation (B4 根治): both binding services
+	// resolve the KC group id through the admin client when a group grant is
+	// written, so there is no path-keyed window for a same-name group
+	// recreation to inherit. Group deletion is handled by the event poller
+	// below and the hub-side cascade.
+	bindingSvc.SetGroupIDResolver(kcAdmin)
+	platformBindingSvc.SetGroupIDResolver(kcAdmin)
 
 	// B3：KC 组变更事件轮询——成员变更把该用户会话标 stale（下次请求即
 	// 重解析），组删除（含 KC 控制台直删）按 id 清绑定，杜绝同名重建复活。

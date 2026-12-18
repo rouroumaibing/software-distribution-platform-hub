@@ -28,11 +28,11 @@ type ComponentRoleBinding struct {
 	OrgID       *uuid.UUID `gorm:"type:uuid;index" json:"orgId,omitempty"`
 	SubjectType string     `gorm:"size:16" json:"subjectType,omitempty"` // user|group
 	SubjectID   string     `gorm:"size:128" json:"subjectId,omitempty"`  // Keycloak sub | group name (§5.3)
-	// SubjectKCID is the KC group id for subject_type=group rows (B4 根治).
-	// subject_id stays the human-readable group path for display; matching
-	// prefers the id once set (empty = legacy row pending backfill, still
-	// matched by path). json "-" keeps clients from forging it — only the
-	// backfill job writes it.
+	// SubjectKCID is the KC group id for subject_type=group rows and the
+	// only key a group binding matches on. subject_id keeps the human-readable
+	// group path for display. The binding service resolves and writes it at
+	// creation (a group that cannot be resolved is rejected); json "-" keeps
+	// clients from forging it.
 	SubjectKCID     string     `gorm:"size:64;index" json:"-"`
 	ComponentRoleID *uuid.UUID `gorm:"type:uuid;index" json:"componentRoleId,omitempty"` // §7 role
 	// GrantedBy is the granting subject's `sub` (§5.3).

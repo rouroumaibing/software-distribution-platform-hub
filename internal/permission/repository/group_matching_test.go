@@ -15,7 +15,7 @@ import (
 )
 
 // sqlCapture 只留 Trace：DryRun 下 ListMatching / Delete 不触网，生成的 SQL
-// 全部落在捕获器里，断言 id 优先 / 路径兜底两个分支都在场。
+// 全部落在捕获器里，断言组分支只按 KC 组 id 匹配、没有路径兜底分支。
 type sqlCapture struct {
 	sql []string
 }
@@ -46,26 +46,34 @@ func openDryRunDB(t *testing.T) (*sqlCapture, *gorm.DB) {
 	return rec, gdb.Session(&gorm.Session{DryRun: true})
 }
 
-func TestSplitGroupKeys(t *testing.T) {
-	paths, ids := SplitGroupKeys([]string{"/admin", "/org:team-a", "kc-uuid-1", "kc-uuid-2", "", "user-bob"})
-	if len(paths) != 2 || paths[0] != "/admin" || paths[1] != "/org:team-a" {
-		t.Fatalf("paths mismatch: %v", paths)
+// TestGroupIDs：鉴权视图里只有 KC 组 id 是匹配键，路径（以 "/" 开头）与空串
+// 一律丢弃——路径进 SQL 就等于给同名重建的组留复活通道。
+func TestGroupIDs(t *testing.T) {
+	ids := GroupIDs([]string{"/admin", "/org:team-a", "kc-uuid-1", "kc-uuid-2", "", "user-bob"})
+	want := []string{"kc-uuid-1", "kc-uuid-2", "user-bob"}
+	if len(ids) != len(want) {
+		t.Fatalf("ids = %v, want %v", ids, want)
 	}
-	if len(ids) != 3 || ids[0] != "kc-uuid-1" || ids[1] != "kc-uuid-2" || ids[2] != "user-bob" {
-		t.Fatalf("ids mismatch: %v", ids)
+	for i := range want {
+		if ids[i] != want[i] {
+			t.Fatalf("ids = %v, want %v", ids, want)
+		}
+	}
+	if GroupIDs(nil) != nil {
+		t.Fatal("nil input must yield nil, not an empty slice that would emit `IN ()`")
 	}
 }
 
-func TestComponentBindingListMatching_IDFirstAndPathFallback(t *testing.T) {
+// TestComponentBindingListMatching_IDOnly：组分支只有 subject_kc_id IN，不存在
+// 路径兜底；空组列表时整个组分支消失。
+func TestComponentBindingListMatching_IDOnly(t *testing.T) {
 	rec, gdb := openDryRunDB(t)
 	r := &BindingRepository{DB: gdb}
-	// 混合身份（路径 + KC 组 id）应同时生成 id 分支与 legacy 路径分支。
 	_, _ = r.ListMatching(uuid.New(), "user-sub-1", []string{"/team-a", "kc-group-1"})
 	sql := rec.joined()
 	for _, want := range []string{
 		"subject_type = 'user' AND subject_id = 'user-sub-1'",
-		"subject_kc_id IN",
-		"(subject_kc_id = '' OR subject_kc_id IS NULL) AND subject_id IN",
+		"subject_type = 'group' AND subject_kc_id IN",
 		"component_id",
 		"expires_at IS NULL OR expires_at >",
 	} {
@@ -73,21 +81,37 @@ func TestComponentBindingListMatching_IDFirstAndPathFallback(t *testing.T) {
 			t.Fatalf("SQL missing %q:\n%s", want, sql)
 		}
 	}
+	for _, banned := range []string{"subject_id IN", "subject_kc_id = ''", "subject_kc_id IS NULL", "/team-a"} {
+		if strings.Contains(sql, banned) {
+			t.Fatalf("SQL must not contain path-fallback fragment %q:\n%s", banned, sql)
+		}
+	}
+
+	rec2, gdb2 := openDryRunDB(t)
+	r2 := &BindingRepository{DB: gdb2}
+	_, _ = r2.ListMatching(uuid.New(), "user-sub-1", nil)
+	if sql2 := rec2.joined(); strings.Contains(sql2, "subject_kc_id") {
+		t.Fatalf("empty group list must skip the group branch:\n%s", sql2)
+	}
 }
 
-func TestPlatformBindingListMatching_IDFirstAndPathFallback(t *testing.T) {
+func TestPlatformBindingListMatching_IDOnly(t *testing.T) {
 	rec, gdb := openDryRunDB(t)
 	r := &PlatformRoleBindingRepository{DB: gdb}
 	_, _ = r.ListMatching(nil, "user-sub-1", []string{"/admin", "kc-group-1"})
 	sql := rec.joined()
 	for _, want := range []string{
 		"subject_type = 'user' AND subject_id = 'user-sub-1'",
-		"subject_kc_id IN",
-		"(subject_kc_id = '' OR subject_kc_id IS NULL) AND subject_id IN",
+		"subject_type = 'group' AND subject_kc_id IN",
 		"org_id IS NULL",
 	} {
 		if !strings.Contains(sql, want) {
 			t.Fatalf("SQL missing %q:\n%s", want, sql)
+		}
+	}
+	for _, banned := range []string{"subject_id IN", "subject_kc_id = ''", "subject_kc_id IS NULL", "/admin"} {
+		if strings.Contains(sql, banned) {
+			t.Fatalf("SQL must not contain path-fallback fragment %q:\n%s", banned, sql)
 		}
 	}
 }
@@ -116,7 +140,8 @@ func TestBindingDeleteByGroupKCID(t *testing.T) {
 }
 
 // TestBindingModelsHaveSubjectKCID：模型锚点——两表必须有 SubjectKCID 字段
-// （AutoMigrate 只加不删地建列；json "-" 使客户端不可伪造，仅 backfill 写）。
+// （AutoMigrate 只加不删地建列；json "-" 使客户端不可伪造，只有绑定服务
+// 在创建时解析写入）。
 func TestBindingModelsHaveSubjectKCID(t *testing.T) {
 	cb := models.ComponentRoleBinding{SubjectKCID: "kc-1"}
 	pb := models.PlatformRoleBinding{SubjectKCID: "kc-1"}

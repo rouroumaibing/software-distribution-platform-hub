@@ -93,7 +93,7 @@ func (h *BindingHandler) Create(c *gin.Context) {
 			in.OrgID = &orgID
 		}
 	}
-	if err := h.svc.Create(&in); err != nil {
+	if err := h.svc.Create(c.Request.Context(), &in); err != nil {
 		common.Fail(c, http.StatusInternalServerError, err)
 		return
 	}

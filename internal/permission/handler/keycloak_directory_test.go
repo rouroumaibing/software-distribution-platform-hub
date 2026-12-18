@@ -445,14 +445,20 @@ func TestFailDirectory_UnknownErrorIsInternal(t *testing.T) {
 // WithCascade 的三个 repo 此前是具体类型，无 sqlite 先例无法注入 fake；
 // 抽窄接口后 fake 可直接注入，级联行为成为真单测断言（PLANS #37 正解）。
 
-// fakeBindingRepo records DeleteBySubject calls; concrete *repository types
+// fakeBindingRepo records both cascade calls; concrete *repository types
 // satisfy the same narrow interface in production.
 type fakeBindingRepo struct {
-	calls [][2]string
+	calls     [][2]string
+	kcIDCalls []string
 }
 
 func (f *fakeBindingRepo) DeleteBySubject(subjectType, subjectID string) (int64, error) {
 	f.calls = append(f.calls, [2]string{subjectType, subjectID})
+	return 1, nil
+}
+
+func (f *fakeBindingRepo) DeleteBindingsByGroupKCID(_ context.Context, kcGroupID string) (int64, error) {
+	f.kcIDCalls = append(f.kcIDCalls, kcGroupID)
 	return 1, nil
 }
 
@@ -499,9 +505,10 @@ func TestDeleteOrgUser_CascadesBindingsAndSessions(t *testing.T) {
 	}
 }
 
-// 组删除级联：path 与 KC id 双清（B4 根治——id 键行与路径键行都不残留，
-// 存量路径行在 backfill 前仍按路径清）。两组键各触发一次级联。
-func TestDeleteGroup_CascadesByGroupPathAndID(t *testing.T) {
+// 组删除级联：绑定按 KC 组 id 清（绑定表 id 键，路径不是绑定键——同名重建
+// 的新组拿的是新 id，旧行按路径清既多余又会误伤新组）；org_members 按路径
+// 键（seeded /admin 成员与 org 载体路径），所以路径这一遍只为它而跑。
+func TestDeleteGroup_CascadesBindingsByKCIDOnly(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	stub := newStubDirectory()
 	stub.groups["g-path"] = keycloak.Group{ID: "g-path", Name: "team-x", Path: "/team-x"}
@@ -520,15 +527,19 @@ func TestDeleteGroup_CascadesByGroupPathAndID(t *testing.T) {
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("expected 204, got %d: %s", w.Code, w.Body.String())
 	}
-	want := map[[2]string]bool{{"group", "/team-x"}: true, {"group", "g-path"}: true}
-	if len(platform.calls) != 2 || !want[platform.calls[0]] || !want[platform.calls[1]] {
-		t.Fatalf("group cascade must clear by BOTH path and KC id: %v", platform.calls)
+	// 绑定表：只按 id 清，且只清一次。
+	if len(platform.kcIDCalls) != 1 || platform.kcIDCalls[0] != "g-path" {
+		t.Fatalf("platform bindings must be cleared exactly once by KC id: %v", platform.kcIDCalls)
 	}
-	if component.calls[0] != platform.calls[0] || component.calls[1] != platform.calls[1] {
-		t.Fatalf("component cascade must mirror platform cascade: %v", component.calls)
+	if len(component.kcIDCalls) != 1 || component.kcIDCalls[0] != "g-path" {
+		t.Fatalf("component bindings must be cleared exactly once by KC id: %v", component.kcIDCalls)
 	}
-	if len(sessions.calls) != 2 {
-		t.Fatalf("session cascade must run for both keys: %v", sessions.calls)
+	if len(platform.calls) != 0 || len(component.calls) != 0 {
+		t.Fatalf("group cascade must not clear bindings by path: platform=%v component=%v", platform.calls, component.calls)
+	}
+	// 会话只在 id 遍尝试一次（组路径不是任何 session 的 subject）。
+	if len(sessions.calls) != 1 || sessions.calls[0] != "g-path" {
+		t.Fatalf("session cascade must run once, keyed on the group id: %v", sessions.calls)
 	}
 }
 

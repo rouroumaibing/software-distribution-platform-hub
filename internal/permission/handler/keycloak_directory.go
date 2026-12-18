@@ -54,12 +54,13 @@ const reservedAdminGroupName = "admins"
 const builtinAdminGroupPath = "/admin"
 
 // SubjectBindingClearer is the narrow cascade capability the directory delete
-// handlers need: drop every binding row for a subject. Extracted as an
-// interface so handler tests can inject fakes without a live DB (previously
-// the concrete repositories made cascade behavior untestable — PLANS #37
-// follow-up "正解").
+// handlers need: drop every binding row for a principal. Users are cleared by
+// `sub` (DeleteBySubject); groups by KC group id (DeleteBindingsByGroupKCID),
+// the key the binding tables match on. Extracted as an interface so handler
+// tests can inject fakes without a live DB.
 type SubjectBindingClearer interface {
 	DeleteBySubject(subjectType, subjectID string) (int64, error)
+	DeleteBindingsByGroupKCID(ctx context.Context, kcGroupID string) (int64, error)
 }
 
 // SessionClearer is the cascade capability for active-session invalidation.
@@ -108,8 +109,12 @@ func (h *KeycloakDirectoryHandler) WithCascade(
 }
 
 // cascadeClearForSubject removes every hub binding + active session + org
-// membership tied to a subject (user `sub` or group path) so deleting a
-// Keycloak principal never leaves an orphan grant or org relation (坑2).
+// membership tied to a principal so deleting a Keycloak principal never
+// leaves an orphan grant or org relation (坑2). subjectID is the principal's
+// binding key: the `sub` for a user, the KC group id for a group — binding
+// tables are id-keyed, so a group is never cleared by its display path.
+// Org memberships are keyed on the group path (the seeded /admin membership
+// and per-org carrier paths), hence the separate path pass for groups.
 // Missing repos are skipped (unit-test wiring); real failures are NOT
 // swallowed: each one is logged and returned so the caller can surface it —
 // a silently failed clear leaves an orphan grant that a same-name group
@@ -123,14 +128,27 @@ func (h *KeycloakDirectoryHandler) cascadeClearForSubject(ctx context.Context, s
 		logger.Errorf("directory cascade: subject=%s/%s step=%s: %v", subjectType, subjectID, step, err)
 		failures = append(failures, step+": "+err.Error())
 	}
-	if h.platformBindingRepo != nil {
-		if _, err := h.platformBindingRepo.DeleteBySubject(subjectType, subjectID); err != nil {
-			fail("platform-bindings", err)
+	if subjectType == "group" {
+		if h.platformBindingRepo != nil {
+			if _, err := h.platformBindingRepo.DeleteBindingsByGroupKCID(ctx, subjectID); err != nil {
+				fail("platform-bindings", err)
+			}
 		}
-	}
-	if h.componentBindingRepo != nil {
-		if _, err := h.componentBindingRepo.DeleteBySubject(subjectType, subjectID); err != nil {
-			fail("component-bindings", err)
+		if h.componentBindingRepo != nil {
+			if _, err := h.componentBindingRepo.DeleteBindingsByGroupKCID(ctx, subjectID); err != nil {
+				fail("component-bindings", err)
+			}
+		}
+	} else {
+		if h.platformBindingRepo != nil {
+			if _, err := h.platformBindingRepo.DeleteBySubject(subjectType, subjectID); err != nil {
+				fail("platform-bindings", err)
+			}
+		}
+		if h.componentBindingRepo != nil {
+			if _, err := h.componentBindingRepo.DeleteBySubject(subjectType, subjectID); err != nil {
+				fail("component-bindings", err)
+			}
 		}
 	}
 	if h.sessionRepo != nil {
@@ -144,6 +162,21 @@ func (h *KeycloakDirectoryHandler) cascadeClearForSubject(ctx context.Context, s
 		}
 	}
 	return failures
+}
+
+// cascadeClearGroupMemberships removes the path-keyed org memberships of a
+// deleted group. Kept separate from cascadeClearForSubject because the two
+// key spaces differ: bindings key on the KC group id, org_members on the
+// display path — never the other way round.
+func (h *KeycloakDirectoryHandler) cascadeClearGroupMemberships(_ context.Context, groupPath string) []string {
+	if groupPath == "" || h.orgMembers == nil {
+		return nil
+	}
+	if _, err := h.orgMembers.DeleteBySubjectID(groupPath); err != nil {
+		logger.Errorf("directory cascade: group=%s step=org-members: %v", groupPath, err)
+		return []string{"org-members: " + err.Error()}
+	}
+	return nil
 }
 
 func (h *KeycloakDirectoryHandler) RegisterRoutes(rg *gin.RouterGroup) {
@@ -410,11 +443,13 @@ func (h *KeycloakDirectoryHandler) DeleteGroup(c *gin.Context) {
 		failDirectory(c, err)
 		return
 	}
-	// B4 根治：绑定以 path 与 KC id 双键落库（id 优先匹配）。两组键都清，
-	// 路径键行（backfill 前的存量/新写窗口）与 id 键行（backfill 后的常态）
-	// 都不残留。
-	failures := h.cascadeClearForSubject(c.Request.Context(), "group", g.Path)
-	failures = append(failures, h.cascadeClearForSubject(c.Request.Context(), "group", g.ID)...)
+	// Bindings are id-keyed: the group's KC id clears every grant it held.
+	// Org memberships are path-keyed (the seeded /admin membership, org
+	// carrier paths), so the display path gets its own membership-only pass.
+	// Both run after the KC delete succeeded (the other order would wipe
+	// grants for a group that then fails to delete — over-clearing).
+	failures := h.cascadeClearForSubject(c.Request.Context(), "group", g.ID)
+	failures = append(failures, h.cascadeClearGroupMemberships(c.Request.Context(), g.Path)...)
 	respondDeleteWithWarnings(c, failures)
 }
 

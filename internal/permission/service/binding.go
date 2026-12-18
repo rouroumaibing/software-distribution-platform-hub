@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 
 	"github.com/google/uuid"
@@ -16,6 +17,7 @@ type BindingService struct {
 	platformRoleRepo  *repository.PlatformRoleRepository
 	platformBindRepo  *repository.PlatformRoleBindingRepository
 	componentRepo     *componentrepo.ComponentRepository
+	groupIDResolver   GroupIDResolver
 	// roleActions is the reviewable role→action registry
 	// (ACCOUNT-PERMISSION-MODEL §5.1③). Optional (nil-safe): when wired, the
 	// effective action set is the union of each role's `actions` JSON and its
@@ -46,7 +48,24 @@ func NewBindingService(
 	}
 }
 
-func (s *BindingService) Create(b *models.ComponentRoleBinding) error { return s.repo.Create(b) }
+// SetGroupIDResolver injects the Keycloak group-path → id resolver used when a
+// group binding is created. It is a setter because the Keycloak admin client
+// is built after the permission services in main; until it is called, group
+// grants cannot be created (fail-closed), user grants are unaffected.
+func (s *BindingService) SetGroupIDResolver(r GroupIDResolver) { s.groupIDResolver = r }
+
+// Create validates the subject shape and inserts a component binding. Group
+// subjects are resolved to their Keycloak group id at write time so the row is
+// id-keyed from the start: no path-matching window, and a same-name group
+// recreated later can never inherit the grant.
+func (s *BindingService) Create(ctx context.Context, b *models.ComponentRoleBinding) error {
+	if b.SubjectType == SubjectTypeGroup {
+		if err := resolveGroupKCID(ctx, s.groupIDResolver, &b.SubjectKCID, b.SubjectID); err != nil {
+			return err
+		}
+	}
+	return s.repo.Create(b)
+}
 
 func (s *BindingService) ListByComponent(componentID uuid.UUID) ([]models.ComponentRoleBinding, error) {
 	return s.repo.ListByComponentID(componentID)

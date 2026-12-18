@@ -190,18 +190,15 @@ func CurrentGroups(c *gin.Context) []string {
 	return groups
 }
 
-// AuthzGroups is the authorization-view group list: group paths plus KC
-// group ids in one list. Repositories split it by shape — entries with a
-// leading "/" match legacy path-keyed bindings, the rest match id-keyed
-// bindings (subject_kc_id). Display consumers must stay on CurrentGroups:
-// ids are machine keys, not user-visible names.
+// AuthzGroups is the authorization-view group list: the Keycloak group ids
+// the session layer resolved for the subject. Bindings are id-keyed, so
+// group paths — the token's display names — are not an authorization input
+// and never appear here. A request that authenticated without a session
+// (bearer JWT, PAT, run token) therefore carries no group identity: its
+// group grants do not apply, exactly like a PAT's. Display consumers stay
+// on CurrentGroups.
 func AuthzGroups(c *gin.Context) []string {
-	groups := CurrentGroups(c)
-	ids := CurrentGroupIDs(c)
-	if len(ids) == 0 {
-		return groups
-	}
-	return append(append([]string{}, groups...), ids...)
+	return CurrentGroupIDs(c)
 }
 
 // CurrentGroupIDs reads the KC group ids set by UserContext (session path

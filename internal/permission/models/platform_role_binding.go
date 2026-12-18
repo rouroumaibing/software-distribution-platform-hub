@@ -19,10 +19,10 @@ type PlatformRoleBinding struct {
 	OrgID       *uuid.UUID `gorm:"type:uuid;index" json:"orgId,omitempty"`
 	SubjectType string     `gorm:"size:16;not null;index:idx_platform_role_bindings_subject,priority:1" json:"subjectType"` // user|group
 	SubjectID   string     `gorm:"size:128;not null;index:idx_platform_role_bindings_subject,priority:2" json:"subjectId"`
-	// SubjectKCID is the KC group id for subject_type=group rows (B4 根治;
-	// semantics identical to ComponentRoleBinding.SubjectKCID: id-first
-	// matching, empty = legacy path-keyed row pending backfill, json "-" so
-	// clients cannot forge it).
+	// SubjectKCID is the KC group id for subject_type=group rows (same
+	// semantics as ComponentRoleBinding.SubjectKCID: the only match key for
+	// group rows, resolved and written at creation; json "-" so clients
+	// cannot forge it).
 	SubjectKCID    string     `gorm:"size:64;index" json:"-"`
 	PlatformRoleID uuid.UUID  `gorm:"type:uuid;not null" json:"platformRoleId"`
 	ExpiresAt      *time.Time `gorm:"index" json:"expiresAt,omitempty"`

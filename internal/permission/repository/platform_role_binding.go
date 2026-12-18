@@ -46,26 +46,10 @@ func withActiveGrant(q *gorm.DB, now time.Time) *gorm.DB {
 func (r *PlatformRoleBindingRepository) ListMatching(orgID *uuid.UUID, subject string, groups []string) ([]models.PlatformRoleBinding, error) {
 	var bindings []models.PlatformRoleBinding
 	conds := r.DB.Where("subject_type = ? AND subject_id = ?", "user", subject)
-	// Group rows match id-first (B4 根治, semantics identical to
-	// BindingRepository.ListMatching): id-keyed rows only match by KC group
-	// id; rows pending backfill fall back to the legacy path branch.
-	paths, ids := SplitGroupKeys(groups)
-	if len(paths) > 0 || len(ids) > 0 {
-		var groupConds *gorm.DB
-		if len(ids) > 0 {
-			groupConds = r.DB.Where("subject_type = ? AND subject_kc_id IN ?", "group", ids)
-		}
-		if len(paths) > 0 {
-			legacy := r.DB.Where(
-				"subject_type = ? AND (subject_kc_id = '' OR subject_kc_id IS NULL) AND subject_id IN ?",
-				"group", paths)
-			if groupConds != nil {
-				groupConds = groupConds.Or(legacy)
-			} else {
-				groupConds = legacy
-			}
-		}
-		conds = conds.Or(groupConds)
+	// Group rows match by KC group id only (semantics identical to
+	// BindingRepository.ListMatching): the row is id-keyed at creation.
+	if ids := GroupIDs(groups); len(ids) > 0 {
+		conds = conds.Or(r.DB.Where("subject_type = ? AND subject_kc_id IN ?", "group", ids))
 	}
 	q := r.DB.Where(conds)
 	if orgID != nil {
@@ -122,9 +106,9 @@ func (r *PlatformRoleBindingRepository) DeleteBySubject(subjectType, subjectID s
 	return res.RowsAffected, res.Error
 }
 
-// DeleteBindingsByGroupKCID removes id-keyed group bindings when a KC group
-// is deleted (session event poller / hub cascade). Rows pending backfill are
-// NOT matched — their lifecycle is the path-keyed cascade's job.
+// DeleteBindingsByGroupKCID removes every group binding held by a deleted
+// KC group (session event poller / hub cascade). Bindings are id-keyed, so
+// this is the one delete path for group rows; subject_id is display only.
 func (r *PlatformRoleBindingRepository) DeleteBindingsByGroupKCID(_ context.Context, kcGroupID string) (int64, error) {
 	res := r.DB.Where("subject_type = ? AND subject_kc_id = ?", "group", kcGroupID).
 		Delete(&models.PlatformRoleBinding{})
@@ -141,10 +125,16 @@ func (r *PlatformRoleBindingRepository) DeleteExpired(now time.Time) (int64, err
 
 // ExistsActive reports whether an equivalent grant that is still in force
 // already exists, so the service can answer 409 instead of silently stacking
-// rows that resolve to the same actions.
-func (r *PlatformRoleBindingRepository) ExistsActive(orgID *uuid.UUID, subjectType, subjectID string, roleID uuid.UUID) (bool, error) {
-	q := r.DB.Model(&models.PlatformRoleBinding{}).
-		Where("subject_type = ? AND subject_id = ? AND platform_role_id = ?", subjectType, subjectID, roleID)
+// rows that resolve to the same actions. subjectKey is the grant's identity
+// key: the KC group id for group rows, the `sub` for user rows — group rows
+// are never deduped on their display path.
+func (r *PlatformRoleBindingRepository) ExistsActive(orgID *uuid.UUID, subjectType, subjectKey string, roleID uuid.UUID) (bool, error) {
+	q := r.DB.Model(&models.PlatformRoleBinding{})
+	if subjectType == "group" {
+		q = q.Where("subject_type = ? AND subject_kc_id = ? AND platform_role_id = ?", subjectType, subjectKey, roleID)
+	} else {
+		q = q.Where("subject_type = ? AND subject_id = ? AND platform_role_id = ?", subjectType, subjectKey, roleID)
+	}
 	if orgID != nil {
 		q = q.Where("org_id = ?", *orgID)
 	} else {

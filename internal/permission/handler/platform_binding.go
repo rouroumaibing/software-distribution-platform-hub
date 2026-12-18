@@ -57,7 +57,7 @@ func (h *PlatformRoleBindingHandler) Create(c *gin.Context) {
 		common.Fail(c, http.StatusBadRequest, err)
 		return
 	}
-	if err := h.svc.Create(&in); err != nil {
+	if err := h.svc.Create(c.Request.Context(), &in); err != nil {
 		failPermission(c, err)
 		return
 	}

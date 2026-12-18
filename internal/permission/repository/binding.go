@@ -68,50 +68,27 @@ func (r *BindingRepository) DeleteExpired(now time.Time) (int64, error) {
 	return res.RowsAffected, res.Error
 }
 
-// ListMatching returns every ComponentRoleBinding on a component that applies
-// to the subject: a direct `user` binding on the subject's `sub`, plus any
-// `group` binding whose group the subject actually belongs to (so an empty
-// groups slice simply skips the group branch).
-//
-// There is no local-user fallback. Before D3 the query started from
-// `user_id = <local users.id>` and OR'ed the subject branch on top, so rows
-// written before the §7 subject migration still resolved. D3 dropped that
-// column (and the `users` table it pointed at), which leaves exactly one
-// identity key — the Keycloak `sub` (§5.3) — and the DryRun regression test
-// now asserts the emitted SQL has no `user_id` predicate at all.
-//
-// Expired grants (expires_at in the past) are excluded for the same reason as
-// in PlatformRoleBindingRepository.ListMatching: this is the single path the
-// authorization middleware resolves bindings through, so filtering anywhere
-// else would leave an expired grant authorizing requests.
 // ListMatching returns the bindings applying to (componentID, subject,
-// groups) with expired grants excluded. The groups input is the authorization
-// view (AuthzGroups): group paths (leading "/") plus KC group ids mixed in
-// one list. Group rows match id-first (B4 根治): a row with subject_kc_id set
-// only matches by id — a same-name group recreation cannot resurrect it —
-// while rows still pending backfill (subject_kc_id empty) match by path so
-// the transition window stays gapless.
+// groups) with expired grants excluded: a direct `user` binding on the
+// subject's Keycloak `sub` (§5.3, the only identity key), plus any `group`
+// binding whose group the subject belongs to (an empty groups slice simply
+// skips the group branch).
+//
+// Group rows match by KC group id only (the groups input is the
+// authorization view, AuthzGroups). A group binding is id-keyed at creation,
+// so a same-name group recreated in Keycloak under a new id can never inherit
+// the grant; the display path in subject_id is never a match key.
+//
+// Expired grants are excluded here rather than only at the API edge because
+// this is the single path the authorization middleware resolves bindings
+// through: filtering anywhere else would leave an expired grant authorizing
+// requests.
 func (r *BindingRepository) ListMatching(componentID uuid.UUID, subject string, groups []string) ([]models.ComponentRoleBinding, error) {
 	var bindings []models.ComponentRoleBinding
 	subjectConds := r.DB.Where("subject_type = ? AND subject_id = ?", "user", subject)
-	paths, ids := SplitGroupKeys(groups)
-	if len(paths) > 0 || len(ids) > 0 {
-		var groupConds *gorm.DB
-		if len(ids) > 0 {
-			groupConds = r.DB.Where(
-				"subject_type = ? AND subject_kc_id IN ?", "group", ids)
-		}
-		if len(paths) > 0 {
-			legacy := r.DB.Where(
-				"subject_type = ? AND (subject_kc_id = '' OR subject_kc_id IS NULL) AND subject_id IN ?",
-				"group", paths)
-			if groupConds != nil {
-				groupConds = groupConds.Or(legacy)
-			} else {
-				groupConds = legacy
-			}
-		}
-		subjectConds = subjectConds.Or(groupConds)
+	if ids := GroupIDs(groups); len(ids) > 0 {
+		subjectConds = subjectConds.Or(r.DB.Where(
+			"subject_type = ? AND subject_kc_id IN ?", "group", ids))
 	}
 	err := r.DB.Where("component_id = ?", componentID).Where(subjectConds).
 		Where("expires_at IS NULL OR expires_at > ?", time.Now()).
@@ -119,26 +96,22 @@ func (r *BindingRepository) ListMatching(componentID uuid.UUID, subject string, 
 	return bindings, err
 }
 
-// SplitGroupKeys partitions the authorization group list into group paths
-// (leading "/", the KC groups-claim convention) and KC group ids (everything
-// else). Users, PAT subjects and JWT groups all funnel through here.
-func SplitGroupKeys(groups []string) (paths, ids []string) {
+// GroupIDs keeps the KC group ids from an authorization group list and drops
+// group paths (leading "/", the KC groups-claim convention). Paths are display
+// names; only ids key a binding.
+func GroupIDs(groups []string) []string {
+	var ids []string
 	for _, g := range groups {
-		if g == "" {
-			continue
-		}
-		if strings.HasPrefix(g, "/") {
-			paths = append(paths, g)
-		} else {
+		if g != "" && !strings.HasPrefix(g, "/") {
 			ids = append(ids, g)
 		}
 	}
-	return paths, ids
+	return ids
 }
 
-// DeleteBindingsByGroupKCID removes id-keyed group bindings when a KC group
-// is deleted (session event poller / hub cascade). Rows pending backfill are
-// NOT matched — their lifecycle is the path-keyed cascade's job.
+// DeleteBindingsByGroupKCID removes every group binding held by a deleted
+// KC group (session event poller / hub cascade). Bindings are id-keyed, so
+// this is the one delete path for group rows; subject_id is display only.
 func (r *BindingRepository) DeleteBindingsByGroupKCID(_ context.Context, kcGroupID string) (int64, error) {
 	res := r.DB.Where("subject_type = ? AND subject_kc_id = ?", "group", kcGroupID).
 		Delete(&models.ComponentRoleBinding{})

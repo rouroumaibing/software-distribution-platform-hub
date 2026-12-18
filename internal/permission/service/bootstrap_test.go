@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -62,8 +63,10 @@ func newBootstrapBindingStub() *bootstrapBindingStub {
 	return &bootstrapBindingStub{byKey: map[string]*models.PlatformRoleBinding{}}
 }
 
-func (s *bootstrapBindingStub) ExistsActive(_ *uuid.UUID, subjectType, subjectID string, roleID uuid.UUID) (bool, error) {
-	_, ok := s.byKey[bindingNaturalKey(subjectType, subjectID, roleID)]
+// ExistsActive receives the subject *key*: the Keycloak group id for group
+// rows, the `sub` for user rows — the same key the repository dedups on.
+func (s *bootstrapBindingStub) ExistsActive(_ *uuid.UUID, subjectType, subjectKey string, roleID uuid.UUID) (bool, error) {
+	_, ok := s.byKey[bindingNaturalKey(subjectType, subjectKey, roleID)]
 	return ok, nil
 }
 
@@ -75,15 +78,40 @@ func (s *bootstrapBindingStub) Create(item *models.PlatformRoleBinding) error {
 	if item.ID == uuid.Nil {
 		item.ID = uuid.New()
 	}
-	s.byKey[bindingNaturalKey(item.SubjectType, item.SubjectID, item.PlatformRoleID)] = item
+	key := item.SubjectID
+	if item.SubjectType == SubjectTypeGroup {
+		key = item.SubjectKCID
+	}
+	s.byKey[bindingNaturalKey(item.SubjectType, key, item.PlatformRoleID)] = item
 	return nil
+}
+
+// stubGroupResolver is a GroupIDResolver with a fixed path → id table.
+type stubGroupResolver struct {
+	ids   map[string]string
+	calls []string
+	err   error
+}
+
+func (s *stubGroupResolver) GetGroupByName(_ context.Context, path string) (string, error) {
+	s.calls = append(s.calls, path)
+	if s.err != nil {
+		return "", s.err
+	}
+	return s.ids[path], nil
+}
+
+const stubAdminKCID = "kc-admin-group-id"
+
+func newAdminResolver() *stubGroupResolver {
+	return &stubGroupResolver{ids: map[string]string{builtinAdminGroup: stubAdminKCID}}
 }
 
 func TestEnsureBuiltinPlatformRBAC_SeedsRoleAndBinding(t *testing.T) {
 	roles := newBootstrapRoleStub()
 	bindings := newBootstrapBindingStub()
 
-	if err := EnsureBuiltinPlatformRBAC(roles, bindings); err != nil {
+	if err := EnsureBuiltinPlatformRBAC(context.Background(), roles, bindings, newAdminResolver()); err != nil {
 		t.Fatalf("EnsureBuiltinPlatformRBAC: %v", err)
 	}
 	role := roles.byName[BuiltinPlatformAdminRoleName]
@@ -96,7 +124,7 @@ func TestEnsureBuiltinPlatformRBAC_SeedsRoleAndBinding(t *testing.T) {
 	if role.ID == uuid.Nil || role.ID.String() == legacyFixedRoleID {
 		t.Fatalf("role id = %s, want a generated UUID", role.ID)
 	}
-	b := bindings.byKey[bindingNaturalKey(SubjectTypeGroup, builtinAdminGroup, role.ID)]
+	b := bindings.byKey[bindingNaturalKey(SubjectTypeGroup, stubAdminKCID, role.ID)]
 	if b == nil {
 		t.Fatal("bootstrap admin group binding was not created")
 	}
@@ -106,8 +134,29 @@ func TestEnsureBuiltinPlatformRBAC_SeedsRoleAndBinding(t *testing.T) {
 	if b.SubjectType != SubjectTypeGroup || b.SubjectID != builtinAdminGroup {
 		t.Fatalf("binding subject = %s/%s, want group/%s", b.SubjectType, b.SubjectID, builtinAdminGroup)
 	}
+	if b.SubjectKCID != stubAdminKCID {
+		t.Fatalf("binding subject_kc_id = %q, want the resolved /admin id %q", b.SubjectKCID, stubAdminKCID)
+	}
 	if b.PlatformRoleID != role.ID {
 		t.Fatal("binding does not point at the built-in role")
+	}
+}
+
+// TestEnsureBuiltinPlatformRBAC_FailsWithoutResolvableAdminGroup: the admin
+// grant is id-keyed, so a realm without a resolvable /admin group must fail
+// the seed instead of writing a row that can never match a request.
+func TestEnsureBuiltinPlatformRBAC_FailsWithoutResolvableAdminGroup(t *testing.T) {
+	roles := newBootstrapRoleStub()
+	bindings := newBootstrapBindingStub()
+
+	if err := EnsureBuiltinPlatformRBAC(context.Background(), roles, bindings, &stubGroupResolver{}); err == nil {
+		t.Fatal("seed must fail when /admin cannot be resolved to a group id")
+	}
+	if bindings.createCalls != 0 {
+		t.Fatalf("binding created %d time(s) despite unresolvable admin group", bindings.createCalls)
+	}
+	if err := EnsureBuiltinPlatformRBAC(context.Background(), roles, bindings, nil); err == nil {
+		t.Fatal("seed must fail when no resolver is wired")
 	}
 }
 
@@ -135,7 +184,7 @@ func TestEnsureBuiltinPlatformRBAC_IsIdempotent(t *testing.T) {
 	bindings := newBootstrapBindingStub()
 
 	for i := 0; i < 3; i++ {
-		if err := EnsureBuiltinPlatformRBAC(roles, bindings); err != nil {
+		if err := EnsureBuiltinPlatformRBAC(context.Background(), roles, bindings, newAdminResolver()); err != nil {
 			t.Fatalf("run %d: %v", i, err)
 		}
 	}
@@ -153,13 +202,13 @@ func TestEnsureBuiltinPlatformRBAC_DoesNotOverwriteExisting(t *testing.T) {
 	custom := &models.PlatformRole{ID: uuid.New(), Name: BuiltinPlatformAdminRoleName, Description: "custom"}
 	roles.byName[BuiltinPlatformAdminRoleName] = custom
 
-	if err := EnsureBuiltinPlatformRBAC(roles, bindings); err != nil {
+	if err := EnsureBuiltinPlatformRBAC(context.Background(), roles, bindings, newAdminResolver()); err != nil {
 		t.Fatalf("EnsureBuiltinPlatformRBAC: %v", err)
 	}
 	if roles.createCalls != 0 {
 		t.Fatal("existing role must not be recreated")
 	}
-	b := bindings.byKey[bindingNaturalKey(SubjectTypeGroup, builtinAdminGroup, custom.ID)]
+	b := bindings.byKey[bindingNaturalKey(SubjectTypeGroup, stubAdminKCID, custom.ID)]
 	if b == nil || b.PlatformRoleID != custom.ID {
 		t.Fatal("binding must point at the pre-existing role")
 	}
@@ -173,11 +222,14 @@ func TestEnsureBuiltinPlatformRBAC_ReadWriteRaceRecovers(t *testing.T) {
 	raceRoles := &raceRoleStub{role: racedRole}
 	raceBindings := &raceBindingStub{exists: true}
 
-	if err := EnsureBuiltinPlatformRBAC(raceRoles, raceBindings); err != nil {
+	if err := EnsureBuiltinPlatformRBAC(context.Background(), raceRoles, raceBindings, newAdminResolver()); err != nil {
 		t.Fatalf("race recovery: %v", err)
 	}
 	if raceBindings.checkedRoleID != racedRole.ID {
 		t.Fatal("binding race check must use the surviving role's ID")
+	}
+	if raceBindings.checkedSubject != stubAdminKCID {
+		t.Fatalf("binding race check keyed on %q, want the /admin group id", raceBindings.checkedSubject)
 	}
 }
 
@@ -200,14 +252,16 @@ func (s *raceRoleStub) Create(*models.PlatformRole) error { return errStubMissin
 // raceBindingStub reports no active grant, fails the create, then reports the
 // grant another replica inserted on the follow-up check.
 type raceBindingStub struct {
-	calls         int
-	exists        bool
-	checkedRoleID uuid.UUID
+	calls          int
+	exists         bool
+	checkedRoleID  uuid.UUID
+	checkedSubject string
 }
 
-func (s *raceBindingStub) ExistsActive(_ *uuid.UUID, _, _ string, roleID uuid.UUID) (bool, error) {
+func (s *raceBindingStub) ExistsActive(_ *uuid.UUID, _, subjectKey string, roleID uuid.UUID) (bool, error) {
 	s.calls++
 	s.checkedRoleID = roleID
+	s.checkedSubject = subjectKey
 	if s.calls == 1 {
 		return false, nil
 	}
