@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/pem"
 	"fmt"
 	"time"
@@ -123,10 +125,27 @@ func (c *clientSetClient) DeleteBinding(ctx context.Context, name string, cluste
 	return ignoreNotFound(c.cs.RbacV1().RoleBindings(namespace).Delete(ctx, name, metav1.DeleteOptions{}))
 }
 
-func (c *clientSetClient) IssueUserKubeconfig(ctx context.Context, commonName, org string) (string, error) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+// csrNamePrefix namespaces hub-issued CSRs on the target cluster.
+const csrNamePrefix = "sdp-"
+
+// csrName derives the Kubernetes object name of a hub-issued CSR from the
+// certificate common name. Kubernetes object names must be DNS-1123
+// subdomains (lowercase alphanumerics, '-' or '.', ≤ 253 chars). The common
+// name embeds a user-supplied subject id (free text such as "alice@corp" or
+// "Alice"), which is not a valid name component, so it is reduced to a
+// fixed-length hex digest instead of being copied verbatim.
+func csrName(commonName string) string {
+	sum := sha256.Sum256([]byte(commonName))
+	return csrNamePrefix + hex.EncodeToString(sum[:16])
+}
+
+// csrSigner generates a client certificate request for the subject and
+// returns it as PEM. The private key stays with the hub and is returned
+// alongside so it can be embedded into the issued kubeconfig.
+func newClientKeyAndCSR(commonName, org string) (key *rsa.PrivateKey, csrPEM []byte, err error) {
+	key, err = rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
-		return "", fmt.Errorf("k8srbac: gen key: %w", err)
+		return nil, nil, fmt.Errorf("k8srbac: gen key: %w", err)
 	}
 	csrTmpl := x509.CertificateRequest{
 		Subject:            pkix.Name{CommonName: commonName, Organization: []string{org}},
@@ -134,13 +153,35 @@ func (c *clientSetClient) IssueUserKubeconfig(ctx context.Context, commonName, o
 	}
 	csrDER, err := x509.CreateCertificateRequest(rand.Reader, &csrTmpl, key)
 	if err != nil {
-		return "", fmt.Errorf("k8srbac: create csr: %w", err)
+		return nil, nil, fmt.Errorf("k8srbac: create csr: %w", err)
 	}
-	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})
+	return key, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER}), nil
+}
 
-	csrName := "sdp-" + commonName
+// csrClient is the subset of the client-go CSR interface the issue flow uses.
+// It is an interface so the flow is unit-testable against a fake clientset.
+type csrClient interface {
+	Create(ctx context.Context, csr *certificatesv1.CertificateSigningRequest, opts metav1.CreateOptions) (*certificatesv1.CertificateSigningRequest, error)
+	UpdateApproval(ctx context.Context, name string, csr *certificatesv1.CertificateSigningRequest, opts metav1.UpdateOptions) (*certificatesv1.CertificateSigningRequest, error)
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (*certificatesv1.CertificateSigningRequest, error)
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+}
+
+// csrPollInterval and csrSignTimeout bound waitForCertificate. They are
+// variables so tests can shorten them.
+var (
+	csrPollInterval = 500 * time.Millisecond
+	csrSignTimeout  = 30 * time.Second
+)
+
+// issueSignedCertificate submits the CSR, auto-approves it and waits for the
+// target cluster's signer to populate status.certificate. The CSR object is
+// transient: whatever fails after creation (approval, signer timeout, caller
+// cancellation), it is deleted again. Leaving it behind would let a slow
+// signer turn it into a valid client certificate the hub has no record of.
+func issueSignedCertificate(ctx context.Context, cs csrClient, csrPEM []byte, name string) ([]byte, error) {
 	csr := &certificatesv1.CertificateSigningRequest{
-		ObjectMeta: metav1.ObjectMeta{Name: csrName},
+		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: certificatesv1.CertificateSigningRequestSpec{
 			Request:           csrPEM,
 			SignerName:        certificatesv1.KubeAPIServerClientSignerName,
@@ -148,9 +189,9 @@ func (c *clientSetClient) IssueUserKubeconfig(ctx context.Context, commonName, o
 			ExpirationSeconds: ptr.To(int32(86400 * 365)),
 		},
 	}
-	created, err := c.cs.CertificatesV1().CertificateSigningRequests().Create(ctx, csr, metav1.CreateOptions{})
+	created, err := cs.Create(ctx, csr, metav1.CreateOptions{})
 	if err != nil {
-		return "", fmt.Errorf("k8srbac: create csr: %w", err)
+		return nil, fmt.Errorf("k8srbac: create csr: %w", err)
 	}
 	// 自动批准（hub 受信签发通道）；目标集群签名控制器随后写入 status.certificate。
 	created.Status.Conditions = append(created.Status.Conditions, certificatesv1.CertificateSigningRequestCondition{
@@ -159,22 +200,25 @@ func (c *clientSetClient) IssueUserKubeconfig(ctx context.Context, commonName, o
 		Reason:  "HubAutoApproved",
 		Message: "sdp hub auto-approve for cluster permission",
 	})
-	if _, err := c.cs.CertificatesV1().CertificateSigningRequests().UpdateApproval(ctx, created.Name, created, metav1.UpdateOptions{}); err != nil {
-		return "", fmt.Errorf("k8srbac: approve csr: %w", err)
+	if _, err := cs.UpdateApproval(ctx, created.Name, created, metav1.UpdateOptions{}); err != nil {
+		_ = cs.Delete(context.WithoutCancel(ctx), name, metav1.DeleteOptions{})
+		return nil, fmt.Errorf("k8srbac: approve csr: %w", err)
 	}
-	signed, err := c.waitForCertificate(ctx, csrName)
+	signed, err := waitForCertificate(ctx, cs, name)
 	if err != nil {
-		return "", err
+		_ = cs.Delete(context.WithoutCancel(ctx), name, metav1.DeleteOptions{})
+		return nil, err
 	}
-
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	return buildKubeconfig(c.serverURL, c.clusterCA, commonName, signed, keyPEM), nil
+	return signed, nil
 }
 
-func (c *clientSetClient) waitForCertificate(ctx context.Context, csrName string) ([]byte, error) {
-	deadline := time.Now().Add(30 * time.Second)
+// waitForCertificate polls the CSR until the signer writes status.certificate,
+// the deadline passes or the caller cancels. It never deletes the CSR; the
+// caller owns the object's lifetime.
+func waitForCertificate(ctx context.Context, cs csrClient, name string) ([]byte, error) {
+	deadline := time.Now().Add(csrSignTimeout)
 	for {
-		csr, err := c.cs.CertificatesV1().CertificateSigningRequests().Get(ctx, csrName, metav1.GetOptions{})
+		csr, err := cs.Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
 			return nil, fmt.Errorf("k8srbac: get csr: %w", err)
 		}
@@ -182,14 +226,27 @@ func (c *clientSetClient) waitForCertificate(ctx context.Context, csrName string
 			return csr.Status.Certificate, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("k8srbac: csr %s not signed within 30s", csrName)
+			return nil, fmt.Errorf("k8srbac: csr %s not signed within %s", name, csrSignTimeout)
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(csrPollInterval):
 		}
 	}
+}
+
+func (c *clientSetClient) IssueUserKubeconfig(ctx context.Context, commonName, org string) (string, error) {
+	key, csrPEM, err := newClientKeyAndCSR(commonName, org)
+	if err != nil {
+		return "", err
+	}
+	signed, err := issueSignedCertificate(ctx, c.cs.CertificatesV1().CertificateSigningRequests(), csrPEM, csrName(commonName))
+	if err != nil {
+		return "", err
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	return buildKubeconfig(c.serverURL, c.clusterCA, commonName, signed, keyPEM), nil
 }
 
 func (c *clientSetClient) RevokeUserSubject(ctx context.Context, bindingName, newSubjectName string, clusterScoped bool, namespace string) error {
