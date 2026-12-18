@@ -12,7 +12,7 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	pipelinemodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
 )
 
 // policyPipelineDefStore returns a pipeline with a fixed O-41 concurrency

@@ -1,7 +1,7 @@
 package main
 
 import (
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
 
 	"github.com/google/uuid"
 

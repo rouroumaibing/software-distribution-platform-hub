@@ -38,7 +38,7 @@ type TargetConn struct {
 }
 
 // ExecutableJob carries everything one execution round needs. Payload is the
-// PipelineRun spec snapshot — the fully resolved DAG (runnerproto spec.go) —
+// PipelineRun spec snapshot — the fully resolved DAG (runner spec.go) —
 // so the container executes in dependency order without re-sorting.
 type ExecutableJob struct {
 	JobID         uuid.UUID

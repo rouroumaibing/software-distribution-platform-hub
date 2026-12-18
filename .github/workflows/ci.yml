@@ -3,7 +3,7 @@ name: ci
 # L0 验证层 —— 纯检查、零产物、不触发发布。
 # 触发: push main + 任意 PR；文档/设计类改动不排队。
 # 命令: gofmt -> vet -> build -> test -> swagger 一致性 -> 协议对账（仓内）
-# hub 编译自包含：go.mod 无 replace。线协议快照 internal/runnerproto 的真源
+# hub 编译自包含：go.mod 无 replace。线协议快照 internal/runner 的真源
 #   internal/runnerexec/api/v1alpha1 已随 exec 闭包迁入本仓（issue #38），协议对账为仓内检查。
 
 on:

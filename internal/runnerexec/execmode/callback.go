@@ -23,7 +23,7 @@ import (
 
 // callbackFrame mirrors the hub's executor.CallbackHandler envelope (hub
 // internal/executor/callback.go): one frame per POST, kind discriminates the
-// payload. Both payload shapes reuse the runnerproto wire types so exec mode
+// payload. Both payload shapes reuse the runner wire types so exec mode
 // speaks the same dialect as the gateway WS track.
 // SegmentDoneFrame is the runner-side mirror of the hub's executor segment
 // frame. It lets the hub retire exactly one dispatch row and re-enter its

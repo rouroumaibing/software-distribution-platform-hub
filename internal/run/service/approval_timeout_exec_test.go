@@ -13,7 +13,7 @@ import (
 
 	pipelinemodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
 )
 
 // execApprovalStore is a PipelineApprovalStore + approvalClaimStore with a

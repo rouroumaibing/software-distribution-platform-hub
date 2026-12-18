@@ -1,4 +1,4 @@
-package runnerproto
+package runner
 
 import (
 	"bytes"
@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// roundTrip decodes a runner-produced JSON sample into a hub-side runnerproto
+// roundTrip decodes a runner-produced JSON sample into a hub-side runner
 // type and re-encodes it, asserting the wire form is byte-equivalent (modulo
 // whitespace). This proves the hub copy is a faithful projection of runner's
 // api/v1alpha1: any missing field, extra field, or divergent JSON tag breaks
@@ -32,7 +32,7 @@ func roundTrip(t *testing.T, file string, v any) {
 		t.Fatalf("re-encode %s: %v", file, err)
 	}
 	assert.JSONEq(t, string(raw), string(out),
-		"hub runnerproto type %T is NOT wire-compatible with runner's %s", v, file)
+		"hub runner type %T is NOT wire-compatible with runner's %s", v, file)
 }
 
 func TestContractApplyPipelineRunPayload(t *testing.T) {

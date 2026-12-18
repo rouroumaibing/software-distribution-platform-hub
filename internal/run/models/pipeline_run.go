@@ -6,7 +6,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/datatypes"
 
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
 )
 
 // PipelineRun is the hub-side persisted record of a runner PipelineRun CR;

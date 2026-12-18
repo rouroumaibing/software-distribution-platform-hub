@@ -6,7 +6,7 @@ import (
 	"github.com/google/uuid"
 	datatypes "gorm.io/datatypes"
 
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
 )
 
 // RolloutRun records progressive-delivery history for a Deploy-type

@@ -1,4 +1,4 @@
-package runnerproto
+package runner
 
 import "encoding/json"
 

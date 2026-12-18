@@ -19,7 +19,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
 )
 
 // WorkloadView is the observed state the decision engine needs for one
@@ -53,7 +53,7 @@ type TargetClient interface {
 }
 
 // RolloutSpecView mirrors the fields the target client needs from a
-// runnerproto.RolloutSpec (kept as a plain struct so this package stays
+// runner.RolloutSpec (kept as a plain struct so this package stays
 // decoupled from the wire type; the adapter converts at the boundary).
 type RolloutSpecView struct {
 	WorkloadRef   string

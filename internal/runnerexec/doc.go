@@ -17,9 +17,9 @@
 //
 //   - It is not the hub side. The hub's claim/launch/cleanup logic lives in
 //     internal/executor, which never imports this package's loop.
-//   - It is not internal/runnerproto. That package is a derived, read-only
+//   - It is not internal/runner. That package is a derived, read-only
 //     snapshot of api/v1alpha1 types for hub code that must not depend on
-//     the exec body; api/v1alpha1 here is the source, runnerproto the mirror.
+//     the exec body; api/v1alpha1 here is the source, runner the mirror.
 //
 // The "runner" in the package and image name is historical: the standalone
 // runner repository was retired (issue #38) and its exec closure moved here.

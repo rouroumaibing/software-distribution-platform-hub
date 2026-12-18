@@ -18,19 +18,19 @@ import (
 	"time"
 
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
 	"gorm.io/gorm"
 )
 
 // terminalPhases are the PipelineRun phases after which a run is immutable and
-// safe to garbage-collect. Values mirror the runnerproto.PipelineRunPhase
+// safe to garbage-collect. Values mirror the runner.PipelineRunPhase
 // terminal set by referencing the constants, so a rename upstream surfaces
 // here as a compile error instead of a silent GC miss. "Error" has no
-// runnerproto constant; it is kept for rows written by older runners.
+// runner constant; it is kept for rows written by older runners.
 var terminalPhases = []string{
-	string(runnerproto.PipelineRunSucceeded),
-	string(runnerproto.PipelineRunFailed),
-	string(runnerproto.PipelineRunCancelled),
+	string(runner.PipelineRunSucceeded),
+	string(runner.PipelineRunFailed),
+	string(runner.PipelineRunCancelled),
 	"Error",
 }
 

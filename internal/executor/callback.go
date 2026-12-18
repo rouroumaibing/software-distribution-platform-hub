@@ -12,7 +12,7 @@ import (
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
 )
 
 // exec-callback: the HTTPS reflux endpoint execution Job containers call.
@@ -86,7 +86,7 @@ type SegmentDoneFrame struct {
 }
 
 // callbackFrame is the single-endpoint envelope: one frame per call, kind
-// discriminates the payload. Both payload shapes reuse the runnerproto wire
+// discriminates the payload. Both payload shapes reuse the runner wire
 // types so the runner-side exec mode speaks the same dialect as the WS track.
 type callbackFrame struct {
 	Kind    string                         `json:"kind"` // "status" | "log" | "segment"

@@ -1,4 +1,4 @@
-// Command protocol-contract checks that the hub-side runnerproto snapshot is
+// Command protocol-contract checks that the hub-side runner snapshot is
 // a faithful projection of the in-repo exec wire types
 // (internal/runnerexec/api/v1alpha1, migrated from the runner repo in
 // issue #38).
@@ -204,7 +204,7 @@ func main() {
 	runnerDir := flag.String("truth", "internal/runnerexec/api/v1alpha1", "in-repo wire-type source dir")
 	flag.Parse()
 
-	hubDir := "internal/runnerproto"
+	hubDir := "internal/runner"
 
 	skip := func(name string) bool {
 		return strings.HasSuffix(name, "_test.go") || strings.HasPrefix(name, "zz_generated")
@@ -287,7 +287,7 @@ func main() {
 		for _, p := range problems {
 			fmt.Fprintln(os.Stderr, "  -", p)
 		}
-		fmt.Fprintln(os.Stderr, "runner api/v1alpha1 is the source of truth; mirror changes into internal/runnerproto")
+		fmt.Fprintln(os.Stderr, "exec api/v1alpha1 is the source of truth; mirror changes into internal/runner")
 		os.Exit(1)
 	}
 	fmt.Printf("protocol contract PASS (%d wire types match runner api/v1alpha1)\n", len(hubTypes))

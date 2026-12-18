@@ -8,7 +8,7 @@
 - **构建产物统一落在 `output/` 下**（`make build` 的 `output/bin/hub`、`make package` 的 `output/{charts,images}/` 与交付包），清理即一条 `rm -rf output`；
 - `package` 产物（交付包）默认版本 `26.12.0`、架构 `amd64`（命名规范见 docs 仓 `shared/VERSIONING.md`）；
 - **起服务**：`make start-dev`（后台运行，pid 文件 + 进程组管理）→ `make stop-dev`；产出镜像 / 交付包用 `make package`；
-- hub 的线协议类型（exec 闭包 `internal/runnerexec/api/v1alpha1` 的派生快照）位于 `internal/runnerproto/`，hub 可独立构建。
+- hub 的线协议类型（exec 闭包 `internal/runnerexec/api/v1alpha1` 的派生快照）位于 `internal/runner/`，hub 可独立构建。
 
 | make target | 作用 |
 | --- | --- |

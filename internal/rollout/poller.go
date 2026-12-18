@@ -8,7 +8,7 @@ import (
 	"github.com/google/uuid"
 	"k8s.io/client-go/kubernetes"
 
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
 )
 
 // SnapshotSink persists one rollout tick to the hub table (rollout_runs).

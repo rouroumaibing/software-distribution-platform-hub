@@ -5,7 +5,7 @@ import (
 
 	"github.com/google/uuid"
 
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
 )
 
 // TaskRun is the hub-side persisted record of one DAG node execution — one

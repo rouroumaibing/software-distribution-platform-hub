@@ -16,7 +16,7 @@ package service
 // verified independently of the runner segment executor (S4).
 
 import (
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
 )
 
 // TaskState is the orchestrator's read model of one seeded task_run row plus

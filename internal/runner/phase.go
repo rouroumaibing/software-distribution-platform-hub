@@ -1,4 +1,4 @@
-package runnerproto
+package runner
 
 // PipelineRunPhase represents the overall lifecycle phase of a PipelineRun.
 type PipelineRunPhase string

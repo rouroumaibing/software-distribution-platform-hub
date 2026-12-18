@@ -158,7 +158,7 @@ func execResourceName(jobID fmt.Stringer) string {
 
 func (d *K8sDriver) buildSecret(name string, job ExecutableJob) (*corev1.Secret, error) {
 	// payload.json carries the dispatch payload verbatim (ApplyPipelineRunPayload:
-	// hub-assigned CR name/namespace + the fully resolved spec DAG, runnerproto
+	// hub-assigned CR name/namespace + the fully resolved spec DAG, runner
 	// spec.go) — the container executes it in dependency order without
 	// re-sorting (RUNNER-INHUB ruling 1). One task-scoped Secret holds both the
 	// job input and the connection material so the cleanup path stays a single

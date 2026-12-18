@@ -10,7 +10,7 @@ import (
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
