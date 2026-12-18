@@ -23,7 +23,12 @@ service:
   # nodePort 字段弃用（service.yaml 不引用）；保留字段以标记历史用途，勿重新启用。
 
 image:
-  imageAddr: harbor.sdpworkflow.com/sdp/software-distribution-platform-hub:v0.0.1
+  # 镜像仓库为可替换后端，Harbor 仅为默认实现（docs shared/features/registry-replaceable.md）。
+  # 本值**必填、无默认**：仓库地址属部署环境而非 chart 属性，裸 chart 渲染不传即报错
+  # （模板 required 守门），部署经 `--set image.imageAddr=<registry>/<repo>:<tag>` 注入；
+  # build.sh 打包时按 SDP_IMAGE_REPO 渲染产物 tag，部署用例解析 tag 后再以 --set 覆盖
+  # registry 前缀。留空 = 拒绝渲染，不再静默回落 harbor。
+  imageAddr: ""
   # pullPolicy 与发布契约绑定：镜像 tag = 版本 + 构建时间戳（不可变 tag，build.sh
   # 打包时渲染进 imageAddr），同版本迭代重构建产出新 tag、引用唯一确定内容，
   # IfNotPresent 是正确契约（节点缓存不可能顶掉新内容）。
@@ -34,9 +39,9 @@ image:
   imagePullSecrets: default-secret
 # exec Job 执行镜像（issue #38）：hub executor 起一次性 task Job 用的镜像（EXEC_IMAGE），
 # 由本仓 build/runner/build.sh 构建（源码 internal/runnerexec + cmd/runner）。tag 用
-# 构建时渲染的不可变 tag（SemVer.stamp），部署方 --set 注入；与 image.imageAddr 不同，
-# 本值不在 hub 打包渲染链上（hub build.sh 不渲染它）。
-execImage: harbor.sdpworkflow.com/sdp/software-distribution-platform-runner:v0.0.1
+# 构建时渲染的不可变 tag（SemVer.stamp），部署方 --set 注入；与 image.imageAddr 同理
+# **必填、无默认**（模板 required 守门），本值不在 hub 打包渲染链上（hub build.sh 不渲染它）。
+execImage: ""
 
 # exec Job 模板（ConfigMap sdp-exec-job-template）：hub executor 起一次性 exec Job
 # 时读取该 ConfigMap，在模板基础上只改写执行契约字段后提交。下列值只影响模板

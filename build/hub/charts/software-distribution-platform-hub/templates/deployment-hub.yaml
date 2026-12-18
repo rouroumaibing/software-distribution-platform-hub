@@ -229,7 +229,7 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
-          image: {{ .Values.image.imageAddr }}
+          image: {{ required "image.imageAddr is required (registry is a replaceable backend; pass --set image.imageAddr=<registry>/<repo>:<tag>)" .Values.image.imageAddr }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           # 三类探针分工：startup 探 /healthz（进程起即过，给启动留 60s 余量）；
           # readiness 探 /readyz（DB ping，挂了就从网关后端池摘除，不接流量）；
