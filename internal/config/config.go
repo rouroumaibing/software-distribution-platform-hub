@@ -62,7 +62,9 @@ type Config struct {
 	// only, so it is sized to the launch path (two API calls, no image pull),
 	// not to the execution itself.
 	ExecTimeout time.Duration
-	// ExecTick is the executor claim-loop interval.
+	// ExecTick is the executor claim-loop fallback interval. Freshly pending
+	// dispatch rows wake the executor directly (#49); the ticker only covers
+	// rows nobody signals (restart orphans, released held rows, backoff due).
 	ExecTick time.Duration
 	// DBDSN is the Postgres connection string.
 	DBDSN string
@@ -371,7 +373,7 @@ func Load() *Config {
 		ExecCAFile:                os.Getenv("EXEC_CA_FILE"),
 		ExecConcurrency:           getenvInt("EXEC_CONCURRENCY", 8),
 		ExecTimeout:               time.Duration(getenvInt("EXEC_TIMEOUT", 120)) * time.Second,
-		ExecTick:                  time.Duration(getenvInt("EXEC_TICK_MS", 1000)) * time.Millisecond,
+		ExecTick:                  time.Duration(getenvInt("EXEC_TICK_MS", 5000)) * time.Millisecond,
 		DBDSN:                     getenv("DB_DSN", "postgres://postgresql:postgresql%40123@localhost:5432/CMDB?sslmode=disable"),
 		AuthMode:                  mode,
 		KeycloakIssuer:            os.Getenv("KEYCLOAK_ISSUER"),

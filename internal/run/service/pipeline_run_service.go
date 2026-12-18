@@ -61,6 +61,10 @@ type PipelineRunOptions struct {
 	// SweepGate is the multi-instance leader gate for background sweeps;
 	// nil = sweeps run unconditionally.
 	SweepGate func() bool
+	// ExecWake pokes the in-hub executor so it claims a freshly pending
+	// dispatch row immediately instead of waiting for its next tick (#49).
+	// nil = the executor only runs on its ticker (test fixtures).
+	ExecWake func()
 }
 
 // Summary renders the effective policy for the startup log.
@@ -69,12 +73,13 @@ func (o PipelineRunOptions) Summary() string {
 		"productionApproval=%t approvalPolicy=%t changeWindow=%t componentGovernance=%t "+
 			"variableTiers=%t artifactRegistration=%t rolloutReflux=%t envAttribution=%t "+
 			"finishedHook=%t notify=%t jobSA=%t concurrency=%d sweep=%s "+
-			"runToken=%t generation=%t approveTx=%t sweepGate=%t",
+			"runToken=%t generation=%t approveTx=%t sweepGate=%t execWake=%t",
 		o.ProductionApprovalEnabled, o.ApprovalPolicyEnabled, o.ChangeWindowGuardEnabled,
 		o.ComponentGovernanceEnabled, o.VariableTierResolutionEnabled, o.ArtifactRegistrationEnabled,
 		o.RolloutRefluxEnabled, o.EnvironmentAttributionEnabled, o.RunFinishedHookEnabled,
 		o.NotifyEnabled, o.JobServiceAccount != "", o.RunConcurrencyLimit, o.SweepInterval,
-		o.RunTokenMinter != nil, o.GenerationStore != nil, o.ApproveTxCoordinator != nil, o.SweepGate != nil)
+		o.RunTokenMinter != nil, o.GenerationStore != nil, o.ApproveTxCoordinator != nil, o.SweepGate != nil,
+		o.ExecWake != nil)
 }
 
 // PipelineRunService intentionally does NOT satisfy common.CRUDService —
@@ -122,6 +127,11 @@ type PipelineRunService struct {
 	// 启用协调框架时由装配方注入 Role()==master 判断：扫描是唯一执行者
 	// 后台工作，standby 静默跳过，接管后自动恢复。
 	sweepGate func() bool
+
+	// execWake 唤醒 in-hub executor 立即领取新落 pending 的 dispatch 行（#49）。
+	// nil = 未装配（单测），executor 只按 ticker 轮询。装配方在 executor 构造后
+	// 经 SetExecWake 注入（executor 依赖本服务的 token minter，构造顺序在后）。
+	execWake func()
 
 	// policySummary is the effective policy captured at construction time.
 	policySummary string
@@ -227,6 +237,7 @@ func NewPipelineRunServiceWithOptions(
 		generationStore:     opts.GenerationStore,
 		approveTx:           opts.ApproveTxCoordinator,
 		sweepGate:           opts.SweepGate,
+		execWake:            opts.ExecWake,
 		rolloutRuntimeState: rolloutRuntimeState{
 			rolloutStarted: map[uuid.UUID]uuid.UUID{},
 		},
@@ -262,6 +273,19 @@ func NewPipelineRunServiceWithOptions(
 		s.notifySink = opts.NotifySink
 	}
 	return s, nil
+}
+
+// SetExecWake installs the executor wake hook after construction. The
+// executor depends on this service's token minter and is therefore built
+// later in main; this setter closes that cycle (#49).
+func (s *PipelineRunService) SetExecWake(fn func()) { s.execWake = fn }
+
+// wakeExecutor pokes the executor after a dispatch row becomes claimable.
+// Safe to call with the hook unset (test fixtures) and never blocks.
+func (s *PipelineRunService) wakeExecutor() {
+	if s.execWake != nil {
+		s.execWake()
+	}
 }
 
 // NewPipelineRunService keeps the original constructor for test fixtures.

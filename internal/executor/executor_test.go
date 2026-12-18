@@ -13,8 +13,11 @@ import (
 )
 
 type fakeStore struct {
-	pending  []runmodels.DispatchJob
-	casWin   bool
+	pending []runmodels.DispatchJob
+	casWin  bool
+	// onClaim, when set, runs after a successful CAS; the wake tests use
+	// it to drop the claimed row so a driven Run loop does not re-claim it.
+	onClaim  func()
 	launched map[uuid.UUID]string
 	failed   []uuid.UUID
 	dead     []uuid.UUID
@@ -35,6 +38,9 @@ func (f *fakeStore) ListPendingExec(limit int) ([]runmodels.DispatchJob, error) 
 func (f *fakeStore) MarkDispatching(id uuid.UUID) (int64, error) {
 	if !f.casWin {
 		return 0, nil
+	}
+	if f.onClaim != nil {
+		f.onClaim()
 	}
 	return 1, nil
 }

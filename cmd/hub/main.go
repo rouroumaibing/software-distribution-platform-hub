@@ -433,6 +433,8 @@ func main() {
 			return runTokenMinter.Mint(job.PipelineRunID, time.Now())
 		}, execCfg)
 	execCleanup.SetSweepGate(coordGate(coord))
+	// #49：dispatch 行落 pending 时立即唤醒 executor 领取，ticker 退为兜底。
+	runSvc.SetExecWake(execCleanup.Wake)
 	go execCleanup.Run(ctx)
 	applog.Infof("hub: in-hub executor started (namespace=%s image=%s callback=%s)", execCfg.Namespace, execCfg.Image, execCfg.CallbackBase)
 

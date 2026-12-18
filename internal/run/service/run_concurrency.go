@@ -160,6 +160,7 @@ func (s *PipelineRunService) SweepQueued(_ context.Context) error {
 				applog.Warnf("queued-run sweep: release held job run=%s: %v", run.ID, err)
 				continue
 			}
+			s.wakeExecutor()
 			capacity--
 			applog.Infof("queued-run sweep: promoted run=%s pipeline=%s", run.ID, pid)
 		}

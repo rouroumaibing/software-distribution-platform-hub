@@ -1086,7 +1086,15 @@ func (s *PipelineRunService) enqueueDispatch(runID, targetID uuid.UUID, apply *r
 		return err
 	}
 	job.ExecKind = kind
-	return s.dispatchRepo.Create(job)
+	if err := s.dispatchRepo.Create(job); err != nil {
+		return err
+	}
+	// Only a pending row is claimable; a held row (O-41 queued run) is
+	// released later by the queued-run sweep, which pokes the executor then.
+	if job.State == models.DispatchJobPending {
+		s.wakeExecutor()
+	}
+	return nil
 }
 
 // execKindFor resolves the execution row stamp for a target: kubernetes

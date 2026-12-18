@@ -54,6 +54,14 @@ type Executor struct {
 	// gate is the coordination role check (nil = ungated, single cluster):
 	// only the primary cluster's instances execute tasks.
 	gate func() bool
+
+	// wake is a capacity-1 signal channel. The run service pokes it right
+	// after a dispatch row becomes claimable (pending), so the claim loop
+	// runs a round immediately instead of waiting for the next tick. The
+	// ticker stays as the fallback for rows nobody signals: orphans left by
+	// a hub restart, held rows released by the queued-run sweep, and failed
+	// rows whose backoff has elapsed.
+	wake chan struct{}
 }
 
 func NewExecutor(store DispatchStore, resolver ConnResolver, driver JobDriver, mint TokenMinter, cfg Config) *Executor {
@@ -67,9 +75,9 @@ func NewExecutor(store DispatchStore, resolver ConnResolver, driver JobDriver, m
 		cfg.ExecTimeout = 2 * time.Minute
 	}
 	if cfg.Tick <= 0 {
-		cfg.Tick = time.Second
+		cfg.Tick = 5 * time.Second
 	}
-	return &Executor{store: store, resolver: resolver, driver: driver, mint: mint, cfg: cfg}
+	return &Executor{store: store, resolver: resolver, driver: driver, mint: mint, cfg: cfg, wake: make(chan struct{}, 1)}
 }
 
 // SetSweepGate installs the coordination role gate (same pattern as the run
@@ -78,7 +86,23 @@ func (e *Executor) SetSweepGate(gate func() bool) { e.gate = gate }
 
 func (e *Executor) gated() bool { return e.gate == nil || e.gate() }
 
-// Run is the tick loop; call once per instance from the background wiring.
+// Wake asks the claim loop to run a round as soon as possible. It never
+// blocks: the channel holds at most one pending signal, and a second call
+// while one is still queued is a no-op (one round drains every claimable
+// row up to Batch, so coalescing signals loses nothing). The enqueue path
+// calls this with no lock held and must not be slowed down by the executor.
+func (e *Executor) Wake() {
+	select {
+	case e.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Run is the claim loop; call once per instance from the background wiring.
+// A round runs on either a wake signal or a tick. Both paths share the same
+// gated CAS claim, so a wake arriving on a standby instance is a no-op and a
+// wake racing a tick collapses to one winner per row. Only the tick path
+// reaps timed-out rows; reaping is not latency-sensitive.
 func (e *Executor) Run(ctx context.Context) {
 	ticker := time.NewTicker(e.cfg.Tick)
 	defer ticker.Stop()
@@ -86,14 +110,21 @@ func (e *Executor) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-e.wake:
+			e.round(ctx)
 		case <-ticker.C:
-			if _, err := e.RunExecutionRound(ctx); err != nil {
-				applog.Infof("executor: execution round failed: %v", err)
-			}
+			e.round(ctx)
 			if err := e.ReapTimedOut(ctx); err != nil {
 				applog.Infof("executor: reap failed: %v", err)
 			}
 		}
+	}
+}
+
+// round runs one claim pass; errors are logged, never fatal.
+func (e *Executor) round(ctx context.Context) {
+	if _, err := e.RunExecutionRound(ctx); err != nil {
+		applog.Infof("executor: execution round failed: %v", err)
 	}
 }
 
