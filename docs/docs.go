@@ -1444,7 +1444,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "integer",
-                        "description": "page size (default 20, max 100)",
+                        "description": "page size (default 20, max 1000)",
                         "name": "pageSize",
                         "in": "query"
                     }

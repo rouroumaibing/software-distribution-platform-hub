@@ -295,7 +295,7 @@ func (h *PipelineRunHandler) Redispatch(c *gin.Context) {
 // @Param id path string true "Pipeline Run ID (UUID)"
 // @Param name path string true "Task name; the run-level log uses the bucket __run__"
 // @Param page query int false "page (default 1)"
-// @Param pageSize query int false "page size (default 20, max 100)"
+// @Param pageSize query int false "page size (default 20, max 1000)"
 // @Success 200 {object} common.Envelope
 // @Failure 400 {object} common.Envelope
 // @Failure 404 {object} common.Envelope
@@ -315,7 +315,9 @@ func (h *PipelineRunHandler) GetLogs(c *gin.Context) {
 	if taskName == "" {
 		taskName = models.RunLevelLogBucket
 	}
-	p := common.ParsePagination(c)
+	// 日志块端点用独立上限：一次初载要能覆盖整个任务输出，钳到普通列表的
+	// 100 会让 console 只看到前 100 行且无从察觉。
+	p := common.ParseLogPagination(c)
 	items, total, err := h.svc.GetLogs(id, taskName, p)
 	if err != nil {
 		common.Fail(c, http.StatusInternalServerError, err)

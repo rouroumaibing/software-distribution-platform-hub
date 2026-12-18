@@ -1182,7 +1182,7 @@ paths:
         in: query
         name: page
         type: integer
-      - description: page size (default 20, max 100)
+      - description: page size (default 20, max 1000)
         in: query
         name: pageSize
         type: integer
