@@ -18,17 +18,23 @@ type Target struct {
 	EnvType string `gorm:"size:16;not null;default:kubernetes" json:"envType"`
 	Status  string `gorm:"size:32;not null;default:offline" json:"status"`
 
-	// AgentVersion / AgentOS / AgentArch / AgentGoVersion / LastHeartbeatAt
-	// are legacy agent-era columns (retired long-connection model, issue
-	// #38): the exec path is one-shot Jobs with no heartbeat or identity
-	// frame, so nothing writes them any more. Kept for schema stability and
-	// still serialized for console display of pre-retirement rows; empty
-	// means "never reported". Do not add new readers.
+	// AgentVersion / LastHeartbeatAt record which executor build last ran on
+	// this target and when (exec-callback status frames, issue #44): the
+	// container self-reports its ldflags build stamp and the hub writes it
+	// here via TargetRepository.RecordExecVersion. "agent" is the column's
+	// historical name; the value is the exec image's SemVer.stamp. Empty
+	// means "no exec has reported yet".
 	AgentVersion    string     `gorm:"size:32" json:"agentVersion,omitempty"`
-	AgentOS         string     `gorm:"size:16" json:"agentOs,omitempty"`
-	AgentArch       string     `gorm:"size:16" json:"agentArch,omitempty"`
-	AgentGoVersion  string     `gorm:"size:32" json:"agentGoVersion,omitempty"`
 	LastHeartbeatAt *time.Time `json:"lastHeartbeatAt,omitempty"`
+
+	// AgentOS / AgentArch / AgentGoVersion are legacy agent-era columns
+	// (retired long-connection model, issue #38): exec Jobs carry no OS/Arch
+	// identity frame, so nothing writes them. Kept for schema stability and
+	// still serialized for console display of pre-retirement rows. Do not add
+	// new readers.
+	AgentOS        string `gorm:"size:16" json:"agentOs,omitempty"`
+	AgentArch      string `gorm:"size:16" json:"agentArch,omitempty"`
+	AgentGoVersion string `gorm:"size:32" json:"agentGoVersion,omitempty"`
 
 	// EnrollToken is a legacy agent-era column (retired enroll flow, issue
 	// #38). No writer remains; the column is kept for schema stability. It is

@@ -15,6 +15,13 @@ type StatusUpdatePayload struct {
 	StartTime            *metav1.Time           `json:"startTime,omitempty"`
 	CompletionTime       *metav1.Time           `json:"completionTime,omitempty"`
 	Tasks                []TaskRunStatusSummary `json:"tasks,omitempty"`
+	// RunnerVersion is the exec binary's build identity (ldflags-injected
+	// main.runnerVersion, SemVer.stamp), self-reported by the container on
+	// every status frame. It is the only version source for the target row:
+	// the hub launches an image tag but cannot know which binary actually
+	// ran, so the container's own report is authoritative. Optional so a
+	// frame without it (old image, unit fixture) still applies.
+	RunnerVersion string `json:"runnerVersion,omitempty"`
 }
 
 // LogChunkPayload is sent Runner -> Hub over MessageLogChunk. Live logs are

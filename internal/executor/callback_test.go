@@ -86,6 +86,44 @@ func TestCallback_StatusFrameIdentityOverwritten(t *testing.T) {
 	require.Equal(t, 1, cleaned, "terminal frame triggers job cleanup")
 }
 
+// Version is the one status field the hub takes as reported: it records
+// which executor build actually ran, keyed by the authenticated run's
+// target (never the frame's claimed targetID).
+func TestCallback_RunnerVersionForwardedToSink(t *testing.T) {
+	runID := uuid.New()
+	targetID := uuid.New()
+	sink := &fakeSink{run: &runmodels.PipelineRun{ID: runID, TargetID: targetID}}
+	h := NewCallbackHandler(sink, nil)
+	var gotTarget uuid.UUID
+	var gotVersion string
+	h.SetExecVersionSink(func(_ context.Context, tg uuid.UUID, v string) { gotTarget, gotVersion = tg, v })
+
+	// Frame with a version: forwarded under the run's target.
+	body := `{"kind":"status","status":{"targetID":"spoofed","pipelineRunName":"x","phase":"Running","runnerVersion":"1.0.0.20261218"}}`
+	w := postFrame(t, h, runID.String(), runID.String(), body, nil)
+	require.Equal(t, http.StatusNoContent, w.Code)
+	require.Equal(t, targetID, gotTarget)
+	require.Equal(t, "1.0.0.20261218", gotVersion)
+
+	// Frame without a version (old image): sink not invoked, value unchanged.
+	gotVersion = ""
+	body = `{"kind":"status","status":{"targetID":"spoofed","pipelineRunName":"x","phase":"Running"}}`
+	w = postFrame(t, h, runID.String(), runID.String(), body, nil)
+	require.Equal(t, http.StatusNoContent, w.Code)
+	require.Empty(t, gotVersion, "empty version must not reach the sink")
+}
+
+// A sink must be optional: handlers built without one still serve frames.
+func TestCallback_NoVersionSinkStillServes(t *testing.T) {
+	runID := uuid.New()
+	sink := &fakeSink{run: &runmodels.PipelineRun{ID: runID, TargetID: uuid.New()}}
+	h := NewCallbackHandler(sink, nil)
+	body := `{"kind":"status","status":{"pipelineRunName":"x","phase":"Running","runnerVersion":"1.0.0"}}`
+	w := postFrame(t, h, runID.String(), runID.String(), body, nil)
+	require.Equal(t, http.StatusNoContent, w.Code)
+	require.Len(t, sink.status, 1)
+}
+
 func TestCallback_TokenMismatchRejected(t *testing.T) {
 	runID := uuid.New()
 	sink := &fakeSink{run: &runmodels.PipelineRun{ID: runID, TargetID: uuid.New()}}

@@ -15,6 +15,7 @@ type StatusUpdatePayload struct {
 	StartTime            *metav1.Time           `json:"startTime,omitempty"`
 	CompletionTime       *metav1.Time           `json:"completionTime,omitempty"`
 	Tasks                []TaskRunStatusSummary `json:"tasks,omitempty"`
+	RunnerVersion        string                 `json:"runnerVersion,omitempty"`
 }
 
 // LogChunkPayload is sent Runner -> Hub over MessageLogChunk. Live logs are

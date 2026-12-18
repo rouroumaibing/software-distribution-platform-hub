@@ -23,8 +23,16 @@ const (
 	envKindVM         = "vm"
 )
 
+// BuildInfo is the exec binary's build identity, injected by cmd/runner from
+// ldflags. Version is reported on every status frame so the hub can record
+// which executor build actually ran on a target.
+type BuildInfo struct {
+	Version string
+	Date    string
+}
+
 // Run executes the dispatch payload and returns the process exit code.
-func Run() int {
+func Run(bi BuildInfo) int {
 	base := os.Getenv("SDP_CALLBACK_BASE")
 	token := os.Getenv("SDP_RUN_TOKEN")
 	runID := os.Getenv("SDP_RUN_ID")
@@ -86,6 +94,7 @@ func Run() int {
 		PipelineRunNamespace: m.Payload.Namespace,
 		Phase:                phase,
 		Message:              msg,
+		RunnerVersion:        bi.Version,
 	}
 	if err := cb.Send(sdpv1alpha1.MessageStatusUpdate, term); err != nil {
 		log.Printf("execmode: terminal report failed: %v", err)

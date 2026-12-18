@@ -691,6 +691,13 @@ func main() {
 	execCallback.SetSegmentDoneHook(func(ctx context.Context, _ uuid.UUID, dispatchJobID uuid.UUID) (bool, error) {
 		return execCleanup.CompleteSegment(ctx, dispatchJobRepo, dispatchJobID)
 	})
+	// Exec version reflux: the container self-reports its build on every
+	// status frame; the target row records what actually ran there.
+	execCallback.SetExecVersionSink(func(ctx context.Context, targetID uuid.UUID, version string) {
+		if verr := targetRepo.RecordExecVersion(targetID, version, time.Now()); verr != nil {
+			applog.Warnf("hub: exec version record for target %s failed: %v", targetID, verr)
+		}
+	})
 	api.POST(strings.TrimPrefix(executor.ExecCallbackPath, "/api/v1"), execCallback.Handle)
 	releaseHandler.RegisterRoutes(api)
 	roleHandler.RegisterRoutes(api)

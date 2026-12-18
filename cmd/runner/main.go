@@ -27,7 +27,6 @@ var (
 )
 
 func main() {
-	_ = runnerVersion // reported via callback identity frames
 	_ = buildDate
-	os.Exit(execmode.Run())
+	os.Exit(execmode.Run(execmode.BuildInfo{Version: runnerVersion, Date: buildDate}))
 }
