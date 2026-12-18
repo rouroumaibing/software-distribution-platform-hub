@@ -57,3 +57,40 @@ func TestSetBuildInfo(t *testing.T) {
 		t.Errorf("build info not reflected in Render():\n%s", out)
 	}
 }
+
+// Every exec counter must be on the scrape even before anything happens:
+// "0" and "absent" carry different meanings to an alert rule.
+func TestRenderAlwaysExposesExecCounters(t *testing.T) {
+	out := Render()
+	for _, name := range execCounters {
+		if !strings.Contains(out, "# TYPE "+name+" counter") {
+			t.Errorf("exec counter %s missing TYPE line", name)
+		}
+		if !strings.Contains(out, "\n"+name+" ") {
+			t.Errorf("exec counter %s missing sample line", name)
+		}
+	}
+}
+
+func TestIncExecCountsAndRejectsUnknown(t *testing.T) {
+	IncExec(ExecLaunchFailures)
+	IncExec(ExecLaunchFailures)
+	IncExec(ApprovalTimeoutRejects)
+	out := Render()
+	if !strings.Contains(out, "\n"+ExecLaunchFailures+" 2\n") {
+		t.Errorf("launch failures not counted twice:\n%s", out)
+	}
+	if !strings.Contains(out, "\n"+ApprovalTimeoutRejects+" 1\n") {
+		t.Errorf("approval timeout not counted once:\n%s", out)
+	}
+	if !strings.Contains(out, "\n"+ExecReapedStale+" 0\n") {
+		t.Errorf("reaped-stale should still read 0:\n%s", out)
+	}
+
+	defer func() {
+		if recover() == nil {
+			t.Fatal("IncExec with an unknown name must panic, not drop the signal silently")
+		}
+	}()
+	IncExec("sdp_hub_not_a_counter")
+}

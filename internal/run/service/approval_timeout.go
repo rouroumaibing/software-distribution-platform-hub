@@ -10,6 +10,7 @@ import (
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
 
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/metrics"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 )
 
@@ -175,6 +176,7 @@ func (s *PipelineRunService) SweepApprovalTimeouts(ctx context.Context, now time
 			continue
 		}
 		closed++
+		metrics.IncExec(metrics.ApprovalTimeoutRejects)
 		applog.Infof("approval-timeout: auto-rejected run %s task %q (timeout=%ds, age=%s)",
 			run.ID, taskName, timeoutSeconds, now.Sub(pa.CreatedAt).Truncate(time.Second))
 	}

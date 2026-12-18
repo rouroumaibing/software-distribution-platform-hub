@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/metrics"
 	runmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 )
 
@@ -169,6 +170,7 @@ func (e *Executor) launch(ctx context.Context, job runmodels.DispatchJob) error 
 // fail marks a launch failure with backoff, retiring the row as dead once
 // its attempt budget is spent.
 func (e *Executor) fail(job runmodels.DispatchJob, cause string) error {
+	metrics.IncExec(metrics.ExecLaunchFailures)
 	if job.Attempts >= maxExecAttempts {
 		err := e.store.MarkDead(job.ID, cause)
 		if err != nil {
@@ -226,6 +228,7 @@ func (e *Executor) ReapTimedOut(ctx context.Context) error {
 		if err := e.store.MarkFailed(job.ID, "execution round lost before confirmation (hub restart or Job timeout)", next); err != nil {
 			applog.Infof("executor: reap mark-failed %s failed: %v", job.ID, err)
 		} else {
+			metrics.IncExec(metrics.ExecReapedStale)
 			applog.Infof("executor: reaped stale dispatching job %s (run %s)", job.ID, job.PipelineRunID)
 		}
 	}

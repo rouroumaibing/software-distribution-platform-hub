@@ -1,11 +1,10 @@
 // Package metrics gives the Hub a Prometheus scraping surface (B-09).
 //
-// The Runner already registers prometheus/client_golang collectors and serves
-// /metrics through controller-runtime's built-in metrics server. The Hub had no
-// metrics endpoint at all, so this package closes that gap. It is a tiny,
-// dependency-free Prometheus text (0.0.4) exporter so we don't have to add a
-// fresh module requirement to the Hub just for request counters — the same
-// scrape job can pick up both Hub and Runner.
+// It is a tiny, dependency-free Prometheus text (0.0.4) exporter so we don't
+// have to add a fresh module requirement to the Hub just for request
+// counters. It exposes the HTTP request counters/latency and a fixed set of
+// exec-path event counters (ExecLaunchFailures / ExecReapedStale /
+// ApprovalTimeoutRejects) that the alert rules in scripts/alerting consume.
 //
 // The exposition format follows
 // https://prometheus.io/docs/instrumenting/exposition_formats/ so any Prometheus
@@ -63,9 +62,41 @@ var (
 	reqDurationSum   atomic.Uint64 // nanoseconds
 	reqDurationCount atomic.Uint64
 	inFlight         atomic.Int64
-
-	// the data source for the RunnerOffline alert (ALERTING-RULES-DESIGN §2).
 )
+
+// Exec-path event counters. Each is a monotonically increasing counter with
+// no labels (the hub runs one executor per active instance; cardinality is
+// not a concern and the alert rules only need a rate). Producers: the
+// executor (launch failures, stale-round reaping) and the run service
+// (approval timeout auto-rejection). Consumers: sdp-alerts.yaml.
+const (
+	// ExecLaunchFailures counts launch attempts that ended in fail(): the
+	// Job never started (token mint, connection resolve or API create).
+	ExecLaunchFailures = "sdp_hub_exec_launch_failures_total"
+	// ExecReapedStale counts dispatch rounds the reaper reclaimed because
+	// the launch path never completed (hub crash / API-server outage).
+	ExecReapedStale = "sdp_hub_exec_reaped_stale_total"
+	// ApprovalTimeoutRejects counts approvals auto-rejected by the timeout
+	// sweep instead of decided by a human.
+	ApprovalTimeoutRejects = "sdp_hub_approval_timeout_rejects_total"
+)
+
+// execCounters is the fixed registry of event counters Render emits: a
+// counter with zero occurrences must still appear on the scrape so absence
+// is unambiguous ("never happened") rather than "metric missing".
+var execCounters = []string{ExecLaunchFailures, ExecReapedStale, ApprovalTimeoutRejects}
+
+// IncExec increments the named exec-path event counter. Unknown names are a
+// programming error and panic so a typo cannot silently drop a signal.
+func IncExec(name string) {
+	for _, known := range execCounters {
+		if known == name {
+			getCounter(name).value.Add(1)
+			return
+		}
+	}
+	panic("metrics: unknown exec counter " + name)
+}
 
 func getCounter(label string) *counter {
 	mu.Lock()
@@ -143,6 +174,12 @@ func Render() string {
 	}
 	sort.Slice(labels, func(i, j int) bool { return labels[i].label < labels[j].label })
 	version, commit, goVersion := buildVersion, buildCommit, buildGoVersion
+	execSnapshot := make(map[string]uint64, len(execCounters))
+	for _, ec := range execCounters {
+		if c, ok := counters[ec]; ok {
+			execSnapshot[ec] = c.value.Load()
+		}
+	}
 	mu.Unlock()
 
 	var b strings.Builder
@@ -164,6 +201,12 @@ func Render() string {
 	b.WriteString("# HELP sdp_hub_in_flight_requests Current in-flight HTTP requests.\n")
 	b.WriteString("# TYPE sdp_hub_in_flight_requests gauge\n")
 	b.WriteString("sdp_hub_in_flight_requests " + strconv.FormatInt(inFlight.Load(), 10) + "\n")
+
+	for _, ec := range execCounters {
+		b.WriteString("# HELP " + ec + " Exec-path event counter (see metrics.go for the event list).\n")
+		b.WriteString("# TYPE " + ec + " counter\n")
+		b.WriteString(ec + " " + strconv.FormatUint(execSnapshot[ec], 10) + "\n")
+	}
 
 	b.WriteString("# HELP sdp_hub_uptime_seconds Process uptime in seconds.\n")
 	b.WriteString("# TYPE sdp_hub_uptime_seconds gauge\n")
