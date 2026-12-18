@@ -15,7 +15,7 @@ import (
 // Config carries the executor's deployment-shaped settings.
 type Config struct {
 	Namespace    string        // hub namespace the Jobs are created in
-	Image        string        // runner image (SDP_JOB_IMAGE_* override chain)
+	Image        string        // exec image (hub env EXEC_IMAGE / chart execImage); required
 	CallbackBase string        // https base URL containers reflux to
 	Batch        int           // max rows scanned per round
 	Concurrency  int           // max concurrently running Jobs per instance

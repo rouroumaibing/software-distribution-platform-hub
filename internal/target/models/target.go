@@ -6,8 +6,9 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 )
 
-// Target is an entry in the multi-vendor, multi-region target registry;
-// a matching runner Agent connects back to the hub for each row here.
+// Target is an entry in the multi-vendor, multi-region target registry. The
+// hub reaches a row's cluster/host directly through the credential behind
+// CredentialRef (access mode kubeconfig/ssh); no agent dials back.
 // EnvType discriminates kubernetes clusters from vm hosts (§9.5/§9.7).
 type Target struct {
 	common.BaseNoSoftDelete
@@ -17,11 +18,13 @@ type Target struct {
 	EnvType string `gorm:"size:16;not null;default:kubernetes" json:"envType"`
 	Status  string `gorm:"size:32;not null;default:offline" json:"status"`
 
-	AgentVersion string `gorm:"size:32" json:"agentVersion,omitempty"`
-	// AgentOS / AgentArch / AgentGoVersion 是 runner 身份帧（agent_info）上报的
-	// 运行事实：探测自 runner 二进制的 runtime.GOOS / runtime.GOARCH /
-	// runtime.Version。事实由 agent 上报、console 只读展示，不接受用户配置——
-	// 空值表示尚未收到身份帧（runner 从未上线或旧版本 runner）。
+	// AgentVersion / AgentOS / AgentArch / AgentGoVersion / LastHeartbeatAt
+	// are legacy agent-era columns (retired long-connection model, issue
+	// #38): the exec path is one-shot Jobs with no heartbeat or identity
+	// frame, so nothing writes them any more. Kept for schema stability and
+	// still serialized for console display of pre-retirement rows; empty
+	// means "never reported". Do not add new readers.
+	AgentVersion    string     `gorm:"size:32" json:"agentVersion,omitempty"`
 	AgentOS         string     `gorm:"size:16" json:"agentOs,omitempty"`
 	AgentArch       string     `gorm:"size:16" json:"agentArch,omitempty"`
 	AgentGoVersion  string     `gorm:"size:32" json:"agentGoVersion,omitempty"`

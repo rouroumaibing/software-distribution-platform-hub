@@ -130,11 +130,11 @@ func (s *PipelineRunService) CancelRun(ctx context.Context, runID uuid.UUID, ope
 	return nil
 }
 
-// RerunTask asks the Runner owning the run to re-run a single task (and, on
-// the Runner, every downstream task that depends on it) without re-dispatching
-// the whole PipelineRun — the surgical counterpart to Redispatch. The Runner
-// half (MessageRerunTask + RerunHandler) was already in place; this wires the
-// Hub side so an operator can actually trigger it (backlog C-07).
+// RerunTask re-runs a single task (and every downstream task that depends on
+// it) without re-dispatching the whole PipelineRun — the surgical
+// counterpart to Redispatch. The executor track reruns by resetting hub task
+// rows and enqueueing one resume segment; no task Job is deleted/rebuilt by
+// hub, the exec body creates a fresh one for every Pending row it sees.
 func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, taskName, operator string) error {
 	if taskName == "" {
 		return fmt.Errorf("rerun needs a task name")

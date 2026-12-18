@@ -8,8 +8,9 @@ import (
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runnerproto"
 )
 
-// TaskRun is the hub-side persisted record of a runner TaskRun CR — one
-// row per DAG node execution. Managed entirely through its parent
+// TaskRun is the hub-side persisted record of one DAG node execution — one
+// row per DAG node per PipelineRun, mirroring the task Job the exec body
+// creates in the target cluster. Managed entirely through its parent
 // PipelineRun's service, no standalone CRUD API.
 type TaskRun struct {
 	ID             uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
@@ -56,10 +57,10 @@ type TaskRun struct {
 func (TaskRun) TableName() string { return "task_runs" }
 
 // TaskRunAttempt is the immutable history snapshot of one generation of a
-// TaskRun. A rerun (delete + recreate of the TaskRun CR) yields a new UID;
+// TaskRun. A rerun re-executes the task, which yields a fresh task-Job UID;
 // when the new generation's first frame lands, the previous generation's
 // last known state is archived here before task_runs is overwritten with the
-// current generation. The live row stays one-per-DAG-node so the six
+// current generation. The live row stays one-per-DAG-node so the
 // GetByRunAndTaskName callers, StageProgress aggregation and the three
 // FKs (approval / pipeline_approval / rollout_run) are untouched.
 type TaskRunAttempt struct {
