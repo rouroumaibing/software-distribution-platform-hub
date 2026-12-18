@@ -87,7 +87,8 @@ resources:
 credentialEncryptionKey: ""
 # Secret 引用变体（生产）：name 非空时经 valueFrom.secretKeyRef 注入，明文 value 不进
 # PodSpec；name 空（默认）= 上方明文 value 通道（dev 兼容）。key 恰须 32 字节
-# （openssl rand -hex 32）。⚠️ 设定后不可换（写过凭据即绑死）——列入部署资产清单
+# （openssl rand -base64 48 | cut -c1-32；不要用 rand -hex 32——那是 64 个字符，
+# codec 按字节长度选 AES 会拒绝）。⚠️ 设定后不可换（写过凭据即绑死）——列入部署资产清单
 # （docs shared/backup-restore.md），升级/重装永不重建该 key。
 credentialEncryptionKeyRef:
   name: ""
