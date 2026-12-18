@@ -33,6 +33,14 @@ type Pipeline struct {
 	// queue = hold the new run as PendingQueue until capacity frees up.
 	ConcurrencyPolicy string `gorm:"size:16;not null;default:allow" json:"concurrencyPolicy"`
 
+	// EnvType is the pipeline's environment scope (kubernetes | vm): the kind
+	// of target every run of this pipeline executes on. It is fixed at
+	// creation and inherited by the editor; a trigger whose selected target
+	// has a different envType is rejected rather than silently ignored. It
+	// decides which task fields are meaningful (vm tasks carry no image /
+	// privileged / releaseConfig — the shell exit code is the outcome).
+	EnvType string `gorm:"size:16;not null;default:kubernetes" json:"envType"`
+
 	// Params is the runtime-parameter declaration (ui-12 §5.3, N-26):
 	// []ParamDecl as JSON. It drives the trigger dialog's form and seeds
 	// defaults in the trigger-time param resolution (run inputs override).
@@ -67,3 +75,15 @@ const (
 	ConcurrencyQueue  = "queue"
 	ConcurrencyForbid = "forbid"
 )
+
+// PipelineEnvType* enumerate the pipeline environment scopes. The values
+// equal targetmodels.EnvType* so a pipeline and its targets compare directly.
+const (
+	PipelineEnvTypeKubernetes = "kubernetes"
+	PipelineEnvTypeVM         = "vm"
+)
+
+// ValidPipelineEnvType reports whether s is a pipeline environment scope.
+func ValidPipelineEnvType(s string) bool {
+	return s == PipelineEnvTypeKubernetes || s == PipelineEnvTypeVM
+}

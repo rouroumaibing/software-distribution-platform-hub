@@ -57,8 +57,27 @@ func (s *PipelineService) Create(p *models.Pipeline) error {
 	if err := normalizeConcurrencyPolicy(p); err != nil {
 		return err
 	}
+	if err := normalizeEnvType(p); err != nil {
+		return err
+	}
 	p.Version = 1
 	return s.repo.Create(p)
+}
+
+// normalizeEnvType validates the pipeline's environment scope. Empty falls
+// back to kubernetes (the only scope that existed before the column did);
+// anything other than the two enum values is a 400.
+func normalizeEnvType(p *models.Pipeline) error {
+	switch p.EnvType {
+	case "":
+		p.EnvType = models.PipelineEnvTypeKubernetes
+	case models.PipelineEnvTypeKubernetes, models.PipelineEnvTypeVM:
+	default:
+		return common.DomainErrorWithReasons(common.KindPipeline, http.StatusBadRequest, 9,
+			"Invalid Environment Type",
+			"envType 必须是 kubernetes / vm 之一")
+	}
+	return nil
 }
 
 // normalizeConcurrencyPolicy validates the O-41 same-pipeline concurrency
@@ -122,6 +141,10 @@ func (s *PipelineService) Update(id uuid.UUID, p *models.Pipeline) error {
 	existing.Kind = p.Kind
 	existing.Description = p.Description
 	existing.Params = p.Params
+	// EnvType is fixed at creation: a pipeline's environment scope decides
+	// which task fields are meaningful, so changing it after tasks exist would
+	// silently re-interpret them. The stored value wins over any PUT payload.
+	p.EnvType = existing.EnvType
 	if err := normalizeConcurrencyPolicy(p); err != nil {
 		return err
 	}

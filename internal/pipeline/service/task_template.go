@@ -2,11 +2,15 @@ package service
 
 import (
 	"errors"
+	"fmt"
+	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/repository"
@@ -50,11 +54,49 @@ func (s *TaskTemplateService) Create(t *models.PipelineTaskTemplate) error {
 	if err := s.stages.EnsureStageExists(t.StageID); err != nil {
 		return err
 	}
+	if err := s.rejectFieldsMaskedByEnvType(t.StageID, t); err != nil {
+		return err
+	}
 	if err := s.repo.Create(t); err != nil {
 		return err
 	}
 	s.publishVersionForStage(t.StageID)
 	return nil
+}
+
+// rejectFieldsMaskedByEnvType refuses task fields that have no meaning on the
+// pipeline's environment kind. A vm task runs a shell over ssh on the target
+// host: there is no container for an image, no pod security context for
+// privileged, and no cluster for a chart/manifest or a canary rollout.
+// Storing them would let a user configure something the runtime silently
+// ignores, so the save is rejected with the field named.
+func (s *TaskTemplateService) rejectFieldsMaskedByEnvType(stageID uuid.UUID, t *models.PipelineTaskTemplate) error {
+	envType, err := s.stages.EnvTypeOf(stageID)
+	if err != nil {
+		return err
+	}
+	if envType != models.PipelineEnvTypeVM {
+		return nil
+	}
+	var masked []string
+	if t.Image != "" {
+		masked = append(masked, "image")
+	}
+	if t.Privileged {
+		masked = append(masked, "privileged")
+	}
+	if len(t.ReleaseConfig) > 0 && string(t.ReleaseConfig) != "null" {
+		masked = append(masked, "releaseConfig")
+	}
+	if len(t.RolloutConfig) > 0 && string(t.RolloutConfig) != "null" {
+		masked = append(masked, "rolloutConfig")
+	}
+	if len(masked) == 0 {
+		return nil
+	}
+	return common.DomainErrorWithReasons(common.KindPipeline, http.StatusBadRequest, 10,
+		"Fields Not Supported On VM Pipeline",
+		fmt.Sprintf("主机（vm）流水线的子任务不支持容器 / 编排字段：%s（命令以 shell 在目标机执行，退出码定成败）", strings.Join(masked, ", ")))
 }
 
 func (s *TaskTemplateService) ListByStage(stageID uuid.UUID) ([]models.PipelineTaskTemplate, error) {
@@ -110,6 +152,9 @@ func (s *TaskTemplateService) Update(id uuid.UUID, t *models.PipelineTaskTemplat
 		t.ApprovalConfig = cur.ApprovalConfig
 	}
 
+	if err := s.rejectFieldsMaskedByEnvType(cur.StageID, t); err != nil {
+		return err
+	}
 	if err := s.repo.Update(t); err != nil {
 		return err
 	}

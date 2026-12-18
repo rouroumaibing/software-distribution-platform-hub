@@ -151,6 +151,25 @@ func (s *StageService) PipelineIDOf(stageID uuid.UUID) (uuid.UUID, error) {
 	return stage.PipelineID, nil
 }
 
+// EnvTypeOf resolves the environment scope of the pipeline owning the stage.
+// Callers use it to decide which task fields are meaningful: a vm pipeline's
+// tasks have no container to run an image in and no cluster to apply a
+// chart to, so those fields must be rejected rather than stored and ignored.
+func (s *StageService) EnvTypeOf(stageID uuid.UUID) (string, error) {
+	pipelineID, err := s.PipelineIDOf(stageID)
+	if err != nil {
+		return "", err
+	}
+	p, err := s.pipelines.GetByID(pipelineID)
+	if err != nil {
+		return "", err
+	}
+	if p.EnvType == "" {
+		return models.PipelineEnvTypeKubernetes, nil
+	}
+	return p.EnvType, nil
+}
+
 // ListByPipeline returns the pipeline's stages ordered by Sequence.
 func (s *StageService) ListByPipeline(pipelineID uuid.UUID) ([]models.PipelineStage, error) {
 	if err := s.ensureLivePipeline(pipelineID); err != nil {

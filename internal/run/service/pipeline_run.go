@@ -41,15 +41,18 @@ func (s *PipelineRunService) Trigger(pipelineID uuid.UUID, req *models.TriggerRe
 	if err != nil {
 		return nil, err
 	}
+	p, err := s.pipelineRepo.GetByID(pipelineID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.assertTargetsMatchEnvType(p.EnvType, []uuid.UUID{targetID}); err != nil {
+		return nil, err
+	}
 	spec, err := s.buildSpec(pipelineID, req)
 	if err != nil {
 		return nil, err
 	}
 	if err := s.enforceProductionApproval(spec, productionGuardTargets(targetID, nil)); err != nil {
-		return nil, err
-	}
-	p, err := s.pipelineRepo.GetByID(pipelineID)
-	if err != nil {
 		return nil, err
 	}
 	ns := req.TargetNamespace
@@ -67,16 +70,47 @@ func (s *PipelineRunService) Trigger(pipelineID uuid.UUID, req *models.TriggerRe
 	return []*models.PipelineRun{run}, nil
 }
 
+// assertTargetsMatchEnvType rejects a trigger whose targets are not the
+// pipeline's environment kind. The pipeline's scope decides which task
+// fields are meaningful (vm tasks have no image / releaseConfig), so a
+// mismatched target would run a task whose configuration was silently
+// ignored — a 400 with the offending target named beats a confusing failure.
+func (s *PipelineRunService) assertTargetsMatchEnvType(envType string, targetIDs []uuid.UUID) error {
+	// Both columns default to kubernetes at the DB layer; treat an empty
+	// value the same way so pre-column fixtures compare correctly.
+	if envType == "" {
+		envType = pipelinemodels.PipelineEnvTypeKubernetes
+	}
+	for _, tid := range targetIDs {
+		tg, err := s.targetSvc.Get(tid)
+		if err != nil {
+			return fmt.Errorf("target %s not found: %w", tid, err)
+		}
+		tgEnv := tg.EnvType
+		if tgEnv == "" {
+			tgEnv = targetmodels.EnvTypeKubernetes
+		}
+		if tgEnv != envType {
+			return common.DomainErrorWithReasons(common.KindRun, http.StatusBadRequest, 1,
+				"Target Environment Type Mismatch",
+				fmt.Sprintf("流水线作用域为 %s，但目标 %q（%s）是 %s 类型", envType, tg.Name, tid, tgEnv))
+		}
+	}
+	return nil
+}
+
 // triggerFanout creates one independent PipelineRun per target environment.
 // Each environment keeps the 1:1 run↔target invariant, so all existing status
 // / TaskRun logic works unchanged. Targets only need to EXIST (not be
 // online): the durable dispatch queue delivers each run once its Runner
 // reconnects, so a momentarily-offline environment never fails the trigger.
 func (s *PipelineRunService) triggerFanout(pipelineID uuid.UUID, req *models.TriggerRequest) ([]*models.PipelineRun, error) {
-	for _, tid := range req.TargetIDs {
-		if _, err := s.targetSvc.Get(tid); err != nil {
-			return nil, fmt.Errorf("target %s not found: %w", tid, err)
-		}
+	p, err := s.pipelineRepo.GetByID(pipelineID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.assertTargetsMatchEnvType(p.EnvType, req.TargetIDs); err != nil {
+		return nil, err
 	}
 
 	spec, err := s.buildSpec(pipelineID, req)
@@ -85,10 +119,6 @@ func (s *PipelineRunService) triggerFanout(pipelineID uuid.UUID, req *models.Tri
 	}
 	// 生产强审批（B-11）：**先**判定再建任何 run —— 拒绝时不能留下半个 fan-out。
 	if err := s.enforceProductionApproval(spec, productionGuardTargets(uuid.Nil, req.TargetIDs)); err != nil {
-		return nil, err
-	}
-	p, err := s.pipelineRepo.GetByID(pipelineID)
-	if err != nil {
 		return nil, err
 	}
 	ns := req.TargetNamespace
