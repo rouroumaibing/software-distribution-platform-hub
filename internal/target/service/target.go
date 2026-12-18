@@ -38,16 +38,11 @@ func (s *TargetService) Update(id uuid.UUID, tg *models.Target) error {
 	// Server-owned columns are outside the console's edit contract: a PUT
 	// payload never carries them, so the row-wide save below would write their
 	// zero values over the stored ones — wiping the stored liveness facts
-	// (exec-reported version / heartbeat) and legacy agent columns. Restoring
-	// them from the stored row keeps the whole save server-authoritative.
+	// (exec-reported version / heartbeat). Restoring them from the stored row
+	// keeps the whole save server-authoritative.
 	tg.Status = existing.Status
 	tg.AgentVersion = existing.AgentVersion
-	tg.AgentOS = existing.AgentOS
-	tg.AgentArch = existing.AgentArch
-	tg.AgentGoVersion = existing.AgentGoVersion
 	tg.LastHeartbeatAt = existing.LastHeartbeatAt
-	tg.EnrollToken = existing.EnrollToken
-	tg.EnrollTokenExpireAt = existing.EnrollTokenExpireAt
 	if err := validateAccessMode(tg); err != nil {
 		return err
 	}

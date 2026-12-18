@@ -14,9 +14,6 @@
 package canary
 
 import (
-	"fmt"
-	"strconv"
-	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -265,29 +262,4 @@ func healthInterval(spec runnerapi.RolloutSpec) time.Duration {
 		return 30 * time.Second
 	}
 	return time.Duration(spec.HealthCheck.IntervalSeconds) * time.Second
-}
-
-// PauseStartAnnotation is the compatibility key for the legacy timed-pause
-// clock ("<stepIndex>|<RFC3339>"), retained for migration parity with the
-// runner engine.
-const PauseStartAnnotation = "sdp.io/pause-start"
-
-func FormatPauseStart(stepIndex int32, t time.Time) string {
-	return fmt.Sprintf("%d|%s", stepIndex, t.UTC().Format(time.RFC3339))
-}
-
-func ParsePauseStart(s string) (stepIndex int32, startedAt time.Time, ok bool) {
-	idx, ts, found := strings.Cut(s, "|")
-	if !found {
-		return 0, time.Time{}, false
-	}
-	n, err := strconv.Atoi(idx)
-	if err != nil {
-		return 0, time.Time{}, false
-	}
-	t, err := time.Parse(time.RFC3339, ts)
-	if err != nil {
-		return 0, time.Time{}, false
-	}
-	return int32(n), t, true
 }

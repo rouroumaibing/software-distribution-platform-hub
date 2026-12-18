@@ -13,23 +13,6 @@ import (
 // Property tests with a deterministic generator; no external dependency.
 // Ported from runner/pkg/canary to lock hub/runtime decision parity (S1).
 
-func TestPauseStartRoundTrip(t *testing.T) {
-	r := rand.New(rand.NewSource(20261121))
-	for i := 0; i < 600; i++ {
-		idx := int32(r.Intn(1000))
-		sec := int64(r.Intn(1_700_000_000))
-		moment := time.Unix(sec, 0).UTC().Truncate(time.Second)
-		s := FormatPauseStart(idx, moment)
-		gotIdx, gotTime, ok := ParsePauseStart(s)
-		if !ok {
-			t.Fatalf("parse failed for %q", s)
-		}
-		if gotIdx != idx || !gotTime.Equal(moment) {
-			t.Fatalf("round-trip mismatch: idx=%d/%d time=%v/%v", idx, gotIdx, moment, gotTime)
-		}
-	}
-}
-
 func TestWeightReplicasInvariants(t *testing.T) {
 	r := rand.New(rand.NewSource(20261122))
 	for i := 0; i < 600; i++ {

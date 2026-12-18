@@ -137,15 +137,11 @@ type PipelineApprovalStore interface {
 }
 
 // terminalRunPhases is the absorbing set for status reflux: once a run sits in
-// one of these phases no further frame may rewrite its row. "Error" and the
-// legacy "Canceled" spelling are included so rows written by older builds are
-// protected too.
+// one of these phases no further frame may rewrite its row.
 var terminalRunPhases = []string{
 	string(runnerapi.PipelineRunSucceeded),
 	string(runnerapi.PipelineRunFailed),
 	string(runnerapi.PipelineRunCancelled),
-	"Error",
-	"Canceled",
 }
 
 // statusFrameStore is the optional capability that writes status reflux

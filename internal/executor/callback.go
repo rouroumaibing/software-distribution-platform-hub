@@ -205,7 +205,7 @@ func (h *CallbackHandler) Handle(c *gin.Context) {
 func isExecTerminal(p runnerapi.PipelineRunPhase) bool {
 	switch p {
 	case runnerapi.PipelineRunSucceeded, runnerapi.PipelineRunFailed,
-		runnerapi.PipelineRunCancelled, "Error", "Canceled":
+		runnerapi.PipelineRunCancelled:
 		return true
 	}
 	return false

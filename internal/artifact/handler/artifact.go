@@ -186,14 +186,14 @@ type UploadURLRequest struct {
 	Key string `json:"key" binding:"required"`
 	// RunID (optional) scopes the signing: the key must be declared by this
 	// run's produces/consumes (runner-auth.md §4). A per-run token carries
-	// its own runID — the body field is then redundant. Legacy callers
-	// without either fall back to the deprecated global declared-set bridge.
+	// its own runID — the body field is then redundant. Without either the
+	// service rejects the request 403 (no run identity, fail-closed).
 	RunID string `json:"runId,omitempty"`
 }
 
 // resolveRunScope implements the runner-auth.md §4 identity precedence:
 // per-run token wins (its runID is authoritative), then an explicit body
-// runId, then nil (deprecated global bridge inside the service).
+// runId, then nil (the service answers 403 — there is no run-less fallback).
 func resolveRunScope(c *gin.Context, req *UploadURLRequest) (*uuid.UUID, error) {
 	if rt := middleware.CurrentRunToken(c); rt != nil {
 		id, err := uuid.Parse(rt.RunID)

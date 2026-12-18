@@ -27,21 +27,6 @@ type Target struct {
 	AgentVersion    string     `gorm:"size:32" json:"agentVersion,omitempty"`
 	LastHeartbeatAt *time.Time `json:"lastHeartbeatAt,omitempty"`
 
-	// AgentOS / AgentArch / AgentGoVersion are legacy agent-era columns
-	// (retired long-connection model, issue #38): exec Jobs carry no OS/Arch
-	// identity frame, so nothing writes them. Kept for schema stability and
-	// still serialized for console display of pre-retirement rows. Do not add
-	// new readers.
-	AgentOS        string `gorm:"size:16" json:"agentOs,omitempty"`
-	AgentArch      string `gorm:"size:16" json:"agentArch,omitempty"`
-	AgentGoVersion string `gorm:"size:32" json:"agentGoVersion,omitempty"`
-
-	// EnrollToken is a legacy agent-era column (retired enroll flow, issue
-	// #38). No writer remains; the column is kept for schema stability. It is
-	// never serialized to the client.
-	EnrollToken         *string    `gorm:"size:128" json:"-"`
-	EnrollTokenExpireAt *time.Time `json:"-"`
-
 	// AccessMode is how the hub/console manages this target (O-40, F2.1 统一
 	// 纳管面). kubeconfig / ssh = 经 credentialRef 引用的凭据直连，Agent 不在场。
 	// The retired agent channel must not be re-derived by omission: the column

@@ -100,6 +100,38 @@ func (s *stubApprovalStore) ListCenter(view, subject string, limit int) ([]model
 	return nil, nil
 }
 
+// ClaimDecision mirrors the real store's CAS: only a still-Pending row can be
+// claimed, so the sweep takes the same path it takes in production.
+func (s *stubApprovalStore) ClaimDecision(id uuid.UUID, status, approver, comment string, decidedAt time.Time) (int64, error) {
+	for i := range s.pending {
+		if s.pending[i].ID != id {
+			continue
+		}
+		if s.pending[i].Status != "Pending" {
+			return 0, nil
+		}
+		s.pending[i].Status = status
+		s.pending[i].Approver = approver
+		s.pending[i].DecisionComment = comment
+		d := decidedAt
+		s.pending[i].DecidedAt = &d
+		s.updated = append(s.updated, s.pending[i])
+		return 1, nil
+	}
+	return 0, nil
+}
+
+func (s *stubApprovalStore) ReleaseAutoClaim(id uuid.UUID, autoApprover string) error {
+	for i := range s.pending {
+		if s.pending[i].ID == id && s.pending[i].Approver == autoApprover {
+			s.pending[i].Status = "Pending"
+			s.pending[i].Approver = ""
+			s.pending[i].DecidedAt = nil
+		}
+	}
+	return nil
+}
+
 type stubTaskRunStore struct {
 	taskName string
 	taskID   uuid.UUID

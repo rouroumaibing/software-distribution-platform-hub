@@ -137,28 +137,20 @@ func (s *PipelineRunService) SweepApprovalTimeouts(ctx context.Context, now time
 		}
 
 		claim, canClaim := s.approvalRepo.(approvalClaimStore)
-		if canClaim {
-			rows, cerr := claim.ClaimDecision(pa.ID, "Cancelled", AutoTimeoutApprover,
-				"auto-closed: approval timed out without a decision", now)
-			if cerr != nil {
-				applog.Warnf("approval-timeout: claim failed for approval %s: %v", pa.ID, cerr)
-				continue
-			}
-			if rows == 0 {
-				continue // 人工决定先到：该行归人工决定所有
-			}
-		} else {
-			// Legacy store without the claim capability: record then enqueue
-			// (the legacy race window stays, but no writer here corrupts data).
-			decidedAt := now
-			pa.Status = "Cancelled"
-			pa.Approver = AutoTimeoutApprover
-			pa.DecidedAt = &decidedAt
-			pa.DecisionComment = "auto-closed: approval timed out without a decision"
-			if uerr := s.approvalRepo.Update(&pa); uerr != nil {
-				applog.Warnf("approval-timeout: failed to record timeout for approval %s: %v", pa.ID, uerr)
-				continue
-			}
+		if !canClaim {
+			// Every production store implements the claim; a store without it
+			// cannot take part in the timeout sweep at all.
+			applog.Warnf("approval-timeout: approval store %T cannot claim decisions; sweep skipped", s.approvalRepo)
+			return 0, nil
+		}
+		rows, cerr := claim.ClaimDecision(pa.ID, "Cancelled", AutoTimeoutApprover,
+			"auto-closed: approval timed out without a decision", now)
+		if cerr != nil {
+			applog.Warnf("approval-timeout: claim failed for approval %s: %v", pa.ID, cerr)
+			continue
+		}
+		if rows == 0 {
+			continue // 人工决定先到：该行归人工决定所有
 		}
 
 		// The hub is the state machine: the claim above already stamped a
@@ -168,10 +160,8 @@ func (s *PipelineRunService) SweepApprovalTimeouts(ctx context.Context, now time
 		// retries.
 		if aerr := s.advance(ctx, run.ID); aerr != nil {
 			applog.Warnf("approval-timeout: hub advance failed for run %s task %q: %v", run.ID, taskName, aerr)
-			if canClaim {
-				if rerr := claim.ReleaseAutoClaim(pa.ID, AutoTimeoutApprover); rerr != nil {
-					applog.Warnf("approval-timeout: claim release failed for approval %s: %v", pa.ID, rerr)
-				}
+			if rerr := claim.ReleaseAutoClaim(pa.ID, AutoTimeoutApprover); rerr != nil {
+				applog.Warnf("approval-timeout: claim release failed for approval %s: %v", pa.ID, rerr)
 			}
 			continue
 		}

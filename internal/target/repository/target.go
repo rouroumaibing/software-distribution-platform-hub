@@ -41,7 +41,3 @@ func (r *TargetRepository) RecordExecVersion(id uuid.UUID, version string, at ti
 	}
 	return r.DB.Model(&models.Target{}).Where("id = ?", id).Updates(updates).Error
 }
-
-// Legacy agent-era columns (group-level enroll token) remain on the row for
-// schema stability (AutoMigrate is add-only); no writer remains since the
-// enroll flow retired with the outbound-reflux channel (issue #38).

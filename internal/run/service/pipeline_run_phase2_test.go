@@ -77,7 +77,7 @@ func (f *fakePipelineRunStore) FindAll(p common.Pagination, phase string, compon
 func (f *fakePipelineRunStore) FindTimedOut(now time.Time) ([]models.PipelineRun, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	terminal := map[string]bool{"Succeeded": true, "Failed": true, "Error": true, "Cancelled": true, "Canceled": true}
+	terminal := map[string]bool{"Succeeded": true, "Failed": true, "Cancelled": true}
 	var out []models.PipelineRun
 	for _, r := range f.runs {
 		if r.TimeoutSeconds <= 0 {

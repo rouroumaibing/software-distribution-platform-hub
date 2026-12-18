@@ -35,7 +35,8 @@ type Artifact struct {
 	// outstanding — the row is kept only so the GC can retry).
 	CleanupState string `gorm:"size:32;not null;default:active" json:"cleanupState,omitempty"`
 	// UploadStatus: two-phase upload lifecycle (uploading → ready). Default
-	// ready so legacy rows stay downloadable without migration backfill.
+	// ready: a row registered outside the streaming upload path (e.g. a
+	// presign-registered artifact) is complete the moment it is created.
 	UploadStatus string    `gorm:"size:16;not null;default:ready;index" json:"uploadStatus,omitempty"`
 	CreatedAt    time.Time `json:"createdAt"`
 
@@ -86,7 +87,7 @@ const (
 	// flight). Rows stuck here past the GC's stale threshold are removed.
 	UploadStatusUploading = "uploading"
 	// UploadStatusReady: the object is fully stored and checksummed. The
-	// column default so legacy rows (registered via PresignUpload flows)
-	// are downloadable without migration backfill.
+	// column default, so a row registered outside the streaming upload path
+	// (PresignUpload flows) is downloadable from creation.
 	UploadStatusReady = "ready"
 )
