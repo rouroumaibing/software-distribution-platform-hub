@@ -47,6 +47,11 @@ spec:
             # 即启动 Fatal（cmd/hub/main.go executor 装配段）。build/runner/build.sh 构建。
             - name: EXEC_IMAGE
               value: {{ required "execImage is required (exec is the only execution channel)" .Values.execImage | quote }}
+            # exec Job 的创建名字空间。hub 以 .Values.namespace 为唯一真源（与
+            # ConfigMap/Role/RoleBinding 一致）；不注入则 driver 以空 ns 读
+            # ConfigMap → 集群范围请求 → Role 不覆盖 → 403，所有 launch 失败。
+            - name: EXEC_NAMESPACE
+              value: {{ required "namespace is required (exec Jobs, their RBAC and the job template live in it)" .Values.namespace | quote }}
             # 鉴权（OIDC，恒开 + fail-closed）：与 console chart 的 auth.* 同源（values.yaml 的 auth 段）。
             # 两键必填（required）：缺任一 helm install 即失败；issuer 须与 console 的一字不差。
             - name: KEYCLOAK_ISSUER
@@ -80,11 +85,18 @@ spec:
             # 生产用公共 CA，留空即不渲染（也不影响 Go 默认池）。
             - name: SSL_CERT_FILE
               value: /etc/sdp-ca/ca.crt
+            # exec Job 回调信任锚：hub 把这份 CA 写进每个 exec Job 的 conn Secret
+            # （ca.crt），execmode 以它校验 https 回调。不设置则 ca.crt 为空，exec pod
+            # 退回系统 CA 池，对自签网关必报 x509: unknown authority。
+            - name: EXEC_CA_FILE
+              value: /etc/sdp-ca/ca.crt
             {{- end }}
             # 凭据加密（DATA-MODEL §9.7）：32 字节 AES-256 密钥；空 => 明文落库（dev）。
             # ⚠️ 用某密钥写过凭据后换密钥即无法解密——设定后不可换。Secret 引用变体
             # （生产）：credentialEncryptionKeyRef.name 非空时经 Secret 注入，key 恰须
-            # 32 字节（openssl rand -hex 32），设定后永不重建（部署资产清单）。
+            # 32 字节（openssl rand -base64 48 | cut -c1-32 —— 不要用 hex：hex 32 字节
+            # 是 64 个字符，codec 按原始字节长度选 AES，64 会让每次加密失败），
+            # 设定后永不重建（部署资产清单）。
             - name: CREDENTIAL_ENCRYPTION_KEY
               {{- if .Values.credentialEncryptionKeyRef.name }}
               valueFrom:

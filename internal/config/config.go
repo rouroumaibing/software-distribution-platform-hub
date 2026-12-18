@@ -44,8 +44,9 @@ type Config struct {
 	// D-S5-1: exec is the ONLY execution channel; there is no WS agent track
 	// and no enable switch. ExecImage is required at startup (missing = fatal).
 	ExecImage string
-	// ExecNamespace is the hub namespace Jobs are created in; empty falls
-	// back to the pod's own namespace (KUBERNETES_NAMESPACE) then "default".
+	// ExecNamespace is the hub namespace Jobs are created in. It must name the
+	// namespace that also holds the exec Role and the job-template ConfigMap;
+	// an empty value is a fatal misconfiguration (see cmd/hub/main.go).
 	ExecNamespace string
 	// ExecCallbackBase is the https base URL containers reflux to
 	// (scheme + host [+ path prefix]); the full URL is

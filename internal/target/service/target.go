@@ -23,7 +23,19 @@ func (s *TargetService) Create(tg *models.Target) error {
 	if err := validateAccessMode(tg); err != nil {
 		return err
 	}
+	prepareNewTarget(tg)
 	return s.repo.Create(tg)
+}
+
+// prepareNewTarget sets the server-owned columns a freshly registered target
+// starts with. A new target is dispatchable: there is no agent channel in the
+// exec model, so nothing later flips a target to online — liveness is the
+// operator-managed status field (see run/service.targetDispatchable), and
+// the act of registering the target is the operator's statement that it is
+// reachable. The column default ("offline") only covers rows inserted outside
+// this path.
+func prepareNewTarget(tg *models.Target) {
+	tg.Status = models.TargetStatusOnline
 }
 func (s *TargetService) Get(id uuid.UUID) (*models.Target, error) { return s.repo.GetByID(id) }
 func (s *TargetService) List(p common.Pagination) ([]models.Target, int64, error) {

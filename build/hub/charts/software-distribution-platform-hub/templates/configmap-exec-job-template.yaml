@@ -17,6 +17,8 @@ executor 始终接管、模板写了也会被改写的字段（写了冲突值�
   - 名为 conn 的卷与挂载                    目标连接材料 Secret，executor 所有
 
 本模板的默认内容与 hub 内置默认形状一致；删除本 ConfigMap 等价于使用内置默认。
+默认形状会带上与 hub Deployment 同源的 hostAliases（auth.resolveHostIp 非空时），
+exec pod 才能解析回调域名；自定义 templateOverride 时需自行保留这一点。
 execJob.templateOverride 非空时整体替换 template 键（进阶用法：完整自定义 Job 清单）。
 */ -}}
 apiVersion: v1
@@ -61,5 +63,14 @@ data:
 {{- if .Values.execJob.tolerations }}
           tolerations:
 {{ toYaml .Values.execJob.tolerations | indent 12 }}
+{{- end }}
+{{- /* exec pod 回调 hub（ExecCallbackBase = publicUrl）要能解析网关域名；hub Deployment
+       靠同一段 hostAliases，Job 模板必须同源，否则无集群 DNS 的环境里 exec pod 把
+       域名解析到 127.0.0.1、终态回报全部失败。 */ -}}
+{{- if .Values.auth.resolveHostIp }}
+          hostAliases:
+            - ip: {{ .Values.auth.resolveHostIp | quote }}
+              hostnames:
+                - {{ .Values.gatewayRoute.hostname | quote }}
 {{- end }}
 {{- end }}

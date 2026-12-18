@@ -416,6 +416,13 @@ func main() {
 	if cfg.ExecImage == "" {
 		applog.Fatalf("hub: EXEC_IMAGE is required (exec is the only execution channel)")
 	}
+	// The Job template ConfigMap and the exec Role are namespaced resources
+	// in the hub namespace; an empty namespace makes the driver issue
+	// cluster-scoped reads that the Role never covers, so every launch fails
+	// with 403 at runtime. Refuse to start instead.
+	if cfg.ExecNamespace == "" {
+		applog.Fatalf("hub: EXEC_NAMESPACE is required (exec Jobs, their RBAC and the job template live in one namespace)")
+	}
 	driver, derr := executor.NewK8sDriver(cfg.ExecNamespace)
 	if derr != nil {
 		applog.Fatalf("hub: in-cluster identity required for the executor: %v", derr)

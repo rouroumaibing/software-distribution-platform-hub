@@ -23,6 +23,7 @@ import (
 
 	"github.com/google/uuid"
 
+	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/config"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/executor"
 
@@ -48,9 +49,19 @@ func newExecConnResolver(cfg *config.Config, targets *targetsvc.TargetService, e
 	credRepo *credrepo.CredentialRepository, runs *runrepo.PipelineRunRepository) *execConnResolver {
 	r := &execConnResolver{targets: targets, envRepo: envRepo, credRepo: credRepo, runs: runs}
 	if cfg.ExecCAFile != "" {
-		if b, err := os.ReadFile(cfg.ExecCAFile); err == nil {
-			r.caContent = b
+		b, err := os.ReadFile(cfg.ExecCAFile)
+		if err != nil {
+			// Fail loud at startup rather than per Job: with an empty CA the
+			// exec pod falls back to the system pool and every https callback
+			// to a self-signed gateway dies with x509: unknown authority.
+			applog.Fatalf("hub: EXEC_CA_FILE %s unreadable: %v", cfg.ExecCAFile, err)
 		}
+		if len(b) == 0 {
+			applog.Fatalf("hub: EXEC_CA_FILE %s is empty", cfg.ExecCAFile)
+		}
+		r.caContent = b
+	} else {
+		applog.Warnf("hub: EXEC_CA_FILE not set — exec Jobs will get an empty ca.crt and trust only the system CA pool for callbacks")
 	}
 	return r
 }
