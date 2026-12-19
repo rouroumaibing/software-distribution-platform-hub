@@ -187,3 +187,31 @@ func TestComponentListMatching_ExcludesExpiredGrants(t *testing.T) {
 		t.Fatalf("V1 遗留 user_id 分支仍在生成（该列已随 D3 删除）:\n%s", sql)
 	}
 }
+
+// 路径不是匹配键：ListMatching 的 group 分支只认 KC 组 id，显示路径
+// （"/admin" 这类以 / 开头）会被 GroupIDs 整体丢弃、group 分支不生成。
+// 调用方若误传 CurrentGroups（显示路径）而非 AuthzGroups（组 id），
+// 组授权将静默解析为空 —— 编译通过、查询不报错、角色列表为 null。
+// 本测试钉住这一契约面，让误用在 repository 层即可被看见。
+func TestPlatformListMatching_PathsAloneNeverBuildGroupBranch(t *testing.T) {
+	rec, gdb := openDryRun(t)
+	repo := NewPlatformRoleBindingRepository(gdb)
+
+	if _, err := repo.ListMatching(nil, "sub-1", []string{"/admin"}); err != nil {
+		t.Fatalf("ListMatching: %v", err)
+	}
+	sql := rec.joined()
+	if strings.Contains(sql, "subject_kc_id") {
+		t.Fatalf("纯路径输入不得生成 group 分支（路径不是匹配键）:\n%s", sql)
+	}
+
+	// 对照：同一调用换成 KC 组 id，group 分支必须出现。
+	rec2, gdb2 := openDryRun(t)
+	repo2 := NewPlatformRoleBindingRepository(gdb2)
+	if _, err := repo2.ListMatching(nil, "sub-1", []string{"kc-admin-id"}); err != nil {
+		t.Fatalf("ListMatching: %v", err)
+	}
+	if sql2 := rec2.joined(); !strings.Contains(sql2, "subject_kc_id IN") {
+		t.Fatalf("KC 组 id 输入必须生成 subject_kc_id IN 分支:\n%s", sql2)
+	}
+}

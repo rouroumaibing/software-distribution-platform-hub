@@ -46,10 +46,13 @@ func (h *UserInfoHandler) Get(c *gin.Context) {
 		common.Fail(c, http.StatusUnauthorized, common.ErrUnauthorized)
 		return
 	}
-	groups := middleware.CurrentGroups(c)
-
-	// Active, global platform bindings (orgID nil) for this subject/groups.
-	bindings, err := h.platformBindRepo.ListMatching(nil, subject, groups)
+	// Bindings are id-keyed: ListMatching keeps only the KC group ids and
+	// matches subject_kc_id against them. CurrentGroups returns display paths
+	// ("/admin"), which the id filter drops, so group grants never resolve;
+	// the authorization view (AuthzGroups) carries the ids the rows key on.
+	// The two views serve different consumers and must not be collapsed:
+	// ids for binding lookup, paths for the display-facing response.
+	bindings, err := h.platformBindRepo.ListMatching(nil, subject, middleware.AuthzGroups(c))
 	if err != nil {
 		common.Fail(c, http.StatusInternalServerError, err)
 		return
@@ -74,7 +77,7 @@ func (h *UserInfoHandler) Get(c *gin.Context) {
 	common.OK(c, userInfoResponse{
 		Subject:   subject,
 		Username:  middleware.CurrentPreferredUsername(c),
-		Groups:    groups,
+		Groups:    middleware.CurrentGroups(c),
 		Orgs:      middleware.CurrentOrgs(c),
 		OrgAdmins: middleware.CurrentOrgAdmins(c),
 		Roles:     roles,
