@@ -152,6 +152,13 @@ func RefreshIfNeeded(
 }
 
 func mustMarshal(v []string) string {
+	return MarshalStrings(v)
+}
+
+// MarshalStrings encodes a string slice for the groups / group_ids columns.
+// An unencodable value yields the empty string, which the decoders read as
+// "no membership" rather than failing the caller.
+func MarshalStrings(v []string) string {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return ""

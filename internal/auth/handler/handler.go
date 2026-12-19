@@ -16,6 +16,7 @@
 package handler
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -319,10 +320,39 @@ func (h *AuthHandler) establishSession(c *gin.Context, g *keycloak.GrantResult) 
 		KCToken:   g.AccessToken,
 		ExpiresAt: time.Now().Add(session.CookieMaxAge),
 	}
+	// Resolve the id half of the membership view up front. Bindings are
+	// id-keyed, so a session with empty group_ids carries none of its group
+	// grants; leaving it to the per-request refresh opens a window (the first
+	// request, or the whole session if KC is unreachable and the refresh
+	// fails open) where a user acts with fewer permissions than they hold.
+	// Resolution is best-effort: on failure the row is created without ids
+	// and the per-request refresh still backfills it.
+	paths, ids := h.resolveMembership(c.Request.Context(), claims.Subject, claims.Groups)
+	if len(ids) > 0 {
+		idsJSON, _ := json.Marshal(ids)
+		s.GroupIDs = string(idsJSON)
+		s.Groups = session.MarshalStrings(paths)
+		s.GroupsCheckedAt = time.Now()
+	}
 	if err := h.sessions.Create(c.Request.Context(), s); err != nil {
 		return fmt.Errorf("auth: create session: %w", err)
 	}
 	return session.SetCookie(c.Writer, s.ID, h.secureCookie)
+}
+
+// resolveMembership turns the token's direct group paths into the full
+// inherited view (ancestor-expanded paths plus KC group ids). It falls back
+// to the token paths with no ids when the directory is unavailable.
+func (h *AuthHandler) resolveMembership(ctx context.Context, subject string, tokenGroups []string) (paths, ids []string) {
+	direct, err := h.kc.GetUserGroups(ctx, subject)
+	if err != nil {
+		return tokenGroups, nil
+	}
+	index, err := h.kc.GroupIndex(ctx)
+	if err != nil {
+		return tokenGroups, nil
+	}
+	return keycloak.ExpandMembership(direct, index)
 }
 
 // --- PKCE + verifier store ---
