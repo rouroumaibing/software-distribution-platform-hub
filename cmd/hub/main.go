@@ -826,6 +826,10 @@ func main() {
 	scoped.GET("/me/tokens", patHandler.List)
 	scoped.POST("/me/tokens", patHandler.Create)
 	scoped.DELETE("/me/tokens/:id", patHandler.Revoke)
+	// 个人信息：已认证用户改自己的姓名 / 邮箱，由 hub 代理写回 Keycloak（身份真源，
+	// hub 不存用户表）。主体 = token sub；与 /me/tokens 同属「用户自态」，无净新增权限动作。
+	profileHandler := permhandler.NewProfileHandler(permissionsvc.NewProfileService(kcAdmin))
+	scoped.PUT("/me/profile", profileHandler.Update)
 	scoped.POST("/pipelines/:id/runs", wrap(middleware.ResourcePipeline, "id", permmodels.ActionPipelineTrigger, pipelineRunHandler.Trigger)...)
 	scoped.GET("/pipelines/:id/runs", wrap(middleware.ResourcePipeline, "id", permmodels.ActionComponentRead, pipelineRunHandler.ListByPipeline)...)
 	// 全局运行列表（运行中心）：跨 pipeline 巡视，支持 ?phase= 过滤。

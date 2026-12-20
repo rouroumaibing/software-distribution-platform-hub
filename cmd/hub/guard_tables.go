@@ -79,6 +79,8 @@ func guardedRoutes(coord *coordination.Coordinator) []middleware.RouteKey {
 		{Method: http.MethodPut, Path: "/api/v1/notifications/subscription"},
 		{Method: http.MethodPost, Path: "/api/v1/me/tokens"},
 		{Method: http.MethodDelete, Path: "/api/v1/me/tokens/:id"},
+		// 个人信息：已认证用户改自己的姓名 / 邮箱（主体 = token sub，body 不带 user id）。
+		{Method: http.MethodPut, Path: "/api/v1/me/profile"},
 		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/runs"},
 		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/runs/:runId/tasks/:taskName/decision"},
 		{Method: http.MethodPost, Path: "/api/v1/runs/:id/tasks/:name/rollout"},

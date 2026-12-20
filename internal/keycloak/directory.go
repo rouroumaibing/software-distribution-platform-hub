@@ -261,6 +261,64 @@ func (c *Client) UpdateUser(ctx context.Context, id string, in UserPatch) error 
 	return mapAdminStatus(status, nil)
 }
 
+// UpdateUserProfile writes firstName / lastName / email while preserving every
+// other field of the KC user representation — most importantly `attributes`,
+// which is where org_admin (L2) membership lives.
+//
+// Keycloak's PUT /users/{id} is a **full replacement**: any top-level field
+// absent from the body is wiped. A plain UpdateUser({Email}) would therefore
+// silently strip the user's attributes and with them their org-admin grants.
+// Read-merge-write is the only safe shape: fetch the current representation,
+// overlay the three profile fields, PUT the merged result back.
+//
+// `in` nil fields are left at their current values.
+func (c *Client) UpdateUserProfile(ctx context.Context, id string, in UserPatch) error {
+	if id == "" {
+		return fmt.Errorf("keycloak: user id is required")
+	}
+	// Read the full current representation. Only the fields we must round-trip
+	// are typed; everything else KC returns is not something this call touches.
+	var cur struct {
+		Username        string              `json:"username"`
+		Email           string              `json:"email"`
+		FirstName       string              `json:"firstName"`
+		LastName        string              `json:"lastName"`
+		Enabled         bool                `json:"enabled"`
+		EmailVerified   bool                `json:"emailVerified"`
+		Attributes      map[string][]string `json:"attributes"`
+		RequiredActions []string            `json:"requiredActions"`
+	}
+	status, _, err := c.adminCall(ctx, http.MethodGet, "/users/"+url.PathEscape(id), nil, &cur)
+	if err != nil {
+		return err
+	}
+	if err := mapAdminStatus(status, nil); err != nil {
+		return err
+	}
+	if in.Email != nil {
+		cur.Email = *in.Email
+	}
+	if in.FirstName != nil {
+		cur.FirstName = *in.FirstName
+	}
+	if in.LastName != nil {
+		cur.LastName = *in.LastName
+	}
+	// Nil object/array → send explicit empty: since the whole representation is
+	// being PUT, omission is the one thing that would be read as "clear".
+	if cur.Attributes == nil {
+		cur.Attributes = map[string][]string{}
+	}
+	if cur.RequiredActions == nil {
+		cur.RequiredActions = []string{}
+	}
+	status, _, err = c.adminCall(ctx, http.MethodPut, "/users/"+url.PathEscape(id), cur, nil)
+	if err != nil {
+		return err
+	}
+	return mapAdminStatus(status, nil)
+}
+
 func (c *Client) ResetPassword(ctx context.Context, id, password string, temporary bool) error {
 	if id == "" || password == "" {
 		return fmt.Errorf("keycloak: user id and password are required")

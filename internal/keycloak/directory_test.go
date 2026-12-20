@@ -22,6 +22,10 @@ type fakeDirectory struct {
 	members      map[string]map[string]bool
 	seq          int
 	conflictUser bool // POST /users returns 409
+	// strictReplace 让 PUT /users/{id} 按真实 Keycloak 的语义工作：**整体替换**，
+	// 请求体里没出现的顶层字段会被清空。默认 false（merge）以保持既有用例行为不变；
+	// UpdateUserProfile 的测试必须把它打开——否则 attributes 被清空这个缺陷永远测不出来。
+	strictReplace bool
 }
 
 func newFakeDirectory() *fakeDirectory {
@@ -38,6 +42,18 @@ func (f *fakeDirectory) handler() http.Handler {
 		case strings.HasSuffix(r.URL.Path, "/protocol/openid-connect/token"):
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(tokenResp{AccessToken: "test-token", ExpiresIn: 300})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/users/u-"):
+			// 单个用户读取（GET /users/{id}）：UpdateUserProfile 的 read-merge-write 依赖它。
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			id := strings.TrimPrefix(r.URL.Path, "/admin/realms/sdp/users/")
+			rep, ok := f.users[id]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(rep)
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/users"):
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -94,8 +110,14 @@ func (f *fakeDirectory) handler() http.Handler {
 			}
 			var rep map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&rep)
-			for k, v := range rep {
-				f.users[id][k] = v
+			if f.strictReplace {
+				// 真实 Keycloak：PUT 是整体替换。保留 id（KC 自管，不在 body 里）。
+				rep["id"] = f.users[id]["id"]
+				f.users[id] = rep
+			} else {
+				for k, v := range rep {
+					f.users[id][k] = v
+				}
 			}
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/groups"):
@@ -342,6 +364,76 @@ func TestUpdateUser_AndResetPassword(t *testing.T) {
 	}
 	if err := c.UpdateUser(context.Background(), "u-999", UserPatch{Enabled: &enabled}); err != ErrNotFound {
 		t.Fatalf("expected ErrNotFound for update on missing user, got %v", err)
+	}
+}
+
+// TestUpdateUserProfile_PreservesAttributesUnderStrictReplace 是 /me/profile 的
+// 核心安全断言。真实 Keycloak 的 PUT /users/{id} 是整体替换：朴素 UpdateUser({Email})
+// 会把不在 body 里的 attributes 清掉，而 attributes 正是 org_admin（L2）的载体——
+// 用户改一次邮箱就会丢组织管理员权限。
+//
+// 测试在 strictReplace fake 上同时断言两件事：
+//  1. UpdateUserProfile 保住 attributes（修复有效）；
+//  2. 朴素 UpdateUser 在同一 fake 上会清空 attributes（校验器真能抓住缺陷，
+//     不是假绿——如果 fake 退回 merge 语义，第 2 条立刻红）。
+func TestUpdateUserProfile_PreservesAttributesUnderStrictReplace(t *testing.T) {
+	f := newFakeDirectory()
+	f.strictReplace = true
+	c, srv := newDirectoryClient(f)
+	defer srv.Close()
+
+	id, err := c.CreateUser(context.Background(), NewUser{Username: "erin", Enabled: true})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	// 模拟 org provisioning 写入的 org_admin 载体属性。
+	f.mu.Lock()
+	f.users[id]["attributes"] = map[string]any{"org_admin": []any{"team-a"}}
+	f.mu.Unlock()
+
+	email := "erin@corp.com"
+	first := "Erin"
+	if err := c.UpdateUserProfile(context.Background(), id, UserPatch{Email: &email, FirstName: &first}); err != nil {
+		t.Fatalf("UpdateUserProfile: %v", err)
+	}
+	f.mu.Lock()
+	gotAttrs, hasAttrs := f.users[id]["attributes"].(map[string]any)
+	gotEmail := f.users[id]["email"]
+	gotFirst := f.users[id]["firstName"]
+	enabled, okEnabled := f.users[id]["enabled"].(bool)
+	f.mu.Unlock()
+	if !hasAttrs {
+		t.Fatalf("UpdateUserProfile wiped attributes (full-replacement PUT must round-trip them)")
+	}
+	if orgs, _ := gotAttrs["org_admin"].([]any); len(orgs) != 1 || orgs[0] != "team-a" {
+		t.Fatalf("org_admin attribute lost: %+v", gotAttrs)
+	}
+	if gotEmail != email || gotFirst != first {
+		t.Fatalf("profile fields not written: email=%v firstName=%v", gotEmail, gotFirst)
+	}
+	if !okEnabled || !enabled {
+		t.Fatalf("UpdateUserProfile must round-trip enabled=true, got %v", f.users[id]["enabled"])
+	}
+
+	// 对照：同一 fake 上朴素 UpdateUser 必然清空 attributes —— 证明校验器有牙齿。
+	id2, _ := c.CreateUser(context.Background(), NewUser{Username: "frank", Enabled: true})
+	f.mu.Lock()
+	f.users[id2]["attributes"] = map[string]any{"org_admin": []any{"team-b"}}
+	f.mu.Unlock()
+	newEmail := "frank@corp.com"
+	if err := c.UpdateUser(context.Background(), id2, UserPatch{Email: &newEmail}); err != nil {
+		t.Fatalf("UpdateUser (control): %v", err)
+	}
+	f.mu.Lock()
+	_, stillThere := f.users[id2]["attributes"]
+	f.mu.Unlock()
+	if stillThere {
+		t.Fatalf("control failed: plain UpdateUser unexpectedly preserved attributes — strictReplace fake is not modelling real Keycloak, the guard above is a false green")
+	}
+
+	// 404 映射
+	if err := c.UpdateUserProfile(context.Background(), "u-999", UserPatch{Email: &email}); err != ErrNotFound {
+		t.Fatalf("expected ErrNotFound for profile update on missing user, got %v", err)
 	}
 }
 
