@@ -112,9 +112,21 @@ func runTargetTask(ctx context.Context, clientset kubernetes.Interface, builder 
 	}()
 	// A rerun segment reuses the deterministic name; clear the old Job first
 	// so a completed predecessor cannot be mistaken for this attempt.
-	_ = clientset.BatchV1().Jobs(ns).Delete(ctx, job.Name, metav1.DeleteOptions{})
+	if err := clientset.BatchV1().Jobs(ns).Delete(ctx, job.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		if apierrors.IsForbidden(err) {
+			// Without delete the Create below collides with the old Job and
+			// fails as AlreadyExists, which hides the real cause.
+			summary.failIfPending(task.Name, describeForbidden(err, ns, "jobs.batch", "delete").Error())
+			reportTaskFrame(p, summary, cb, task.Name)
+			return
+		}
+		// A transient failure is not fatal — Create below reports its own
+		// outcome — but leave a trace so a later AlreadyExists can be
+		// traced back to it.
+		log.Printf("execmode: delete stale task job %s/%s: %v", ns, job.Name, err)
+	}
 	if _, err := clientset.BatchV1().Jobs(ns).Create(ctx, job, metav1.CreateOptions{}); err != nil {
-		summary.failIfPending(task.Name, fmt.Sprintf("create task job: %v", err))
+		summary.failIfPending(task.Name, fmt.Sprintf("create task job: %v", describeForbidden(err, ns, "jobs.batch", "create")))
 		reportTaskFrame(p, summary, cb, task.Name)
 		return
 	}
@@ -236,6 +248,23 @@ func sanitizeName(s string) string {
 	return out
 }
 
+// describeForbidden turns an API-server Forbidden into a message that names
+// the credential's identity, the namespace and the verb it lacks. The raw
+// server text ("configmaps "sdp-hub-ca" is forbidden: ... cannot get
+// resource ...") reads like a hub defect; the exec Job acts as whatever
+// identity the user-supplied kubeconfig carries, so the fix is on the
+// credential, not in hub. Non-forbidden errors pass through unchanged.
+func describeForbidden(err error, ns, resource, verb string) error {
+	if !apierrors.IsForbidden(err) {
+		return err
+	}
+	// The server's own text carries the subject and the API group, which
+	// is exactly what the target cluster's administrator needs to see.
+	return fmt.Errorf(
+		"credential identity lacks %s on %s in namespace %q — the target kubeconfig's identity (not hub) must be granted this permission by the target cluster's administrator: %w",
+		verb, resource, ns, err)
+}
+
 func ensureHubCAConfigMap(ctx context.Context, clientset kubernetes.Interface, ns, bundle string) error {
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: jobbuild.HubCAConfigMapName, Namespace: ns},
@@ -243,12 +272,14 @@ func ensureHubCAConfigMap(ctx context.Context, clientset kubernetes.Interface, n
 	}
 	_, err := clientset.CoreV1().ConfigMaps(ns).Get(ctx, jobbuild.HubCAConfigMapName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
+		// Get answered NotFound, so get is permitted; only create can be
+		// what the identity lacks here.
 		_, err = clientset.CoreV1().ConfigMaps(ns).Create(ctx, cm, metav1.CreateOptions{})
-		return err
+		return describeForbidden(err, ns, "configmaps", "create")
 	}
 	if err != nil {
-		return err
+		return describeForbidden(err, ns, "configmaps", "get")
 	}
 	_, err = clientset.CoreV1().ConfigMaps(ns).Update(ctx, cm, metav1.UpdateOptions{})
-	return err
+	return describeForbidden(err, ns, "configmaps", "update")
 }
