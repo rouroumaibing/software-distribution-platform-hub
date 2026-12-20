@@ -33,6 +33,11 @@ type VariableGroup struct {
 
 func (VariableGroup) TableName() string { return "variable_groups" }
 
+// GetID exposes the primary key to common.EchoCreated / RegisterCRUD, which
+// re-read the persisted row after a write. Models embedding Base get this for
+// free; VariableGroup carries a bare ID column, so it declares it explicitly.
+func (v VariableGroup) GetID() uuid.UUID { return v.ID }
+
 // VariableEntry is one key/value pair inside a VariableGroup body.
 type VariableEntry struct {
 	Key         string `json:"key"`

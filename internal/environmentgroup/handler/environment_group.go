@@ -44,7 +44,7 @@ func (h *EnvironmentGroupHandler) ListByComponent(c *gin.Context) {
 	p := common.ParsePagination(c)
 	items, total, err := h.svc.ListByComponent(componentID, p)
 	if err != nil {
-		common.Fail(c, http.StatusInternalServerError, err)
+		common.AbortWithError(c, err)
 		return
 	}
 	common.OKPaged(c, items, total, p)
@@ -74,13 +74,13 @@ func (h *EnvironmentGroupHandler) Create(c *gin.Context) {
 		common.AbortWithError(c, err)
 		return
 	}
-	common.Created(c, in)
+	common.EchoCreated(c, h.svc, &in)
 }
 
 func (h *EnvironmentGroupHandler) Update(c *gin.Context) {
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
-		common.Fail(c, http.StatusBadRequest, err)
+		common.AbortWithError(c, common.ErrBadRequest.WithError(err))
 		return
 	}
 	var in models.EnvironmentGroup
@@ -92,7 +92,7 @@ func (h *EnvironmentGroupHandler) Update(c *gin.Context) {
 		common.AbortWithError(c, err)
 		return
 	}
-	common.OK(c, in)
+	common.EchoUpdated(c, h.svc, id, &in)
 }
 
 func (h *EnvironmentGroupHandler) Delete(c *gin.Context) {

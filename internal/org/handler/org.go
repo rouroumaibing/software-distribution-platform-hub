@@ -48,7 +48,7 @@ func (h *OrgHandler) Create(c *gin.Context) {
 		common.AbortWithError(c, err)
 		return
 	}
-	common.Created(c, in)
+	common.EchoCreated(c, h.svc, &in)
 }
 
 func (h *OrgHandler) Get(c *gin.Context) {
@@ -80,7 +80,7 @@ func (h *OrgHandler) Update(c *gin.Context) {
 		common.AbortWithError(c, err)
 		return
 	}
-	common.OK(c, in)
+	common.EchoUpdated(c, h.svc, id, &in)
 }
 
 func (h *OrgHandler) Delete(c *gin.Context) {
@@ -100,7 +100,7 @@ func (h *OrgHandler) List(c *gin.Context) {
 	p := common.ParsePagination(c)
 	items, total, err := h.svc.List(p)
 	if err != nil {
-		common.Fail(c, http.StatusInternalServerError, err)
+		common.AbortWithError(c, err)
 		return
 	}
 	common.OKPaged(c, items, total, p)

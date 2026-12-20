@@ -79,8 +79,13 @@ func (h *ComponentConfigHandler) Upsert(c *gin.Context) {
 		changedBy = &sub
 	}
 	if err := h.svc.Upsert(&in, changedBy); err != nil {
-		common.Fail(c, http.StatusInternalServerError, err)
+		common.AbortWithError(c, err)
 		return
+	}
+	// secret 行不回吐明文：与 List 的掩码规则一致（Upsert 的 sentinel 语义
+	// 已在 service 层把掩码回传解析回原值，回显前须重新掩掉）。
+	if in.IsSecret {
+		in.Value = service.SecretMaskValue
 	}
 	common.OK(c, in)
 }

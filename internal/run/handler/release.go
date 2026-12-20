@@ -61,10 +61,10 @@ func (h *ReleaseHandler) Create(c *gin.Context) {
 		return
 	}
 	if err := h.svc.Create(&in); err != nil {
-		common.Fail(c, http.StatusInternalServerError, err)
+		common.AbortWithError(c, err)
 		return
 	}
-	common.Created(c, in)
+	common.EchoCreated(c, h.svc, &in)
 }
 
 func (h *ReleaseHandler) List(c *gin.Context) {

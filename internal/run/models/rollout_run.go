@@ -9,6 +9,11 @@ import (
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
 )
 
+// GetID exposes the primary key to common.EchoCreated, which re-reads the
+// persisted row after a write. Models embedding Base get this for free;
+// RolloutRun carries a bare ID column, so it declares it explicitly.
+func (r RolloutRun) GetID() uuid.UUID { return r.ID }
+
 // RolloutRun records progressive-delivery history for a Deploy-type
 // TaskRun, so the console can show how canary weight moved over time.
 type RolloutRun struct {

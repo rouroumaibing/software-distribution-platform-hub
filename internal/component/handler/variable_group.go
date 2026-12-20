@@ -65,10 +65,10 @@ func (h *VariableGroupHandler) Create(c *gin.Context) {
 	}
 	by, _ := middleware.CurrentSubject(c)
 	if err := h.svc.Create(&in, by); err != nil {
-		common.Fail(c, http.StatusInternalServerError, err)
+		common.AbortWithError(c, err)
 		return
 	}
-	common.OK(c, in)
+	common.EchoCreated(c, h.svc, &in)
 }
 
 func (h *VariableGroupHandler) Update(c *gin.Context) {
@@ -84,10 +84,10 @@ func (h *VariableGroupHandler) Update(c *gin.Context) {
 	}
 	in.ID = id
 	if err := h.svc.Update(&in); err != nil {
-		common.Fail(c, http.StatusInternalServerError, err)
+		common.AbortWithError(c, err)
 		return
 	}
-	common.OK(c, in)
+	common.EchoUpdated(c, h.svc, id, &in)
 }
 
 func (h *VariableGroupHandler) Delete(c *gin.Context) {

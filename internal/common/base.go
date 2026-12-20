@@ -25,6 +25,11 @@ type Base struct {
 	DeletedAt gorm.DeletedAt `gorm:"index" json:"-"`
 }
 
+// GetID lets generic handlers read the primary key off any model that embeds
+// Base, without reflection. RegisterCRUD uses it to re-read the persisted row
+// after a write.
+func (b Base) GetID() uuid.UUID { return b.ID }
+
 // BaseNoSoftDelete is embedded by tables without soft delete: targets,
 // environments, environment_groups, service_trees, and every run history
 // table. These are hard-deleted, so a table here that can be orphaned by a
@@ -35,3 +40,6 @@ type BaseNoSoftDelete struct {
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
+
+// GetID mirrors Base.GetID for models that embed BaseNoSoftDelete.
+func (b BaseNoSoftDelete) GetID() uuid.UUID { return b.ID }

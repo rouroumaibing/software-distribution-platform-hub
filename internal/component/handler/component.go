@@ -50,10 +50,10 @@ func (h *ComponentHandler) Create(c *gin.Context) {
 		}
 	}
 	if err := h.svc.Create(&in); err != nil {
-		common.Fail(c, http.StatusInternalServerError, err)
+		common.AbortWithError(c, err)
 		return
 	}
-	common.Created(c, in)
+	common.EchoCreated(c, h.svc, &in)
 }
 
 func (h *ComponentHandler) Get(c *gin.Context) {
@@ -82,10 +82,10 @@ func (h *ComponentHandler) Update(c *gin.Context) {
 		return
 	}
 	if err := h.svc.Update(id, &in); err != nil {
-		common.Fail(c, http.StatusInternalServerError, err)
+		common.AbortWithError(c, err)
 		return
 	}
-	common.OK(c, in)
+	common.EchoUpdated(c, h.svc, id, &in)
 }
 
 func (h *ComponentHandler) Delete(c *gin.Context) {
