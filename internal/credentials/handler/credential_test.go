@@ -131,3 +131,32 @@ users:
 		t.Fatalf("非 loopback server 不应有 warning，得到 %v", res.Warnings)
 	}
 }
+
+// client-go parses the server URL case-insensitively and accepts http as
+// well as https; a trailing dot on localhost is the FQDN spelling of the
+// same name. Every spelling must be recognised, otherwise a kubeconfig
+// that will fail in-pod slips through with no warning.
+func TestParseKubeconfig_LoopbackSpellingVariants(t *testing.T) {
+	cases := []struct {
+		name   string
+		server string
+		want   bool
+	}{
+		{"http scheme", "http://127.0.0.1:6443", true},
+		{"uppercase host", "https://LOCALHOST:6443", true},
+		{"localhost trailing dot", "https://localhost.:6443", true},
+		{"ipv6 loopback", "https://[::1]:6443", true},
+		{"no port", "https://localhost", true},
+		{"non-loopback", "https://10.0.0.1:6443", false},
+		{"loopback-looking suffix", "https://notlocalhost:6443", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := "apiVersion: v1\nkind: Config\nclusters:\n- name: c1\n  cluster:\n    server: " + tc.server + "\nusers:\n- name: u1\n  user:\n    token: abc\n"
+			res := parseKubeconfig(raw)
+			if got := len(res.Warnings) > 0; got != tc.want {
+				t.Errorf("server %q: warning=%v, want %v (warnings=%v)", tc.server, got, tc.want, res.Warnings)
+			}
+		})
+	}
+}

@@ -137,7 +137,10 @@ var (
 	// API call gets a non-JSON reply and client-go fails with "couldn't get
 	// version/kind". Not an error: kind and other in-pod setups legitimately
 	// use it, so this is surfaced as a warning for the operator to judge.
-	reServerLoopback = regexp.MustCompile(`^https://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?/?$`)
+	// Scheme is http-or-https and host is case-insensitive because client-go
+	// parses the server URL that way; a trailing dot on localhost is a FQDN
+	// spelling of the same name.
+	reServerLoopback = regexp.MustCompile(`(?i)^https?://(127\.0\.0\.1|localhost\.?|\[::1\])(:\d+)?/?$`)
 )
 
 func parseKubeconfig(raw string) KubeParseResult {
