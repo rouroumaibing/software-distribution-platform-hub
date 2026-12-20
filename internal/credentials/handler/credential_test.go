@@ -82,3 +82,52 @@ func TestParseKubeconfig_MissingClustersReported(t *testing.T) {
 		t.Errorf("expected missing-clusters error, got %v", res.Errors)
 	}
 }
+
+// A loopback server address parses fine but is unreachable from inside the
+// exec Job (127.0.0.1 is the pod itself). The parser must surface this as a
+// warning — not an error, because kind and other in-pod setups legitimately
+// use it — so the operator sees the risk before a pipeline run fails with
+// "couldn't get version/kind".
+func TestParseKubeconfig_LoopbackServerWarns(t *testing.T) {
+	raw := `apiVersion: v1
+kind: Config
+clusters:
+- name: c1
+  cluster:
+    server: https://127.0.0.1:50043
+users:
+- name: u1
+  user:
+    token: abc
+`
+	res := parseKubeconfig(raw)
+	if len(res.Warnings) == 0 {
+		t.Fatalf("loopback server 应产生 warning，得到 none; errors=%v", res.Errors)
+	}
+	if !strings.Contains(res.Warnings[0], "loopback") {
+		t.Fatalf("warning 应说明 loopback 风险，得到 %q", res.Warnings[0])
+	}
+	for _, e := range res.Errors {
+		if strings.Contains(e, "loopback") {
+			t.Fatalf("loopback 不应进 errors（会阻断合法 kind 场景），得到 %q", e)
+		}
+	}
+}
+
+func TestParseKubeconfig_NonLoopbackServerHasNoWarning(t *testing.T) {
+	raw := `apiVersion: v1
+kind: Config
+clusters:
+- name: c1
+  cluster:
+    server: https://kubernetes.default.svc
+users:
+- name: u1
+  user:
+    token: abc
+`
+	res := parseKubeconfig(raw)
+	if len(res.Warnings) != 0 {
+		t.Fatalf("非 loopback server 不应有 warning，得到 %v", res.Warnings)
+	}
+}

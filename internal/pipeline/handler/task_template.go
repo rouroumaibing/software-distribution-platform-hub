@@ -42,7 +42,12 @@ func (h *TaskTemplateHandler) Create(c *gin.Context) {
 		common.AbortWithError(c, err)
 		return
 	}
-	common.Created(c, in)
+	created, err := h.svc.Get(in.ID)
+	if err != nil {
+		common.AbortWithError(c, err)
+		return
+	}
+	common.Created(c, created)
 }
 
 func (h *TaskTemplateHandler) List(c *gin.Context) {
@@ -74,7 +79,12 @@ func (h *TaskTemplateHandler) Update(c *gin.Context) {
 		common.AbortWithError(c, err)
 		return
 	}
-	common.OK(c, in)
+	updated, err := h.svc.Get(id)
+	if err != nil {
+		common.AbortWithError(c, err)
+		return
+	}
+	common.OK(c, updated)
 }
 
 func (h *TaskTemplateHandler) Delete(c *gin.Context) {

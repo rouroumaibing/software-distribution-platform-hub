@@ -123,6 +123,17 @@ func (s *TaskTemplateService) ListByStage(stageID uuid.UUID) ([]models.PipelineT
 	return s.repo.ListByStageID(stageID)
 }
 
+// Get returns the stored row so handlers can echo the persisted state after a
+// write instead of the bound request body (which carries a zero ID and
+// whatever the client sent, not what the database kept).
+func (s *TaskTemplateService) Get(id uuid.UUID) (*models.PipelineTaskTemplate, error) {
+	var t models.PipelineTaskTemplate
+	if err := s.repo.DB.First(&t, "id = ?", id).Error; err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
 // Update 走的是 Save 全字段更新，而前端任务编辑器只提交它管理的字段
 // （Build 任务不会带 scriptArgs / retryPolicy / stageId）。这里：
 //  1. 未提交的 NOT NULL JSON 列用库里的现值补齐，避免写 NULL 触发 23502；

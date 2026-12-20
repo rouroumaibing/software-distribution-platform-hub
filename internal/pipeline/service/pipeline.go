@@ -143,7 +143,14 @@ func (s *PipelineService) Update(id uuid.UUID, p *models.Pipeline) error {
 	existing.Params = p.Params
 	// EnvType is fixed at creation: a pipeline's environment scope decides
 	// which task fields are meaningful, so changing it after tasks exist would
-	// silently re-interpret them. The stored value wins over any PUT payload.
+	// silently re-interpret them. A PUT that carries a different value is a
+	// client mistake and must be rejected, not silently dropped; an omitted
+	// (empty) value keeps the stored one.
+	if p.EnvType != "" && p.EnvType != existing.EnvType {
+		return common.DomainErrorWithReasons(common.KindPipeline, http.StatusBadRequest, 12,
+			"EnvType Is Immutable",
+			fmt.Sprintf("envType 创建后不可修改：当前为 %q，收到 %q；如需变更请新建流水线", existing.EnvType, p.EnvType))
+	}
 	p.EnvType = existing.EnvType
 	if err := normalizeConcurrencyPolicy(p); err != nil {
 		return err

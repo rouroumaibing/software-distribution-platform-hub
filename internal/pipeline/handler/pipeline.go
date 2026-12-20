@@ -50,10 +50,15 @@ func (h *PipelineHandler) Create(c *gin.Context) {
 		in.CreatedBy = createdBy
 	}
 	if err := h.svc.Create(&in); err != nil {
-		common.Fail(c, http.StatusInternalServerError, err)
+		common.AbortWithError(c, err)
 		return
 	}
-	common.Created(c, in)
+	created, err := h.svc.Get(in.ID)
+	if err != nil {
+		common.AbortWithError(c, err)
+		return
+	}
+	common.Created(c, created)
 }
 
 func (h *PipelineHandler) Get(c *gin.Context) {
@@ -82,10 +87,15 @@ func (h *PipelineHandler) Update(c *gin.Context) {
 		return
 	}
 	if err := h.svc.Update(id, &in); err != nil {
-		common.Fail(c, http.StatusInternalServerError, err)
+		common.AbortWithError(c, err)
 		return
 	}
-	common.OK(c, in)
+	updated, err := h.svc.Get(id)
+	if err != nil {
+		common.AbortWithError(c, err)
+		return
+	}
+	common.OK(c, updated)
 }
 
 func (h *PipelineHandler) Delete(c *gin.Context) {
