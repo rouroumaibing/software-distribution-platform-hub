@@ -131,3 +131,49 @@ func TestEnsureHubCAConfigMap_CreateThenUpdate(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "ca-2", cm.Data[jobbuild.HubCAKey])
 }
+
+// A kubeconfig server line may embed basic-auth credentials. The run
+// message is persisted and rendered in the console, so the password must
+// not travel with it.
+func TestRedactHostStripsUserInfo(t *testing.T) {
+	cases := map[string]string{
+		"https://user:secret@10.0.0.5:6443": "https://user:xxxxx@10.0.0.5:6443",
+		"https://10.0.0.5:6443":             "https://10.0.0.5:6443",
+		"https://kubernetes.default.svc":    "https://kubernetes.default.svc",
+		"://not a url":                      "://not a url",
+	}
+	for in, want := range cases {
+		if got := redactHost(in); got != want {
+			t.Errorf("redactHost(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// The first call to the target API server decides between two messages:
+// a permission problem keeps describeForbidden's guidance; anything else
+// is a reachability failure and must say so, naming the (redacted)
+// server and the namespace.
+func TestDescribeTargetFailure(t *testing.T) {
+	forbidden := apierrors.NewForbidden(corev1.Resource("configmaps"), "sdp-hub-ca", errors.New("denied"))
+	msg := describeTargetFailure(forbidden, "https://10.0.0.5:6443", "sdp-run").Error()
+	if !strings.Contains(msg, "credential identity lacks") {
+		t.Errorf("Forbidden must keep permission guidance, got %q", msg)
+	}
+	if strings.Contains(msg, "cannot reach") {
+		t.Errorf("Forbidden must not be reported as unreachable, got %q", msg)
+	}
+
+	refused := errors.New("dial tcp 10.0.0.5:6443: connection refused")
+	msg = describeTargetFailure(refused, "https://user:secret@10.0.0.5:6443", "sdp-run").Error()
+	for _, want := range []string{"cannot reach target environment", `user:xxxxx@10.0.0.5:6443`, `"sdp-run"`, "connection refused"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("reachability failure must contain %q, got %q", want, msg)
+		}
+	}
+	if strings.Contains(msg, "secret") {
+		t.Errorf("password leaked into run message: %q", msg)
+	}
+	if !errors.Is(describeTargetFailure(refused, "h", "n"), refused) {
+		t.Errorf("original error must stay wrapped")
+	}
+}

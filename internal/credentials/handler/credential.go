@@ -114,10 +114,6 @@ type KubeParseResult struct {
 	CurrentContext   string   `json:"currentContext"`
 	DefaultNamespace string   `json:"defaultNamespace"`
 	Errors           []string `json:"errors"`
-	// Warnings are non-blocking: the kubeconfig is structurally valid but has
-	// a property that will break a specific deployment topology. The console
-	// surfaces them so the operator can decide; the server still accepts it.
-	Warnings []string `json:"warnings"`
 }
 
 var (
@@ -131,20 +127,10 @@ var (
 	reCurrentCtx  = regexp.MustCompile(`(?m)^\s*current-context:\s*["']?([^\s"']+)["']?`)
 	reNamespace   = regexp.MustCompile(`(?m)^\s*namespace:\s*["']?([^\s"']+)["']?`)
 	reHasClusters = regexp.MustCompile(`(?m)^\s*clusters:`) // multiline: "clusters:" may appear anywhere at line start
-	// reServerLoopback matches server addresses that resolve to the caller's
-	// own loopback interface. Such a kubeconfig works from an operator's laptop
-	// but not from the exec Job, where 127.0.0.1 is the pod itself — the first
-	// API call gets a non-JSON reply and client-go fails with "couldn't get
-	// version/kind". Not an error: kind and other in-pod setups legitimately
-	// use it, so this is surfaced as a warning for the operator to judge.
-	// Scheme is http-or-https and host is case-insensitive because client-go
-	// parses the server URL that way; a trailing dot on localhost is a FQDN
-	// spelling of the same name.
-	reServerLoopback = regexp.MustCompile(`(?i)^https?://(127\.0\.0\.1|localhost\.?|\[::1\])(:\d+)?/?$`)
 )
 
 func parseKubeconfig(raw string) KubeParseResult {
-	res := KubeParseResult{Errors: []string{}, Warnings: []string{}}
+	res := KubeParseResult{Errors: []string{}}
 	if !reHasClusters.MatchString(raw) {
 		res.Errors = append(res.Errors, "不是合法 kubeconfig：缺少 clusters 段")
 	}
@@ -177,9 +163,6 @@ func parseKubeconfig(raw string) KubeParseResult {
 	}
 	if res.AuthMethod == "none" {
 		res.Errors = append(res.Errors, "未找到可用认证材料（token / client-certificate-data / username+password 至少其一）")
-	}
-	if reServerLoopback.MatchString(res.Server) {
-		res.Warnings = append(res.Warnings, "server 指向 loopback 地址：宿主机可用，但 exec 容器内 127.0.0.1 是 pod 自身、连不到 kube-apiserver；若该凭据用于容器内执行，请改用集群内可达的 API server 地址")
 	}
 	return res
 }

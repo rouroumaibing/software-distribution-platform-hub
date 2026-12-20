@@ -83,80 +83,29 @@ func TestParseKubeconfig_MissingClustersReported(t *testing.T) {
 	}
 }
 
-// A loopback server address parses fine but is unreachable from inside the
-// exec Job (127.0.0.1 is the pod itself). The parser must surface this as a
-// warning — not an error, because kind and other in-pod setups legitimately
-// use it — so the operator sees the risk before a pipeline run fails with
-// "couldn't get version/kind".
-func TestParseKubeconfig_LoopbackServerWarns(t *testing.T) {
+// parse-kubeconfig judges structure only. The target environment is the
+// customer's responsibility: a server address that is reachable from
+// wherever the task runs is for the customer to ensure, and an
+// unreachable one surfaces at run time as a plain connection failure. The
+// parser must not second-guess the address by topology (loopback, private
+// range, hostname shape) — that was once tried and removed.
+func TestParseKubeconfig_DoesNotJudgeServerReachability(t *testing.T) {
 	raw := `apiVersion: v1
 kind: Config
 clusters:
 - name: c1
   cluster:
-    server: https://127.0.0.1:50043
+    server: https://127.0.0.1:6443
 users:
 - name: u1
   user:
     token: abc
 `
 	res := parseKubeconfig(raw)
-	if len(res.Warnings) == 0 {
-		t.Fatalf("loopback server 应产生 warning，得到 none; errors=%v", res.Errors)
+	if len(res.Errors) != 0 {
+		t.Errorf("structurally valid kubeconfig must produce no errors, got %v", res.Errors)
 	}
-	if !strings.Contains(res.Warnings[0], "loopback") {
-		t.Fatalf("warning 应说明 loopback 风险，得到 %q", res.Warnings[0])
-	}
-	for _, e := range res.Errors {
-		if strings.Contains(e, "loopback") {
-			t.Fatalf("loopback 不应进 errors（会阻断合法 kind 场景），得到 %q", e)
-		}
-	}
-}
-
-func TestParseKubeconfig_NonLoopbackServerHasNoWarning(t *testing.T) {
-	raw := `apiVersion: v1
-kind: Config
-clusters:
-- name: c1
-  cluster:
-    server: https://kubernetes.default.svc
-users:
-- name: u1
-  user:
-    token: abc
-`
-	res := parseKubeconfig(raw)
-	if len(res.Warnings) != 0 {
-		t.Fatalf("非 loopback server 不应有 warning，得到 %v", res.Warnings)
-	}
-}
-
-// client-go parses the server URL case-insensitively and accepts http as
-// well as https; a trailing dot on localhost is the FQDN spelling of the
-// same name. Every spelling must be recognised, otherwise a kubeconfig
-// that will fail in-pod slips through with no warning.
-func TestParseKubeconfig_LoopbackSpellingVariants(t *testing.T) {
-	cases := []struct {
-		name   string
-		server string
-		want   bool
-	}{
-		{"http scheme", "http://127.0.0.1:6443", true},
-		{"uppercase host", "https://LOCALHOST:6443", true},
-		{"localhost trailing dot", "https://localhost.:6443", true},
-		{"ipv6 loopback", "https://[::1]:6443", true},
-		{"no port", "https://localhost", true},
-		{"non-loopback", "https://10.0.0.1:6443", false},
-		{"loopback-looking suffix", "https://notlocalhost:6443", false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			raw := "apiVersion: v1\nkind: Config\nclusters:\n- name: c1\n  cluster:\n    server: " + tc.server + "\nusers:\n- name: u1\n  user:\n    token: abc\n"
-			res := parseKubeconfig(raw)
-			if got := len(res.Warnings) > 0; got != tc.want {
-				t.Errorf("server %q: warning=%v, want %v (warnings=%v)", tc.server, got, tc.want, res.Warnings)
-			}
-		})
+	if res.Server != "https://127.0.0.1:6443" {
+		t.Errorf("server echoed = %q, want the address as written", res.Server)
 	}
 }

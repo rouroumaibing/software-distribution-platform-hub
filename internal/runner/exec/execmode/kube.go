@@ -11,6 +11,7 @@ import (
 	"embed"
 	"fmt"
 	"log"
+	"net/url"
 	"strings"
 	"time"
 
@@ -65,7 +66,7 @@ func runKubernetes(ctx context.Context, m *connMaterial, cb *CallbackClient) (bo
 	}
 	if builder.HubCABundle != "" {
 		if err := ensureHubCAConfigMap(ctx, clientset, ns, builder.HubCABundle); err != nil {
-			return false, fmt.Errorf("execmode: hub CA configmap: %w", err)
+			return false, describeTargetFailure(err, cfg.Host, ns)
 		}
 	}
 
@@ -246,6 +247,41 @@ func sanitizeName(s string) string {
 		out = out[:40]
 	}
 	return out
+}
+
+// describeTargetFailure classifies the error from the exec path's first
+// call to the target API server. Forbidden keeps the permission guidance
+// (describeForbidden already phrased it); every other failure — refused,
+// TLS, timeout, non-JSON reply — is a failure to reach the target, and is
+// reported as one, because the client-go text alone ("couldn't get
+// version/kind; json parse error") sends the operator hunting for a
+// kubeconfig or hub defect. host is redacted before it is printed.
+func describeTargetFailure(err error, host, ns string) error {
+	if apierrors.IsForbidden(err) {
+		// ensureHubCAConfigMap has already phrased its own Forbidden errors
+		// with the exact verb; wrapping again would duplicate the guidance.
+		// A raw Forbidden that reaches here by another path still gets the
+		// generic phrasing so the operator never sees the bare server text.
+		if strings.Contains(err.Error(), "credential identity lacks") {
+			return fmt.Errorf("execmode: hub CA configmap: %w", err)
+		}
+		return fmt.Errorf("execmode: hub CA configmap: %w", describeForbidden(err, ns, "configmaps", "get/create/update"))
+	}
+	return fmt.Errorf("execmode: cannot reach target environment (kubeconfig server %s, namespace %q): %w", redactHost(host), ns, err)
+}
+
+// redactHost strips userinfo from an API server URL before it reaches an
+// error message. A kubeconfig may carry basic-auth credentials in the
+// server line (https://user:pass@host), and the run message is persisted
+// and shown in the console; clientcmd copies the server string verbatim
+// into rest.Config.Host. Unparseable input is returned as-is so a
+// malformed address still appears in the message.
+func redactHost(host string) string {
+	u, err := url.Parse(host)
+	if err != nil {
+		return host
+	}
+	return u.Redacted()
 }
 
 // describeForbidden turns an API-server Forbidden into a message that names
