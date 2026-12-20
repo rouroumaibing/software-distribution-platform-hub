@@ -230,6 +230,16 @@ definitions:
       version:
         type: string
     type: object
+  service.ProfileUpdateInput:
+    properties:
+      email:
+        description: Email becomes the login email; Keycloak enforces realm-wide uniqueness.
+        type: string
+      name:
+        description: Name is the display name; hub splits it into Keycloak firstName
+          / lastName.
+        type: string
+    type: object
   service.ScanResultInput:
     properties:
       sbomSummary:
@@ -432,6 +442,23 @@ paths:
       summary: 列出组件可部署版本
       tags:
       - components
+  /me/profile:
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: 姓名 + 邮箱
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/service.ProfileUpdateInput'
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/common.Envelope'
+      summary: 更新个人信息（姓名 / 邮箱，写回 Keycloak）
   /me/tokens:
     get:
       produces:

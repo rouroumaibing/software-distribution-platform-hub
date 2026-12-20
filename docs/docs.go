@@ -293,6 +293,33 @@ const docTemplate = `{
                 }
             }
         },
+        "/me/profile": {
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "summary": "更新个人信息（姓名 / 邮箱，写回 Keycloak）",
+                "parameters": [
+                    {
+                        "description": "姓名 + 邮箱",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/service.ProfileUpdateInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
         "/me/tokens": {
             "get": {
                 "produces": [
@@ -1898,6 +1925,19 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "service.ProfileUpdateInput": {
+            "type": "object",
+            "properties": {
+                "email": {
+                    "description": "Email becomes the login email; Keycloak enforces realm-wide uniqueness.",
+                    "type": "string"
+                },
+                "name": {
+                    "description": "Name is the display name; hub splits it into Keycloak firstName / lastName.",
                     "type": "string"
                 }
             }
