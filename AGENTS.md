@@ -23,7 +23,7 @@
 
 ## 提交前 gate
 
-完整 gate：`make swagger-check && go vet ./... && go build ./... && go test ./... && go run ./hack/protocol-contract && python ../software-distribution-platform-docs/shared/governance/sync.py --check --repo hub`
+完整 gate（gofmt 必须排第一位：毫秒级，放最后等于白跑）：`gofmt -l $(git ls-files '*.go')` 为空 && `make swagger-check` && `go vet ./...` && `go build ./...` && `go test ./...` && `go run ./hack/protocol-contract` && `python ../software-distribution-platform-docs/shared/governance/sync.py --check --repo hub`
 
 ## 正文与指路
 
