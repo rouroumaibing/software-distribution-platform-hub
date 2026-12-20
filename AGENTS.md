@@ -6,6 +6,7 @@
 - 协议真源 = 本仓 `internal/runner/exec/api/v1alpha1`（exec 闭包，issue #38 迁入）；快照一致性规则见 `internal/runner/hub/doc.go` 与 docs 仓 `shared/ADR-dispatch-durable-queue.md` §10。改协议先改真源，再原样镜像 JSON tag / 常量值到 `internal/runner/hub/`；兼容策略只增不改，枚举字符串值持久化在 DB 中不可变。
 - 快照与真源的对账由 `go run ./hack/protocol-contract` 执行（仓内检查，无 pin/checkout）。
 - `docs/{docs.go,swagger.json,swagger.yaml}` 由源码注解生成且已入库（`cmd/hub/main.go` 空白导入，编译必需）。改 handler 注解后必须跑 `make swagger-sync` 并提交生成物；不要手改生成物。
+- **CI 陷阱**：`ci.yml` 的 `paths-ignore: ['docs/**']` 本意是跳过设计文档提交，但 swagger 生成物恰好也住在 `docs/` 下——**只含 swagger 生成物的修复提交会被 push 触发跳过，CI 不会自动证明修复有效**。此类提交推送后须手动 `gh workflow run ci.yml --ref main` 补跑当前 tip，并以该 run 的终态为准。
 - swagger 注解的类型引用只能用短包名（如 `service.X`），别名或完整 path 解析不到，类型名须跨 service 包唯一。
 
 ## 两套 gate 与适用时机（硬性）
