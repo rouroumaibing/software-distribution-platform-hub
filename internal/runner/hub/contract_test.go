@@ -108,7 +108,11 @@ func TestEnumValues(t *testing.T) {
 	}
 	for k, want := range tt {
 		assert.Equal(t, want, string(k))
+		// 写入侧白名单必须覆盖每个已声明类型：新增枚举而漏登 ValidTaskType
+		// 时，API 会把合法类型当非法拒绝。
+		assert.True(t, ValidTaskType(k), "declared task type %s must pass ValidTaskType", k)
 	}
+	assert.False(t, ValidTaskType("Deploy"), "undeclared task type must not pass ValidTaskType")
 	em := map[ExecutionMode]string{
 		ExecutionModeParallel: "Parallel", ExecutionModeSerial: "Serial",
 	}

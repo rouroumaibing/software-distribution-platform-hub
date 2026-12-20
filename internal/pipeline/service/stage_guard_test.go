@@ -9,6 +9,7 @@ import (
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
 )
 
 // 覆盖 backlog B-15 的父存在性校验（"关掉孤儿制造入口"）。全部用内存 fake，
@@ -179,7 +180,9 @@ func TestTaskTemplateCreate_RefusesBeforeTouchingRepo(t *testing.T) {
 	// repo 传 nil：校验必须先于任何持久化访问返回，否则这里会 panic 而不是断言失败。
 	tpl := NewTaskTemplateService(nil, svc)
 
-	err := tpl.Create(&models.PipelineTaskTemplate{StageID: uuid.New(), Name: "构建镜像"})
+	// Type 填合法值：本测试只验证父链 404 优先于持久化，type 校验由
+	// task_template_type_test.go 覆盖。
+	err := tpl.Create(&models.PipelineTaskTemplate{StageID: uuid.New(), Name: "构建镜像", Type: runnerapi.TaskTypeBuild})
 	assertNotFound(t, err, "ERR.08404002", "task template under missing stage")
 }
 

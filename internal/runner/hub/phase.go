@@ -62,6 +62,17 @@ const (
 	TaskTypeTest PipelineTaskType = "Test"
 )
 
+// ValidTaskType reports whether t is one of the declared task types. It is the
+// single whitelist for write-side validation: the API layer rejects any other
+// value instead of persisting a string the runtime would treat as a Build.
+func ValidTaskType(t PipelineTaskType) bool {
+	switch t {
+	case TaskTypeBuild, TaskTypeRelease, TaskTypeApproval, TaskTypeTest:
+		return true
+	}
+	return false
+}
+
 // ExecutionMode controls how the tasks that share a Stage are scheduled
 // relative to each other. Cross-stage ordering is always serial.
 type ExecutionMode string

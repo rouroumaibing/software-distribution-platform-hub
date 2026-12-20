@@ -14,6 +14,7 @@ import (
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/repository"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
 )
 
 type TaskTemplateService struct {
@@ -51,6 +52,9 @@ func (s *TaskTemplateService) publishVersionForStage(stageID uuid.UUID) {
 // Create 先校验父链存活：否则对一个不存在的 stageId 会撞 FK 报错塌成 500，
 // 对已软删 pipeline 下的 stage 则会造出新的孤儿行。
 func (s *TaskTemplateService) Create(t *models.PipelineTaskTemplate) error {
+	if err := validateTaskType(t.Type); err != nil {
+		return err
+	}
 	if err := s.stages.EnsureStageExists(t.StageID); err != nil {
 		return err
 	}
@@ -97,6 +101,19 @@ func (s *TaskTemplateService) rejectFieldsMaskedByEnvType(stageID uuid.UUID, t *
 	return common.DomainErrorWithReasons(common.KindPipeline, http.StatusBadRequest, 10,
 		"Fields Not Supported On VM Pipeline",
 		fmt.Sprintf("主机（vm）流水线的子任务不支持容器 / 编排字段：%s（命令以 shell 在目标机执行，退出码定成败）", strings.Join(masked, ", ")))
+}
+
+// validateTaskType rejects a task type outside the declared enum before it is
+// persisted. Without this gate any string fits the column, and the runtime
+// then drives it through the default (Build) branch while the console shows
+// an unknown label — a silent misclassification rather than a failed save.
+func validateTaskType(t runnerapi.PipelineTaskType) error {
+	if runnerapi.ValidTaskType(t) {
+		return nil
+	}
+	return common.DomainErrorWithReasons(common.KindPipeline, http.StatusBadRequest, 11,
+		"Invalid Task Type",
+		fmt.Sprintf("type 必须是 Build / Release / Approval / Test 之一，收到 %q", string(t)))
 }
 
 func (s *TaskTemplateService) ListByStage(stageID uuid.UUID) ([]models.PipelineTaskTemplate, error) {
@@ -152,6 +169,9 @@ func (s *TaskTemplateService) Update(id uuid.UUID, t *models.PipelineTaskTemplat
 		t.ApprovalConfig = cur.ApprovalConfig
 	}
 
+	if err := validateTaskType(t.Type); err != nil {
+		return err
+	}
 	if err := s.rejectFieldsMaskedByEnvType(cur.StageID, t); err != nil {
 		return err
 	}
