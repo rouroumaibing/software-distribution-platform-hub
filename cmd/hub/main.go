@@ -18,7 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
-	_ "github.com/rouroumaibing/software-distribution-platform-hub/docs"
+	_ "github.com/rouroumaibing/software-distribution-platform-hub/swagger"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/health"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/metrics"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/notification"

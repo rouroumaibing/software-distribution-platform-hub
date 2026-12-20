@@ -7,7 +7,7 @@
 # 注意：删除一律限定在本仓目录（$(CURDIR)）内，绝不触碰仓库外的共享资源（工具链目录 /
 #       kubeconfig / 容器运行时配置等可能被别的仓共用），仓级清理越界会破坏本地环境。
 # 一律用显式路径删除，绝不触碰源码（cmd/ internal/ pkg/ go.mod ...）
-# clean 也不删 docs/ 下的 swaggo 生成物（编译必需输入且已入库，见下方 DOCS_GEN 注释）
+# clean 也不删 swagger/ 下的 swaggo 生成物（编译必需输入且已入库，见下方 DOCS_GEN 注释）
 
 APP := hub
 
@@ -28,12 +28,12 @@ help:
 	@echo "  package      组件打包：构建镜像 (build/$(APP)/build.sh)"
 	@echo "  start-dev    启动本地开发服务(后台, pid 文件 + 进程组管理)"
 	@echo "  stop-dev     停止本地开发服务(按 pid 文件 + 进程清理)"
-	@echo "  swagger-sync 重新生成 docs/ 下 swaggo 生成物"
+	@echo "  swagger-sync 重新生成 swagger/ 下 swaggo 生成物"
 	@echo "  swagger-check 校验入库 swagger 与源码注解一致(不改文件, CI gate)"
 	@echo "  alerts-check  校验 chart files 告警规则副本与 scripts/alerting 真源一致(不改文件, CI gate)"
 	@echo ""
 	@echo "  注: clean 会先停本地开发服务；跳过请用 NO_STOP=1 make clean"
-	@echo "  注: docs/ 下的 swaggo 生成物已入库、clean 默认保留；确要删用 PURGE_DOCS=1 make clean"
+	@echo "  注: swagger/ 下的 swaggo 生成物已入库、clean 默认保留；确要删用 PURGE_DOCS=1 make clean"
 
 # 生成物（clean 与 clean-deep 都会删；绝不删源码 / 下载依赖）
 #   output/  = 全部构建产物（bin/ staging/ charts/ images/ 交付包）
@@ -49,13 +49,13 @@ STOP_BEFORE_CLEAN = @echo "[clean:$(APP)] NO_STOP=1，跳过停服务"
 endif
 
 # swaggo docs（F-1 已裁决，2026-09-15）：
-#   docs/{docs.go,swagger.json,swagger.yaml} 由 `swag init` 生成，但 docs.go 是
-#   **编译必需输入**（cmd/hub/main.go:20 空白导入注册 swagger spec）。
+#   swagger/{docs.go,swagger.json,swagger.yaml} 由 `swag init` 生成，但 docs.go 是
+#   **编译必需输入**（cmd/hub/main.go 空白导入注册 swagger spec）。
 #   生成物分岔规则：**编译/打包必需 → 入库**（同 runner 的 controller-gen 产物）；只有纯运行/
 #   本地便利产物才忽略 + 可 clean（见 docs 仓 BUILD-ARTIFACTS.md 附 C 的双向钢人论证）。
 #   因此：这三个文件**已入库**、`.gitignore` **不忽略**、**clean 默认不删**。
 #   仅当确认要放弃本地构建能力时才用 PURGE_DOCS=1（删后 `make build` 必挂，需 git checkout 恢复）。
-DOCS_GEN := docs/docs.go docs/swagger.json docs/swagger.yaml
+DOCS_GEN := swagger/docs.go swagger/swagger.json swagger/swagger.yaml
 ifeq ($(PURGE_DOCS),)
 CLEAN_DOCS = @echo "[clean:$(APP)] 保留 $(DOCS_GEN)（编译必需输入，已入库）"
 else
@@ -77,11 +77,11 @@ clean-deep: clean
 	@echo "[clean:$(APP)] done (deep)."
 
 build:
-	# docs/docs.go 是编译必需输入（main.go 空白导入）；缺失时给出可操作的提示，
-	# 而不是抛一句难懂的 `no required module provides package .../docs`。
-	@test -f $(CURDIR)/docs/docs.go || { \
-		echo "[build:$(APP)] FATAL: docs/docs.go 缺失（编译必需，且已入库）。"; \
-		echo "              恢复: git checkout -- docs/   |   再生成: 见 README「swaggo API 文档」"; \
+	# swagger/docs.go 是编译必需输入（main.go 空白导入）；缺失时给出可操作的提示，
+	# 而不是抛一句难懂的 `no required module provides package .../swagger`。
+	@test -f $(CURDIR)/swagger/docs.go || { \
+		echo "[build:$(APP)] FATAL: swagger/docs.go 缺失（编译必需，且已入库）。"; \
+		echo "              恢复: git checkout -- swagger/   |   再生成: 见 README「swaggo API 文档」"; \
 		exit 1; }
 	@mkdir -p $(dir $(BIN))
 	go build -o $(BIN) ./cmd/$(APP)
@@ -98,21 +98,21 @@ stop-dev:
 # swaggo 版本锁定：从 go.mod 的 require 读取，避免 CI 用浮动 latest 造成生成物漂移。
 SWAG_VERSION := $(shell go list -m -f '{{.Version}}' github.com/swaggo/swag)
 
-# 生成到临时目录的 docs/ 子目录：swag 以输出目录名作为生成 Go 的 package 名，
-# 用同名 docs 才能保证 docs.go 与入库逐字节一致（否则只有 package 行不同）。
+# 生成到 swagger/：swag 以输出目录名作为生成 Go 的 package 名，目录名须与
+# cmd/hub/main.go 空白导入的包名一致（否则 build 会报 package 名不匹配）。
 swagger-sync:
 	@test -n "$(SWAG_VERSION)" || { echo "[swagger-sync] FATAL: go.mod 无 swaggo/swag 依赖"; exit 1; }
-	go run github.com/swaggo/swag/cmd/swag@$(SWAG_VERSION) init -g cmd/hub/main.go -o docs
+	go run github.com/swaggo/swag/cmd/swag@$(SWAG_VERSION) init -g cmd/hub/main.go -o swagger
 
 swagger-check:
 	@test -n "$(SWAG_VERSION)" || { echo "[swagger-check] FATAL: go.mod 无 swaggo/swag 依赖"; exit 1; }
 	@tmp=$$(mktemp -d); \
 	  trap 'rm -rf "$$tmp"' EXIT; \
-	  mkdir -p "$$tmp/docs"; \
-	  go run github.com/swaggo/swag/cmd/swag@$(SWAG_VERSION) init -g cmd/hub/main.go -o "$$tmp/docs" >/dev/null 2>&1 || { echo "[swagger-check] FATAL: swag init 失败"; exit 1; }; \
+	  mkdir -p "$$tmp/swagger"; \
+	  go run github.com/swaggo/swag/cmd/swag@$(SWAG_VERSION) init -g cmd/hub/main.go -o "$$tmp/swagger" >/dev/null 2>&1 || { echo "[swagger-check] FATAL: swag init 失败"; exit 1; }; \
 	  bad=0; \
 	  for f in docs.go swagger.json swagger.yaml; do \
-	    if ! cmp -s "docs/$$f" "$$tmp/docs/$$f"; then echo "swagger drift: $$f"; bad=1; fi; \
+	    if ! cmp -s "swagger/$$f" "$$tmp/swagger/$$f"; then echo "swagger drift: $$f"; bad=1; fi; \
 	  done; \
 	  test "$$bad" -eq 0 || { echo "[swagger-check] 运行 'make swagger-sync' 后重新提交生成物"; exit 1; }; \
 	  echo "swagger docs in sync"

@@ -18,7 +18,7 @@ coverage/
 /hub
 
 # ===== swaggo 生成的 API 文档：**刻意不忽略，必须入库** =====
-# docs/{docs.go,swagger.json,swagger.yaml} 虽由 `swag init` 生成，但 docs.go 是
+# swagger/{docs.go,swagger.json,swagger.yaml} 虽由 `swag init` 生成，但 docs.go 是
 # **编译必需输入**（cmd/hub/main.go 空白导入该包注册 swagger spec / `/swagger/*any`）。
 # 生成物分岔规则：**编译/打包必需 → 入库**（同 runner 的 controller-gen 产物，kubebuilder 惯例）；
 # 纯运行/本地便利产物（bin/ output/ .run/ 等）才忽略 + 可 clean。
