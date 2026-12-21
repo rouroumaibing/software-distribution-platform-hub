@@ -3,24 +3,29 @@
 
 ## 本地开发 / 管理命令
 
-管理命令入口为本仓 `Makefile`（`make <target>`，`make help` 可列出全部）；服务启停、清理的底层实现见 `hack/svc.sh`。**本仓自包含：所有命令只依赖仓内脚本（`hack/svc.sh`、`build/hub/build.sh`），不依赖仓库外的任何脚本。** 打包/部署形态说明：
+管理命令入口为本仓 `Makefile`（`make <target>`，`make help` 可列出全部）；服务启停、清理的底层实现见 `hack/svc.sh`。**本仓自包含：所有命令只依赖仓内脚本（`hack/svc.sh`、`build/`），不依赖仓库外的任何脚本。** 打包/部署形态说明：
 
 - **构建产物统一落在 `output/` 下**（`make build` 的 `output/bin/hub`、`make package` 的 `output/{charts,images}/` 与交付包），清理即一条 `rm -rf output`；
 - `package` 产物（交付包）默认版本 `26.12.0`、架构 `amd64`（命名规范见 docs 仓 `shared/VERSIONING.md`）；
-- **起服务**：`make start-dev`（后台运行，pid 文件 + 进程组管理）→ `make stop-dev`；产出镜像 / 交付包用 `make package`；
-- hub 的线协议类型（exec 闭包 `internal/runner/exec/api/v1alpha1` 的派生快照）位于 `internal/runner/hub/`，hub 可独立构建。
+- **起服务**：`make start-dev`（后台运行，pid 文件 + 进程组管理）→ `make stop-dev`；
+- 本仓产出两个镜像：**hub**（控制面）与**执行镜像**（源码 `internal/runner/exec` + `cmd/runner`，制品名 `software-distribution-platform-runner`，是 hub `EXEC_IMAGE` 的一次性 exec Job 消费方，无独立 chart）。hub 的线协议类型（exec 闭包 `internal/runner/exec/api/v1alpha1` 的派生快照）位于 `internal/runner/hub/`，hub 可独立构建。
 
 | make target | 作用 |
 | --- | --- |
 | `make build` | 编译二进制到 `output/bin/hub`（`go build ./cmd/hub`） |
-| `make package` | 组件打包：交叉编译 → 运行时镜像 + docker save + charts → 交付包 `output/hub_<version>_<arch>_<北京时间秒级时间戳>.tar.gz`（如 `hub_26.12.0_amd64_20261130164426.tar.gz`；默认 x86，`make package VERSION=<v> ARCH=arm64` 或 `build/hub/build.sh [version] [--amd64|--arm64]` 指定架构） |
-| `make package-all` | **打包本仓全部镜像**：串行执行 `build/runner/build.sh`（执行镜像）→ `build/hub/build.sh`（hub），任一失败即停。两者共用 `output/`，并行会互相清掉中间产物，**日常交付用这个入口**而不是分别手跑两个 `build.sh`；参数同 `package`（`VERSION` / `ARCH`） |
+| `make package` | **只打包 hub**：交叉编译 → 运行时镜像 + docker save + charts → 交付包 `output/hub_<version>_<arch>_<北京时间秒级时间戳>.tar.gz`（如 `hub_26.12.0_amd64_20261130164426.tar.gz`） |
+| `make package-all` | **打包本仓全部镜像（日常交付入口）**：串行执行 `build/runner/build.sh`（执行镜像）→ `build/hub/build.sh`（hub），任一失败即停。两者共用 `output/`，并行会互相清掉中间产物，**不要分别手跑两个 `build.sh`** |
 | `make start-dev` | 启动本地开发服务（`hack/svc.sh start`：pid 文件 + 进程组管理，启动前自动清理旧实例；`go run ./cmd/hub`） |
 | `make stop-dev` | 停止本地开发服务（`hack/svc.sh stop`，按 pid 文件 + 进程特征兜底清理） |
 | `make clean` | **先停本地服务**，再删生成物（`output/ .run/ coverage/`、历史位置 `bin/`、仓根裸编译二进制、散落单文件），保留下载依赖与工具链；**`swagger/` 下的 swaggo 生成物已入库，默认保留** |
 | `make clean NO_STOP=1` | 同上，但跳过停服务（CI / 无服务场景） |
 | `make clean PURGE_DOCS=1` | 同上，但**连 `swagger/` 的 swaggo 生成物一起删**（删后 `make build` 必挂，需 `git checkout -- swagger/` 恢复） |
 | `make clean-deep` | 本仓彻底清理（删生成物，同 `clean`）；不删下载依赖/工具链，删除范围严格限定在本仓目录内（不触碰仓库外的共享资源） |
+| `make swagger-sync` | 重新生成 `swagger/` 下 swaggo 生成物（改 handler 注解后必跑，产物随代码一起提交） |
+| `make swagger-check` | 校验入库 `swagger/` 与源码注解一致（不改文件，CI gate） |
+| `make alerts-check` | 校验 chart `files/alerting/` 副本与 `scripts/alerting/` 真源一致（不改文件，CI gate） |
+
+`package` / `package-all` 的版本与架构参数：`make package-all VERSION=<v> ARCH=arm64`（默认 `26.12.0` / `amd64`）；直接调用脚本时为 `build/build-all.sh [version] [--amd64|--arm64]`。
 
 ## 镜像构建环境要求（containerd 路线）
 
@@ -30,18 +35,19 @@
 
 | 模块 | 职责 |
 | --- | --- |
-| `artifact` / `cascade` | 制品库（上传/下载/GC）；跨资源级联删除契约（409 verdict） |
-| `catalog` / `component` / `pipeline` / `run` | 服务树、组件、流水线定义与运行（含 C-06 serial 调度派生、`GET /runs/:id/stage-progress` 按 `TaskRun.StageName` 聚合） |
-| `target` / `environment` / `environmentgroup` | 目标注册表（含 enroll-token、`agent_ops` 台账全链路：状态机 `queued→running→succeeded\|failed` + 派发 + SSE）、环境（§7.12 对接、test/exec）、环境分组 |
+| `artifact` / `cascade` / `retention` | 制品库（上传/下载/GC）；跨资源级联删除契约（409 verdict）；数据生命周期保留与 GC |
+| `catalog` / `component` / `pipeline` / `run` / `canary` / `rollout` | 服务树、组件、流水线定义与运行（含 C-06 serial 调度派生、`GET /runs/:id/stage-progress` 按 `TaskRun.StageName` 聚合）；渐进式交付决策（纯逻辑，不依赖 K8s）与发布控制 |
+| `target` / `environment` / `environmentgroup` | 目标注册表（含 enroll-token）、环境（test/exec）、环境分组 |
+| `executor` / `runner` | 内置执行器：在目标集群起一次性 exec Job（`EXEC_IMAGE`）并回收回调；`runner/hub` 为线协议类型快照（`runner/exec` 为可执行体源码，`cmd/runner` 为其入口） |
+| `coordination` | 多实例协调：共享 PG 租约两级选主、drain 端点；分片队列（`ShardQueue` / `ShardSource` / `AttachWorkload`）当前未挂接主路径，仅测试调用 |
+| `runtoken` / `session` / `auth` | 每次 run 的短期 JWT 签发与校验；httpOnly cookie 承载的 AES-GCM 加密 session；登录模式 |
 | `credentials` | 凭据托管：AES-GCM 信封加密落库（`codec`，API 只回 `xxxSet`），`parse-kubeconfig` 结构化解析（拒绝 exec 插件） |
-| `keycloak` / `permission` / `middleware` | 身份域（org 组运行时预置 `EnsureGroup("/org:<slug>")`）、两层 RBAC 引擎、鉴权/审计中间件 |
-| `org` / `search` / `packageversion` / `gateway` | 组织（触发 KC 组预置）、⌘K 搜索后端、版本矩阵（`GET /package-versions`，读 `PACKAGE_VERSION_*`）、runner 出站回连 WS 网关 |
-| `notification` | 通知中心：把待审批运行聚合成铃铛通知流（`GET /notifications`，接线在 `cmd/hub/main.go`） |
+| `keycloak` / `realmsettings` / `permission` / `k8srbac` / `middleware` | 身份域（org 组运行时预置 `EnsureGroup("/org:<slug>")`、realm 设置）、两层 RBAC 引擎、集群级访问控制（`ClusterBinding`，路由 `/api/v1/cluster-permissions/*`）、鉴权/审计中间件 |
+| `org` / `search` / `packageversion` / `notification` / `platform` | 组织（触发 KC 组预置）、⌘K 搜索后端、版本矩阵（`GET /package-versions`，读 `PACKAGE_VERSION_*`）、待审批运行的通知流（`GET /notifications`）、平台设置 |
+| `health` / `metrics` | Kubernetes 探针端点（`/healthz` liveness 不碰 DB、`/readyz` readiness DB ping）；Prometheus 指标 |
 | `db` / `config` / `common` | AutoMigrate（**只加不删**）、环境变量装配、响应壳/CRUD 泛型注册 |
 
 - **schema SSOT = AutoMigrate + `migrations/`**：列新增交给 AutoMigrate；删列/改名/列宽变更写 `migrations/*.sql`（幂等，现库需手工 `kubectl exec postgres -- psql` 执行）。
-- **agent op 全链路（2026-09-23 第十八批 §16.5）**：`exec` 创建即发出 claim 通知、`upgrade` 审批通过后同样（`cmd/hub/agentop_payload_assembler.go` 在 claim 时组装 payload；kubeconfig-access 环境在此解密凭据下发），runner 经 HTTP claim 领取（Kind=`agent_op`，coordination §2.6）、`internal/agentops` 在目标集群建 Job 执行、`agent_op_status/log` 回传；输出落 `agent_op_logs`，SSE = `GET /agent-ops/:id/stream`（重放+增量），轮询兜底 `GET /agent-ops/:id`。`install` **留守 queued**——经 enroll 对账完成（§9.9）。
-- `internal/coordination/` 的分片队列（`ShardQueue` / `ShardSource` / `AttachWorkload`）当前未挂接到主路径，仅测试调用；阅读主链路时可跳过。
 
 ## 运行时配置（环境变量，`internal/config`）
 
@@ -64,10 +70,10 @@
 
 ## swaggo API 文档（`swagger/`）
 
-`swagger/{docs.go,swagger.json,swagger.yaml}` 由 `swag init` 生成；但 **`docs.go` 是编译必需输入**（`cmd/hub/main.go` 空白导入该包注册 swagger spec，`/swagger/*any` 依赖它）。按「**编译/打包必需 → 入库**」的生成物规则（与 runner 的 controller-gen 产物 `zz_generated.deepcopy.go` 一致），这三个文件：
+`swagger/{docs.go,swagger.json,swagger.yaml}` 由 `swag init` 生成；但 **`docs.go` 是编译必需输入**（`cmd/hub/main.go` 空白导入该包注册 swagger spec，`/swagger/*any` 依赖它）。按「**编译/打包必需 → 入库**」的生成物规则，这三个文件：
 
 - **已入库**，`.gitignore` **不忽略**，`make clean` **默认不删**；
-- 缺失时 `go build ./cmd/hub`、`go vet ./...`、`go test ./...` 会直接失败（新克隆 / CI / release 全挂）——为此 `make build` 加了前置检查，会给出可操作的提示而不是抛 `no required module provides package .../swagger`。
+- 缺失时 `go build ./cmd/hub`、`go vet ./...`、`go test ./...` 会直接失败——为此 `make build` 加了前置检查，会给出可操作的提示而不是抛 `no required module provides package .../swagger`。
 
 **再生成**（改了 handler 的 swagger 注解后）：
 
@@ -77,7 +83,7 @@ make swagger-sync
 
 注意：注解里的类型引用走 swag 注册表的**短包名键**（如 `service.CreateTokenInput`）——本仓有十几个同名 `package service`，别名（`permsvc.X`）与完整 import path 两种写法 swag 都解析不到，会报 `cannot find type definition`；类型名跨包唯一时短名引用即为正确写法。
 
-生成物独立放在 `swagger/` 而非 `docs/`：`ci.yml` 的 `paths-ignore: ['docs/**']` 只跳过纯设计文档提交，改注解后同步的生成物会正常触发 CI。生成后连同 `swagger/` 一起提交 —— 它是**入库的构建输入**，不是可丢弃产物。裁决依据见 `software-distribution-platform-docs/BUILD-ARTIFACTS.md` 附 C（F-1 双向钢人论证）。
+生成物独立放在 `swagger/` 而非 `docs/`：`ci.yml` 的 `paths-ignore: ['docs/**']` 只跳过纯设计文档提交，改注解后同步的生成物会正常触发 CI。生成后连同 `swagger/` 一起提交 —— 它是**入库的构建输入**，不是可丢弃产物。入库裁决（F-1）的理由见 `Makefile` 中 `DOCS_GEN` 段注释。
 
 ## 设计文档
 
@@ -85,7 +91,7 @@ make swagger-sync
 
 - 领域 / 数据模型：[`shared/DATA-MODEL.md`](https://github.com/rouroumaibing/software-distribution-platform-docs/blob/main/shared/DATA-MODEL.md)
 - 内置执行架构：[`hub/features/exec-architecture.md`](https://github.com/rouroumaibing/software-distribution-platform-docs/blob/main/hub/features/exec-architecture.md)
-- 实现 Backlog（B-01~B-21 / C-01~C-13）：[`hub/STORY-BACKLOG.md`](https://github.com/rouroumaibing/software-distribution-platform-docs/blob/main/hub/STORY-BACKLOG.md)
+- 实现 Backlog：[`hub/STORY-BACKLOG.md`](https://github.com/rouroumaibing/software-distribution-platform-docs/blob/main/hub/STORY-BACKLOG.md)
 - 下发持久队列 ADR：[`shared/ADR-dispatch-durable-queue.md`](https://github.com/rouroumaibing/software-distribution-platform-docs/blob/main/shared/ADR-dispatch-durable-queue.md)
 - 跨组件对齐（整体目标 / 授权模型 G7 / 执行模型）：见 docs 仓库 [`README.md` §5](https://github.com/rouroumaibing/software-distribution-platform-docs/blob/main/README.md)
 

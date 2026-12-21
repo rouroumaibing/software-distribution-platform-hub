@@ -17,10 +17,10 @@ var errStreamingUnsupported = errors.New("streaming unsupported by response writ
 
 // StreamLogs is GET /runs/:id/log/stream — run-level SSE (ui-12 §5.5 / N-27).
 //
-// 与 agent_op SSE（pub/sub fan-out）不同，运行日志没有总线：runner 的日志
-// 块由状态回写落 TaskRunLog（append-only）。因此这里用**轮询式 SSE**：
-// 回放全部历史 → 每 2s 拉 created_at 游标之后的增量 → run 终态后 flush
-// 残量并关闭。断线由 EventSource 自动重连（回放保证不丢历史）。
+// 运行日志没有 pub/sub 总线：exec 的日志块经状态回写落 TaskRunLog
+// （append-only）。因此这里用**轮询式 SSE**：回放全部历史 → 每 2s 拉
+// created_at 游标之后的增量 → run 终态后 flush 残量并关闭。断线由
+// EventSource 自动重连（回放保证不丢历史）。
 func (h *PipelineRunHandler) StreamLogs(c *gin.Context) {
 	runID, err := uuid.Parse(c.Param("id"))
 	if err != nil {
