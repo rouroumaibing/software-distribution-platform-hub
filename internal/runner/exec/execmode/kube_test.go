@@ -24,7 +24,7 @@ import (
 // the user image and no owner reference to a platform CR.
 func TestSyntheticTaskRunBuildsTargetJob(t *testing.T) {
 	payload := sdpv1alpha1.ApplyPipelineRunPayload{
-		Name: "pr-1", Namespace: "sdp-run", RunID: "run-12345678", RunToken: "tok-1",
+		Name: "pr-1", Namespace: "default", RunID: "run-12345678", RunToken: "tok-1",
 		Spec: sdpv1alpha1.PipelineRunSpec{Tasks: []sdpv1alpha1.PipelineTaskSpec{{
 			Name: "Build App", Type: sdpv1alpha1.TaskTypeBuild, Image: "golang:1.27",
 			Command: []string{"go"}, Args: []string{"build", "./..."},
@@ -59,10 +59,10 @@ func TestSanitizeNameIsKubernetesSafe(t *testing.T) {
 func TestDescribeForbiddenNamesCredentialAndNamespace(t *testing.T) {
 	forbidden := apierrors.NewForbidden(
 		corev1.Resource("configmaps"), "sdp-hub-ca",
-		fmt.Errorf(`User "system:serviceaccount:sdp-workflow:hub" cannot get resource "configmaps" in API group "" in the namespace "sdp-run"`))
-	err := describeForbidden(forbidden, "sdp-run", "configmaps", "get/create")
+		fmt.Errorf(`User "system:serviceaccount:sdp-workflow:hub" cannot get resource "configmaps" in API group "" in the namespace "default"`))
+	err := describeForbidden(forbidden, "default", "configmaps", "get/create")
 	msg := err.Error()
-	for _, want := range []string{"credential identity", "get/create", "configmaps", `"sdp-run"`, "not hub"} {
+	for _, want := range []string{"credential identity", "get/create", "configmaps", `"default"`, "not hub"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("describeForbidden() = %q, want it to contain %q", msg, want)
 		}
@@ -77,11 +77,11 @@ func TestDescribeForbiddenNamesCredentialAndNamespace(t *testing.T) {
 
 func TestDescribeForbiddenPassesOtherErrorsThrough(t *testing.T) {
 	other := apierrors.NewNotFound(corev1.Resource("configmaps"), "sdp-hub-ca")
-	if got := describeForbidden(other, "sdp-run", "configmaps", "get"); got != other {
+	if got := describeForbidden(other, "default", "configmaps", "get"); got != other {
 		t.Errorf("non-Forbidden error must pass through unchanged, got %v", got)
 	}
 	plain := fmt.Errorf("connection refused")
-	if got := describeForbidden(plain, "sdp-run", "configmaps", "get"); got != plain {
+	if got := describeForbidden(plain, "default", "configmaps", "get"); got != plain {
 		t.Errorf("plain error must pass through unchanged, got %v", got)
 	}
 }
@@ -102,9 +102,9 @@ func forbiddenOn(verb, resource string) *fake.Clientset {
 // message must name get, not create — an administrator who reads
 // "lacks create" would check the wrong verb.
 func TestEnsureHubCAConfigMap_GetForbiddenNamesGet(t *testing.T) {
-	err := ensureHubCAConfigMap(context.Background(), forbiddenOn("get", "configmaps"), "sdp-run", "ca")
+	err := ensureHubCAConfigMap(context.Background(), forbiddenOn("get", "configmaps"), "default", "ca")
 	require.Error(t, err)
-	require.Contains(t, err.Error(), `lacks get on configmaps in namespace "sdp-run"`)
+	require.Contains(t, err.Error(), `lacks get on configmaps in namespace "default"`)
 	require.NotContains(t, err.Error(), "create")
 }
 
@@ -115,9 +115,9 @@ func TestEnsureHubCAConfigMap_CreateForbiddenNamesCreate(t *testing.T) {
 	cs.PrependReactor("create", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewForbidden(corev1.Resource("configmaps"), "sdp-hub-ca", errors.New("denied by test"))
 	})
-	err := ensureHubCAConfigMap(context.Background(), cs, "sdp-run", "ca")
+	err := ensureHubCAConfigMap(context.Background(), cs, "default", "ca")
 	require.Error(t, err)
-	require.Contains(t, err.Error(), `lacks create on configmaps in namespace "sdp-run"`)
+	require.Contains(t, err.Error(), `lacks create on configmaps in namespace "default"`)
 	require.NotContains(t, err.Error(), "lacks get")
 }
 
@@ -125,11 +125,58 @@ func TestEnsureHubCAConfigMap_CreateForbiddenNamesCreate(t *testing.T) {
 // update on the second, no error either time.
 func TestEnsureHubCAConfigMap_CreateThenUpdate(t *testing.T) {
 	cs := fake.NewSimpleClientset()
-	require.NoError(t, ensureHubCAConfigMap(context.Background(), cs, "sdp-run", "ca-1"))
-	require.NoError(t, ensureHubCAConfigMap(context.Background(), cs, "sdp-run", "ca-2"))
-	cm, err := cs.CoreV1().ConfigMaps("sdp-run").Get(context.Background(), jobbuild.HubCAConfigMapName, metav1.GetOptions{})
+	require.NoError(t, ensureHubCAConfigMap(context.Background(), cs, "default", "ca-1"))
+	require.NoError(t, ensureHubCAConfigMap(context.Background(), cs, "default", "ca-2"))
+	cm, err := cs.CoreV1().ConfigMaps("default").Get(context.Background(), jobbuild.HubCAConfigMapName, metav1.GetOptions{})
 	require.NoError(t, err)
 	require.Equal(t, "ca-2", cm.Data[jobbuild.HubCAKey])
+}
+
+// A missing segment namespace is the normal first-run state of a target
+// cluster; the exec path creates it instead of failing the run.
+func TestEnsureNamespace_CreatesWhenMissing(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	require.NoError(t, ensureNamespace(context.Background(), cs, "default"))
+	ns, err := cs.CoreV1().Namespaces().Get(context.Background(), "default", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, "default", ns.Name)
+	// Second call is a no-op and must not error on the existing object.
+	require.NoError(t, ensureNamespace(context.Background(), cs, "default"))
+}
+
+func TestEnsureNamespace_CreateForbiddenNamesPermission(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	cs.PrependReactor("create", "namespaces", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(corev1.Resource("namespaces"), "default", errors.New("denied by test"))
+	})
+	err := ensureNamespace(context.Background(), cs, "default")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), `lacks create on namespaces`)
+	require.NotContains(t, err.Error(), "cannot reach")
+}
+
+// Without the task ServiceAccount the Job controller cannot create the task
+// pod and the Job stays 0/1 forever; the exec path creates the SA so the
+// pod can be scheduled.
+func TestEnsureTaskServiceAccount_CreatesWhenMissing(t *testing.T) {
+	cs := fake.NewSimpleClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}})
+	require.NoError(t, ensureTaskServiceAccount(context.Background(), cs, "default", "sdp-deploy"))
+	sa, err := cs.CoreV1().ServiceAccounts("default").Get(context.Background(), "sdp-deploy", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, "sdp-deploy", sa.Name)
+	// Idempotent on an existing SA.
+	require.NoError(t, ensureTaskServiceAccount(context.Background(), cs, "default", "sdp-deploy"))
+}
+
+func TestEnsureTaskServiceAccount_CreateForbiddenNamesPermission(t *testing.T) {
+	cs := fake.NewSimpleClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}})
+	cs.PrependReactor("create", "serviceaccounts", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(corev1.Resource("serviceaccounts"), "sdp-deploy", errors.New("denied by test"))
+	})
+	err := ensureTaskServiceAccount(context.Background(), cs, "default", "sdp-deploy")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), `lacks create on serviceaccounts in namespace "default"`)
+	require.NotContains(t, err.Error(), "cannot reach")
 }
 
 // A kubeconfig server line may embed basic-auth credentials. The run
@@ -155,7 +202,7 @@ func TestRedactHostStripsUserInfo(t *testing.T) {
 // server and the namespace.
 func TestDescribeTargetFailure(t *testing.T) {
 	forbidden := apierrors.NewForbidden(corev1.Resource("configmaps"), "sdp-hub-ca", errors.New("denied"))
-	msg := describeTargetFailure(forbidden, "https://10.0.0.5:6443", "sdp-run").Error()
+	msg := describeTargetFailure(forbidden, "https://10.0.0.5:6443", "default").Error()
 	if !strings.Contains(msg, "credential identity lacks") {
 		t.Errorf("Forbidden must keep permission guidance, got %q", msg)
 	}
@@ -164,8 +211,8 @@ func TestDescribeTargetFailure(t *testing.T) {
 	}
 
 	refused := errors.New("dial tcp 10.0.0.5:6443: connection refused")
-	msg = describeTargetFailure(refused, "https://user:secret@10.0.0.5:6443", "sdp-run").Error()
-	for _, want := range []string{"cannot reach target environment", `user:xxxxx@10.0.0.5:6443`, `"sdp-run"`, "connection refused"} {
+	msg = describeTargetFailure(refused, "https://user:secret@10.0.0.5:6443", "default").Error()
+	for _, want := range []string{"cannot reach target environment", `user:xxxxx@10.0.0.5:6443`, `"default"`, "connection refused"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("reachability failure must contain %q, got %q", want, msg)
 		}

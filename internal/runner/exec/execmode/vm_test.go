@@ -104,6 +104,21 @@ func TestVM_DependencyOrderAndFailureSkip(t *testing.T) {
 	require.Equal(t, sdpv1alpha1.TaskRunFailed, summaryPhase(v, "smoke"))
 }
 
+// markRunning reports a task as in flight once its Job exists. It must not
+// resurrect a task that already reached a terminal phase (a rerun's stale
+// Pending is the only state it moves).
+func TestRunSummary_MarkRunningMovesOnlyPending(t *testing.T) {
+	s := newTaskSummary([]sdpv1alpha1.PipelineTaskSpec{{Name: "a"}, {Name: "b"}, {Name: "c"}})
+	s.failIfPending("b", "boom")
+	s.succeed("c")
+	s.markRunning("a")
+	s.markRunning("b")
+	s.markRunning("c")
+	require.Equal(t, sdpv1alpha1.TaskRunRunning, s.state["a"])
+	require.Equal(t, sdpv1alpha1.TaskRunFailed, s.state["b"])
+	require.Equal(t, sdpv1alpha1.TaskRunSucceeded, s.state["c"])
+}
+
 func TestVM_ApprovalGatePausesSegment(t *testing.T) {
 	v, fake := vmFixture([]sdpv1alpha1.PipelineTaskSpec{
 		{Name: "gate", Type: sdpv1alpha1.TaskTypeApproval, Command: []string{"noop"}},

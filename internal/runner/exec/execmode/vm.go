@@ -292,6 +292,17 @@ func (s *runSummary) succeed(name string) {
 	s.state[name] = sdpv1alpha1.TaskRunSucceeded
 }
 
+// markRunning moves a task from Pending to Running so the next status frame
+// reports it as in flight. The hub derives the run phase from task phases;
+// without this a long-running task leaves the run at Pending until it ends.
+func (s *runSummary) markRunning(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state[name] == sdpv1alpha1.TaskRunPending {
+		s.state[name] = sdpv1alpha1.TaskRunRunning
+	}
+}
+
 func (s *runSummary) failIfPending(name, msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

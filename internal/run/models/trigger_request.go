@@ -23,7 +23,7 @@ type TriggerRequest struct {
 	TargetIDs []uuid.UUID `json:"targetIds,omitempty"`
 
 	// TargetNamespace is the K8s namespace the runner creates Jobs in.
-	// Defaults to "sdp-run" when empty.
+	// Defaults to "default" when empty.
 	TargetNamespace string `json:"targetNamespace,omitempty"`
 
 	// RepoURL/RepoRef/RepoPath describe the source checkout for script tasks.

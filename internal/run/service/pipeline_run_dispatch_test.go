@@ -201,7 +201,7 @@ func newTestService(store DispatchJobStore) *PipelineRunService {
 func samplePayload() *runnerapi.ApplyPipelineRunPayload {
 	return &runnerapi.ApplyPipelineRunPayload{
 		Name:      "pr-x",
-		Namespace: "sdp-run",
+		Namespace: "default",
 		Spec:      runnerapi.PipelineRunSpec{PipelineRef: "p"},
 	}
 }

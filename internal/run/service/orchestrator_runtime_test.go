@@ -68,7 +68,7 @@ func orchestratorFixture(t *testing.T, status string) (*PipelineRunService, *fak
 		ID:          runID,
 		TargetID:    targetID,
 		CRName:      "pr-orch",
-		CRNamespace: "sdp-run",
+		CRNamespace: "default",
 		Phase:       runnerapi.PipelineRunWaitingApproval,
 	}
 	require.NoError(t, runs.Create(run))

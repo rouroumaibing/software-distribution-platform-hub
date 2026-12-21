@@ -21,6 +21,13 @@ import (
 	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
 
+// defaultTargetNamespace is where a run's task Jobs land when the trigger does
+// not name one. The platform owns no namespace on the target cluster; `default`
+// always exists, so a target never needs preparing for the platform's sake.
+// Must stay equal to execmode.segmentNS — the executor applies the same
+// fallback when the spec carries no namespace.
+const defaultTargetNamespace = "default"
+
 // Trigger assembles a PipelineRunSpec from the pipeline's current stages/tasks
 // and dispatches it. If req.TargetIDs is set, the same trigger fans out to
 // every listed environment (one independent PipelineRun per target); otherwise
@@ -57,7 +64,7 @@ func (s *PipelineRunService) Trigger(pipelineID uuid.UUID, req *models.TriggerRe
 	}
 	ns := req.TargetNamespace
 	if ns == "" {
-		ns = "sdp-run"
+		ns = defaultTargetNamespace
 	}
 	paramsJSON, err := json.Marshal(s.triggerParams(p, req.Params))
 	if err != nil {
@@ -123,7 +130,7 @@ func (s *PipelineRunService) triggerFanout(pipelineID uuid.UUID, req *models.Tri
 	}
 	ns := req.TargetNamespace
 	if ns == "" {
-		ns = "sdp-run"
+		ns = defaultTargetNamespace
 	}
 	paramsJSON, err := json.Marshal(s.triggerParams(p, req.Params))
 	if err != nil {
@@ -917,13 +924,13 @@ func (s *PipelineRunService) buildSpec(pipelineID uuid.UUID, req *models.Trigger
 		TimeoutSeconds: req.TimeoutSeconds,
 	}
 	// 目标集群 task Job 的 ServiceAccount：注入 PipelineRunSpec.serviceAccountName，
-	// 由 exec 容器在目标集群建 task Job 时使用。该 SA 及其部署 Role/RoleBinding
-	// 须在目标集群预先存在，平台不再自动创建；留空则 task Job 用目标 ns 的 default SA。
+	// 由 exec 容器在目标集群建 task Job 时使用。该 SA 由 exec 容器在目标集群缺失时
+	// 创建；留空则 task Job 用目标 ns 的 default SA。
 	if s.jobServiceAccount != "" {
 		spec.ServiceAccountName = s.jobServiceAccount
 	}
 	if spec.TargetNamespace == "" {
-		spec.TargetNamespace = "sdp-run"
+		spec.TargetNamespace = defaultTargetNamespace
 	}
 	if req.RepoURL != "" {
 		spec.Repo = &runnerapi.RepoSource{URL: req.RepoURL, Ref: req.RepoRef, Path: req.RepoPath}

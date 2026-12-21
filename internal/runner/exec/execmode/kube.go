@@ -30,7 +30,10 @@ var crdFS embed.FS
 
 const (
 	pollInterval = 2 * time.Second
-	segmentNS    = "sdp-run"
+	// segmentNS is where task Jobs land on the target cluster. The platform
+	// owns no namespace there: `default` always exists, so a target cluster
+	// never has to be prepared for the platform's sake.
+	segmentNS = "default"
 )
 
 // runKubernetes executes the segment directly against the target API server.
@@ -63,6 +66,14 @@ func runKubernetes(ctx context.Context, m *connMaterial, cb *CallbackClient) (bo
 		HubBaseURL:           envOr("SDP_HUB_BASE_URL", "https://hub.sdp-workflow.svc:8080"),
 		HubCABundle:          string(m.CAPEM),
 		HardenTaskContainers: envOr("SDP_TASK_HARDEN", "true") != "false",
+	}
+	if err := ensureNamespace(ctx, clientset, ns); err != nil {
+		return false, describeTargetFailure(err, cfg.Host, ns)
+	}
+	if p.Spec.ServiceAccountName != "" {
+		if err := ensureTaskServiceAccount(ctx, clientset, ns, p.Spec.ServiceAccountName); err != nil {
+			return false, describeTargetFailure(err, cfg.Host, ns)
+		}
 	}
 	if builder.HubCABundle != "" {
 		if err := ensureHubCAConfigMap(ctx, clientset, ns, builder.HubCABundle); err != nil {
@@ -131,6 +142,10 @@ func runTargetTask(ctx context.Context, clientset kubernetes.Interface, builder 
 		reportTaskFrame(p, summary, cb, task.Name)
 		return
 	}
+	// The Job exists: report the task as in flight now rather than at its
+	// end, so a long-running task does not keep the run at Pending.
+	summary.markRunning(task.Name)
+	reportTaskFrame(p, summary, cb, task.Name)
 
 	deadlineCtx := ctx
 	cancel := func() {}
@@ -318,4 +333,42 @@ func ensureHubCAConfigMap(ctx context.Context, clientset kubernetes.Interface, n
 	}
 	_, err = clientset.CoreV1().ConfigMaps(ns).Update(ctx, cm, metav1.UpdateOptions{})
 	return describeForbidden(err, ns, "configmaps", "update")
+}
+
+// ensureNamespace creates the segment namespace on the target cluster when it
+// is missing. The exec Job acts as the identity of the user-supplied
+// kubeconfig; a namespace that does not exist yet is the normal first-run
+// state, not an environment defect, so it is created here rather than
+// reported.
+func ensureNamespace(ctx context.Context, clientset kubernetes.Interface, ns string) error {
+	_, err := clientset.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{})
+	if err == nil {
+		return nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return describeForbidden(err, ns, "namespaces", "get")
+	}
+	_, err = clientset.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{Name: ns},
+	}, metav1.CreateOptions{})
+	return describeForbidden(err, ns, "namespaces", "create")
+}
+
+// ensureTaskServiceAccount creates the ServiceAccount the task Jobs run as
+// when it is missing. Without it the Job controller cannot create the task
+// pod (FailedCreate) and the Job stays 0/1 forever — neither Succeeded nor
+// Failed — so the absence is healed here instead of being left for the
+// poll loop to wait out.
+func ensureTaskServiceAccount(ctx context.Context, clientset kubernetes.Interface, ns, name string) error {
+	_, err := clientset.CoreV1().ServiceAccounts(ns).Get(ctx, name, metav1.GetOptions{})
+	if err == nil {
+		return nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return describeForbidden(err, ns, "serviceaccounts", "get")
+	}
+	_, err = clientset.CoreV1().ServiceAccounts(ns).Create(ctx, &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+	}, metav1.CreateOptions{})
+	return describeForbidden(err, ns, "serviceaccounts", "create")
 }
