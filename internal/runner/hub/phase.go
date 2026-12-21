@@ -30,6 +30,10 @@ const (
 	// TaskRunSkipped is used when an upstream dependency failed, so this
 	// task never becomes runnable.
 	TaskRunSkipped TaskRunPhase = "Skipped"
+	// TaskRunCancelled is written by the hub when an operator cancels a run
+	// while the task is Pending or Running. It is terminal; the executor
+	// never reports it (a cancelled segment's frames are discarded).
+	TaskRunCancelled TaskRunPhase = "Cancelled"
 )
 
 // RolloutPhase represents the lifecycle phase of a Rollout.

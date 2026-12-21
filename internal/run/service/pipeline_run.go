@@ -1200,7 +1200,7 @@ func (s *PipelineRunService) StageProgress(runID uuid.UUID) (*models.PipelineRun
 		c := counts[t.StageName]
 		c.total++
 		switch t.Phase {
-		case runnerapi.TaskRunSucceeded, runnerapi.TaskRunFailed, runnerapi.TaskRunSkipped:
+		case runnerapi.TaskRunSucceeded, runnerapi.TaskRunFailed, runnerapi.TaskRunSkipped, runnerapi.TaskRunCancelled:
 			c.done++
 			if t.Phase == runnerapi.TaskRunFailed {
 				c.failed++

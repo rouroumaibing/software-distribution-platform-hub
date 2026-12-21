@@ -76,6 +76,13 @@ type TaskRunStore interface {
 	ListByPipelineRunID(runID uuid.UUID) ([]models.TaskRun, error)
 }
 
+// taskCancelStore is the optional cancel surface over task rows. Cancel
+// discovers it by type assertion so test doubles that only need the read
+// side keep compiling; the real repository implements it.
+type taskCancelStore interface {
+	CancelActive(runID uuid.UUID, operator string) (int64, error)
+}
+
 // GenerationStore is the rerun-generation surface over task_runs. Kept
 // separate from TaskRunStore so existing single-purpose fakes are unaffected;
 // nil (tests / unwired) = generation features degrade gracefully: the gate

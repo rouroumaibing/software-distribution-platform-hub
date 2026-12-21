@@ -164,6 +164,16 @@ func (s *PipelineRunService) CancelRun(ctx context.Context, runID uuid.UUID, ope
 			"Run has already finished",
 			fmt.Sprintf("run %s reached %s before the cancel landed; reload before retrying", runID, fresh.Phase))
 	}
+	// The run row is Cancelled; mirror that onto its task rows so the console
+	// does not show a task as Running under a cancelled run. Only rows that
+	// never settled move — a task that already succeeded keeps its outcome.
+	if store, ok := s.taskRepo.(taskCancelStore); ok {
+		if n, cerr := store.CancelActive(runID, operator); cerr != nil {
+			applog.Warnf("run: cancel task rows for run %s: %v (run row already Cancelled)", runID, cerr)
+		} else if n > 0 {
+			applog.Infof("run: cancel marked %d in-flight task(s) of run %s", n, runID)
+		}
+	}
 	return nil
 }
 

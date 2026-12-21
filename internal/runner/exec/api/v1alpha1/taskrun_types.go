@@ -16,6 +16,9 @@ const (
 	// TaskRunSkipped is used when an upstream dependency failed, so this
 	// task never becomes runnable.
 	TaskRunSkipped TaskRunPhase = "Skipped"
+	// TaskRunCancelled mirrors runner.TaskRunCancelled: written by the hub
+	// when a run is cancelled while the task is Pending or Running.
+	TaskRunCancelled TaskRunPhase = "Cancelled"
 )
 
 // TaskRunSpec defines the desired state of a TaskRun.

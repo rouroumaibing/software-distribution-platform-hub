@@ -90,6 +90,7 @@ func TestEnumValues(t *testing.T) {
 	task := map[TaskRunPhase]string{
 		TaskRunPending: "Pending", TaskRunRunning: "Running",
 		TaskRunSucceeded: "Succeeded", TaskRunFailed: "Failed", TaskRunSkipped: "Skipped",
+		TaskRunCancelled: "Cancelled",
 	}
 	for k, want := range task {
 		assert.Equal(t, want, string(k))

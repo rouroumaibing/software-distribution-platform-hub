@@ -167,6 +167,23 @@ func (r *TaskRunRepository) MarkAwaitingGeneration(runID uuid.UUID, taskName, op
 	})
 }
 
+// CancelActive marks every Pending or Running task of a run as Cancelled.
+// Tasks that already reached a terminal phase keep their outcome: a task
+// that succeeded before the cancel did succeed. Returns the number of rows
+// moved so the caller can tell a cancel that cut into in-flight work from
+// one that landed after every task had settled.
+func (r *TaskRunRepository) CancelActive(runID uuid.UUID, operator string) (int64, error) {
+	res := r.DB.Model(&models.TaskRun{}).
+		Where("pipeline_run_id = ? AND phase IN ?", runID, []string{
+			string(runnerapi.TaskRunPending), string(runnerapi.TaskRunRunning),
+		}).
+		Updates(map[string]any{
+			"phase":   runnerapi.TaskRunCancelled,
+			"message": "cancelled by " + operator,
+		})
+	return res.RowsAffected, res.Error
+}
+
 // AwaitingGenerations returns the task names currently waiting for a new-gen
 // frame, mapped to their outgoing (archived) UID. One query per status frame
 // (empty for the vast majority of frames) avoids an N+1 lookup inside the
