@@ -134,6 +134,11 @@ func deleteComponents(tx *gorm.DB, scope *gorm.DB) error {
 			return tx.Where("component_id IN (?)", scope).
 				Delete(&componentmodels.ComponentEnvConfig{}).Error
 		},
+		// chart values: 硬删 —— 组件消失后其版本包默认值无消费方。
+		func() error {
+			return tx.Where("component_id IN (?)", scope).
+				Delete(&componentmodels.ComponentChartValues{}).Error
+		},
 		// bindings: 「随父级联」硬删，不走"给硬删表补 deleted_at"那条路。
 		// 依据: `component_role_bindings.component_id` 的外键**本就是 ON DELETE CASCADE**
 		// （见迁移 0001/0002），即 schema 作者已表达"绑定不应比组件活得久"。软删父节点

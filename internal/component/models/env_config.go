@@ -3,6 +3,8 @@ package models
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,14 +23,14 @@ import (
 //     user never set fall back to the chart's own defaults. Removing a key
 //     from Overrides therefore means "use the chart default again", not
 //     "remove the key from the deployment".
-//   - ChartValues: the chart's default values (the output of reading the
-//     chart's values.yaml) as observed at the last deployment. Read-only
-//     bookkeeping so the console can render the full effective document
-//     (defaults merged with overrides) and mark which keys are overridden.
+//   - BaseChartValues: a snapshot of the component's chart defaults
+//     (ComponentChartValues.Values) taken when this version was saved. It is
+//     the baseline the console compares the current defaults against to mark
+//     keys the chart has gained ("new") since the user last saved.
 //
 // Secret values are never stored here. A key whose value must be secret is
-// carried as a reference under SecretRefs and resolved into a Kubernetes
-// Secret at deploy time; the chart consumes it via secretKeyRef.
+// carried as a reference under SecretRefs; the referenced Kubernetes Secret
+// pre-exists in the target cluster and the chart consumes it via secretKeyRef.
 type ComponentEnvConfig struct {
 	ID            uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	ComponentID   uuid.UUID `gorm:"type:uuid;not null;uniqueIndex:idx_component_env_configs_scope_version" json:"componentId"`
@@ -36,8 +38,8 @@ type ComponentEnvConfig struct {
 	Version       int       `gorm:"not null;uniqueIndex:idx_component_env_configs_scope_version" json:"version"`
 	Comment       string    `gorm:"size:512" json:"comment,omitempty"`
 
-	Overrides   datatypes.JSON `gorm:"not null" json:"overrides"`
-	ChartValues datatypes.JSON `gorm:"not null" json:"chartValues"`
+	Overrides       datatypes.JSON `gorm:"not null" json:"overrides"`
+	BaseChartValues datatypes.JSON `gorm:"not null" json:"baseChartValues"`
 	// SecretRefs maps a values key to the credential reference that supplies
 	// it: {"db.password": {"ref": "<credential id>", "secret": "<k8s secret name>", "key": "<secret data key>"}}.
 	SecretRefs datatypes.JSON `gorm:"not null" json:"secretRefs"`
@@ -47,6 +49,27 @@ type ComponentEnvConfig struct {
 }
 
 func (ComponentEnvConfig) TableName() string { return "component_env_configs" }
+
+// ComponentChartValues is a component's current chart defaults: the
+// values.yaml of the version package its latest successful Build produced.
+// One row per component, overwritten on every successful build. It is
+// component-scoped (not per environment) because the defaults belong to the
+// package, and every environment of the component renders against the same
+// document; environments differ only in their overrides.
+type ComponentChartValues struct {
+	ComponentID uuid.UUID `gorm:"type:uuid;primaryKey" json:"componentId"`
+	// Values is the decoded values.yaml as a nested document.
+	Values datatypes.JSON `gorm:"not null" json:"values"`
+	// Source records where this document came from: the run and the chart
+	// package it was extracted from.
+	Source       string     `gorm:"size:512" json:"source,omitempty"`
+	ChartName    string     `gorm:"size:128" json:"chartName,omitempty"`
+	ChartVersion string     `gorm:"size:64" json:"chartVersion,omitempty"`
+	LastRunID    *uuid.UUID `gorm:"type:uuid" json:"lastRunId,omitempty"`
+	UpdatedAt    time.Time  `json:"updatedAt"`
+}
+
+func (ComponentChartValues) TableName() string { return "component_chart_values" }
 
 // SecretRef is one values key's credential reference. Ref points at the hub
 // credential store entry; Secret/Key name the Kubernetes Secret the deploy
@@ -197,6 +220,89 @@ func flattenInto(doc ValuesDoc, prefix string, out map[string]string) {
 			out[path] = fmt.Sprint(t)
 		}
 	}
+}
+
+// ---------- keys relative to the component's chart defaults ----------
+
+// leafPaths returns every dotted path of doc that is a scalar leaf (lists
+// count as leaves: they are addressable by one path even though
+// FlattenValues skips them as substitution sources).
+func leafPaths(doc ValuesDoc) map[string]struct{} {
+	out := map[string]struct{}{}
+	var walk func(prefix string, d ValuesDoc)
+	walk = func(prefix string, d ValuesDoc) {
+		for k, v := range d {
+			path := k
+			if prefix != "" {
+				path = prefix + "." + k
+			}
+			if sub, ok := v.(map[string]any); ok {
+				walk(path, sub)
+				continue
+			}
+			out[path] = struct{}{}
+		}
+	}
+	walk("", doc)
+	return out
+}
+
+// UnknownKeys lists the override paths that the chart's defaults do not
+// declare. Such keys would be silently ignored by helm, so Save rejects
+// them. A nil override (explicit deletion) is also checked: deleting a key
+// the chart does not have is equally a no-op.
+//
+// An override path is known when it names a chart leaf exactly, or when it
+// is an ancestor of chart leaves — the latter is how a nil override removes
+// a whole subtree ({"resources": null} against resources.limits.cpu), which
+// MergeValues treats as a legal explicit deletion and must not be rejected
+// here. A path *below* a leaf (resources.limits.cpu.units) stays unknown:
+// the chart declares no such nesting.
+func UnknownKeys(chartValues, overrides ValuesDoc) []string {
+	known := leafPaths(chartValues)
+	var out []string
+	for path := range leafPaths(overrides) {
+		if _, ok := known[path]; ok {
+			continue
+		}
+		if hasDescendant(known, path) {
+			continue
+		}
+		out = append(out, path)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// hasDescendant reports whether any path in known sits below prefix.
+func hasDescendant(known map[string]struct{}, prefix string) bool {
+	p := prefix + "."
+	for k := range known {
+		if strings.HasPrefix(k, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// NewKeys lists the default paths the chart gained since base was
+// snapshotted (present in current, absent in base).
+func NewKeys(base, current ValuesDoc) []string {
+	b := leafPaths(base)
+	var out []string
+	for path := range leafPaths(current) {
+		if _, ok := b[path]; !ok {
+			out = append(out, path)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// StaleKeys lists the override paths the chart no longer declares — the
+// user's override outlived the key it targeted.
+func StaleKeys(chartValues, overrides ValuesDoc) []string {
+	return UnknownKeys(chartValues, overrides)
 }
 
 // ---------- diff（键为扁平化点路径，secret 按 ref 比较） ----------

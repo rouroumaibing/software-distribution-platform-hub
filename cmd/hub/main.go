@@ -270,8 +270,10 @@ func main() {
 	catalogSvc := catalogsvc.NewCatalog(catalogRepo, pipelineRunRepo, serviceTreeRepo).WithCascade(cascadeDel)
 	componentSvc := componentsvc.NewComponentService(componentRepo, bindingRepo, componentRoleRepo, pipelineRunRepo).WithCascade(cascadeDel).WithArtifactSource(artifactRepo)
 	// 环境级 values 文档：每环境一份，只追加版本；触发时取 overrides 作为
-	// ${KEY} 替换源，部署后记录 chart 默认值。
-	envConfigSvc := componentsvc.NewEnvConfigService(envConfigRepo)
+	// ${KEY} 替换源。chart 默认值是组件级（ComponentChartValues），由 Build
+	// 任务产出版本包时抽取 values.yaml 写入，环境文档只存显式覆盖。
+	chartValuesRepo := componentrepo.NewChartValuesRepository(gdb)
+	envConfigSvc := componentsvc.NewEnvConfigService(envConfigRepo, chartValuesRepo)
 	// 共享变量组（ui-12 §5.3 / N-26）：org 级变量组 + 组件绑定；触发时合并。
 	variableGroupRepo := componentrepo.NewVariableGroupRepository(gdb)
 	variableGroupSvc := componentsvc.NewVariableGroupService(variableGroupRepo)

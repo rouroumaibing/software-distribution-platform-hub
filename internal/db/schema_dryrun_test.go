@@ -117,7 +117,7 @@ func TestSchema_ComponentEnvConfigsScopeVersionUnique(t *testing.T) {
 	if stmt == "" {
 		t.Fatalf("no CREATE TABLE emitted for component_env_configs:\n%s", ddl)
 	}
-	for _, want := range []string{`"component_id" uuid`, `"environment_id" uuid`, `"overrides"`, `"chart_values"`, `"secret_refs"`} {
+	for _, want := range []string{`"component_id" uuid`, `"environment_id" uuid`, `"overrides"`, `"base_chart_values"`, `"secret_refs"`} {
 		if !strings.Contains(stmt, want) {
 			t.Errorf("component_env_configs must carry column %s, got:\n%s", want, stmt)
 		}

@@ -14,21 +14,26 @@ import (
 )
 
 // EnvConfigService owns the per-environment values document: the effective
-// view the console renders (chart defaults ⊕ user overrides, with every
-// overridden path marked), the append-only save that produces a new
-// version, the key-level diff between two versions, and the chart-default
-// bookkeeping a deployment reports back.
+// view the console renders (component chart defaults ⊕ user overrides, with
+// every overridden path marked), the append-only save that produces a new
+// version, and the key-level diff between two versions. Chart defaults
+// themselves are component-scoped (ComponentChartValues) and are written by
+// the Build task through UpsertChartValues.
 type EnvConfigService struct {
-	repo *repository.EnvConfigRepository
+	repo      *repository.EnvConfigRepository
+	chartRepo *repository.ChartValuesRepository
 }
 
-func NewEnvConfigService(repo *repository.EnvConfigRepository) *EnvConfigService {
-	return &EnvConfigService{repo: repo}
+func NewEnvConfigService(repo *repository.EnvConfigRepository, chartRepo *repository.ChartValuesRepository) *EnvConfigService {
+	return &EnvConfigService{repo: repo, chartRepo: chartRepo}
 }
 
 // EffectiveConfig is the read model the console renders: the merged
 // document, the raw override set, the chart defaults, and the dotted paths
-// that came from overrides so the editor can mark overridden lines.
+// that came from overrides so the editor can mark overridden lines. NewKeys
+// / StaleKeys are relative to the component's *current* chart defaults:
+// NewKeys = defaults the chart gained since this version was saved,
+// StaleKeys = overrides whose key the chart no longer declares.
 type EffectiveConfig struct {
 	Version     int                         `json:"version"`
 	Merged      models.ValuesDoc            `json:"merged"`
@@ -36,28 +41,43 @@ type EffectiveConfig struct {
 	ChartValues models.ValuesDoc            `json:"chartValues"`
 	SecretRefs  map[string]models.SecretRef `json:"secretRefs"`
 	Overridden  []string                    `json:"overridden"`
+	NewKeys     []string                    `json:"newKeys"`
+	StaleKeys   []string                    `json:"staleKeys"`
 	Comment     string                      `json:"comment,omitempty"`
 	CreatedBy   *string                     `json:"createdBy,omitempty"`
 	CreatedAt   string                      `json:"createdAt,omitempty"`
 }
 
 // Get resolves the latest effective config for the scope. A scope with no
-// document yet returns an empty EffectiveConfig (version 0) so the console
-// can render a blank editor rather than a 404.
+// document yet returns the component's chart defaults with an empty override
+// set (version 0) so the console can render the defaults rather than a 404.
 func (s *EnvConfigService) Get(componentID, environmentID uuid.UUID) (*EffectiveConfig, error) {
+	chartValues, err := s.chartValues(componentID)
+	if err != nil {
+		return nil, err
+	}
 	row, err := s.repo.Latest(componentID, environmentID)
 	if err != nil {
 		return nil, err
 	}
 	if row == nil {
-		return &EffectiveConfig{Version: 0, Merged: models.ValuesDoc{}, Overrides: models.ValuesDoc{},
-			ChartValues: models.ValuesDoc{}, SecretRefs: map[string]models.SecretRef{}, Overridden: []string{}}, nil
+		merged, _ := models.MergeValues(chartValues, models.ValuesDoc{})
+		return &EffectiveConfig{Version: 0, Merged: merged, Overrides: models.ValuesDoc{},
+			ChartValues: chartValues, SecretRefs: map[string]models.SecretRef{}, Overridden: []string{},
+			NewKeys: []string{}, StaleKeys: []string{}}, nil
 	}
-	return s.toEffective(row)
+	return s.toEffective(row, chartValues)
 }
 
-// GetVersion resolves one pinned version (what a run launched with).
+// GetVersion resolves one pinned version (what a run launched with). The
+// merged view is rendered against the component's current chart defaults so
+// the console can show how that version looks today; the stored
+// BaseChartValues snapshot is what NewKeys are computed from.
 func (s *EnvConfigService) GetVersion(componentID, environmentID uuid.UUID, version int) (*EffectiveConfig, error) {
+	chartValues, err := s.chartValues(componentID)
+	if err != nil {
+		return nil, err
+	}
 	row, err := s.repo.GetVersion(componentID, environmentID, version)
 	if err != nil {
 		return nil, err
@@ -65,7 +85,7 @@ func (s *EnvConfigService) GetVersion(componentID, environmentID uuid.UUID, vers
 	if row == nil {
 		return nil, common.ErrNotFound.WithError(fmt.Errorf("环境配置 v%d 不存在", version))
 	}
-	return s.toEffective(row)
+	return s.toEffective(row, chartValues)
 }
 
 // GetByID resolves one row by primary key (the config_snapshot_id a run pins).
@@ -77,20 +97,43 @@ func (s *EnvConfigService) GetByID(id uuid.UUID) (*EffectiveConfig, error) {
 	if row == nil {
 		return nil, common.ErrNotFound.WithError(fmt.Errorf("环境配置 %s 不存在", id))
 	}
-	return s.toEffective(row)
+	chartValues, err := s.chartValues(row.ComponentID)
+	if err != nil {
+		return nil, err
+	}
+	return s.toEffective(row, chartValues)
 }
 
-// toEffective decodes a row and computes the merged view.
-func (s *EnvConfigService) toEffective(row *models.ComponentEnvConfig) (*EffectiveConfig, error) {
+// ChartValues returns the component's current chart defaults (the console's
+// "defaults" column). A component whose package has never been built yields
+// an empty document, not an error.
+func (s *EnvConfigService) ChartValues(componentID uuid.UUID) (models.ValuesDoc, error) {
+	return s.chartValues(componentID)
+}
+
+func (s *EnvConfigService) chartValues(componentID uuid.UUID) (models.ValuesDoc, error) {
+	row, err := s.chartRepo.Get(componentID)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return models.ValuesDoc{}, nil
+	}
+	return models.DecodeValues(row.Values)
+}
+
+// toEffective decodes a row and computes the merged view plus the new/stale
+// key marks relative to the component's current chart defaults.
+func (s *EnvConfigService) toEffective(row *models.ComponentEnvConfig, chartValues models.ValuesDoc) (*EffectiveConfig, error) {
 	overrides, err := models.DecodeValues(row.Overrides)
 	if err != nil {
 		return nil, err
 	}
-	chartValues, err := models.DecodeValues(row.ChartValues)
+	refs, err := models.DecodeSecretRefs(row.SecretRefs)
 	if err != nil {
 		return nil, err
 	}
-	refs, err := models.DecodeSecretRefs(row.SecretRefs)
+	base, err := models.DecodeValues(row.BaseChartValues)
 	if err != nil {
 		return nil, err
 	}
@@ -102,6 +145,8 @@ func (s *EnvConfigService) toEffective(row *models.ComponentEnvConfig) (*Effecti
 		ChartValues: chartValues,
 		SecretRefs:  refs,
 		Overridden:  overridden,
+		NewKeys:     models.NewKeys(base, chartValues),
+		StaleKeys:   models.StaleKeys(chartValues, overrides),
 		Comment:     row.Comment,
 		CreatedBy:   row.CreatedBy,
 		CreatedAt:   row.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
@@ -109,11 +154,13 @@ func (s *EnvConfigService) toEffective(row *models.ComponentEnvConfig) (*Effecti
 }
 
 // Save appends a new version carrying the given overrides (and secret refs).
-// chart_values are carried over from the previous version — they only
-// change when a deployment reports fresh chart defaults. A save whose
-// overrides + secret refs are byte-identical to the latest version is a
-// no-op (same dedup rule as pipeline versions) so an editor save loop
-// cannot flood the version list.
+// Every override key must exist in the component's current chart defaults —
+// a key the chart does not declare would be silently ignored by helm, so it
+// is rejected here with the offending keys listed (a component with no
+// recorded defaults skips the check: nothing to validate against). The
+// current defaults are snapshotted onto the row as BaseChartValues so later
+// builds can mark keys the chart gained. A save whose overrides + refs are
+// byte-identical to the latest version is a no-op.
 func (s *EnvConfigService) Save(componentID, environmentID uuid.UUID, overrides, secretRefs json.RawMessage, comment string, by *string) (*EffectiveConfig, error) {
 	ov, err := decodeDocOrEmpty(overrides)
 	if err != nil {
@@ -123,6 +170,21 @@ func (s *EnvConfigService) Save(componentID, environmentID uuid.UUID, overrides,
 	if err != nil {
 		return nil, common.ErrBadRequest.WithError(fmt.Errorf("secretRefs 不是合法的引用表: %w", err))
 	}
+	chartValues, err := s.chartValues(componentID)
+	if err != nil {
+		return nil, err
+	}
+	if len(chartValues) > 0 {
+		if unknown := models.UnknownKeys(chartValues, ov); len(unknown) > 0 {
+			return nil, common.DomainErrorWithReasons(common.KindComponent, 400, 4,
+				"Unknown values keys",
+				fmt.Sprintf("以下键不在组件当前版本的 values.yaml 中：%v", unknown))
+		}
+	}
+	cvJSON, err := models.EncodeValues(chartValues)
+	if err != nil {
+		return nil, err
+	}
 
 	var created *models.ComponentEnvConfig
 	err = s.repo.Tx().Transaction(func(tx *gorm.DB) error {
@@ -130,16 +192,12 @@ func (s *EnvConfigService) Save(componentID, environmentID uuid.UUID, overrides,
 		if lerr != nil {
 			return lerr
 		}
-		chartValues := models.ValuesDoc{}
 		if latest > 0 {
 			prev, perr := s.repo.GetVersion(componentID, environmentID, latest)
 			if perr != nil {
 				return perr
 			}
 			if prev != nil {
-				if cv, derr := models.DecodeValues(prev.ChartValues); derr == nil {
-					chartValues = cv
-				}
 				// Dedup: identical overrides + refs → no new version.
 				ovJSON, _ := models.EncodeValues(ov)
 				refJSON, _ := models.EncodeSecretRefs(refs)
@@ -151,18 +209,17 @@ func (s *EnvConfigService) Save(componentID, environmentID uuid.UUID, overrides,
 		}
 		ovJSON, e1 := models.EncodeValues(ov)
 		refJSON, e2 := models.EncodeSecretRefs(refs)
-		cvJSON, e3 := models.EncodeValues(chartValues)
-		if e1 != nil || e2 != nil || e3 != nil {
-			return fmt.Errorf("encode env config: %v %v %v", e1, e2, e3)
+		if e1 != nil || e2 != nil {
+			return fmt.Errorf("encode env config: %v %v", e1, e2)
 		}
 		row := &models.ComponentEnvConfig{
-			ComponentID:   componentID,
-			EnvironmentID: environmentID,
-			Comment:       comment,
-			Overrides:     ovJSON,
-			ChartValues:   cvJSON,
-			SecretRefs:    refJSON,
-			CreatedBy:     by,
+			ComponentID:     componentID,
+			EnvironmentID:   environmentID,
+			Comment:         comment,
+			Overrides:       ovJSON,
+			BaseChartValues: cvJSON,
+			SecretRefs:      refJSON,
+			CreatedBy:       by,
 		}
 		if aerr := s.repo.Append(tx, row); aerr != nil {
 			return aerr
@@ -173,62 +230,28 @@ func (s *EnvConfigService) Save(componentID, environmentID uuid.UUID, overrides,
 	if err != nil {
 		return nil, err
 	}
-	return s.toEffective(created)
+	return s.toEffective(created, chartValues)
 }
 
-// RecordChartValues stores the chart defaults a deployment observed (the
-// values.yaml of the chart the Release task installed). It appends a new
-// version only when the defaults actually changed; the overrides are
-// carried over unchanged. Called from the status path after a Release
-// task reports back.
-func (s *EnvConfigService) RecordChartValues(componentID, environmentID uuid.UUID, chartValues json.RawMessage, by *string) error {
-	cv, err := decodeDocOrEmpty(chartValues)
+// UpsertChartValues stores the chart defaults extracted from a version
+// package's values.yaml, replacing the component's previous defaults. Called
+// by the Build task's chart-values endpoint; source identifies the package.
+func (s *EnvConfigService) UpsertChartValues(componentID uuid.UUID, values json.RawMessage, source, chartName, chartVersion string, runID *uuid.UUID) error {
+	doc, err := decodeDocOrEmpty(values)
 	if err != nil {
-		return fmt.Errorf("chart values 不是合法的 values 文档: %w", err)
+		return common.ErrBadRequest.WithError(fmt.Errorf("values 不是合法的 values 文档: %w", err))
 	}
-	return s.repo.Tx().Transaction(func(tx *gorm.DB) error {
-		latest, lerr := s.repo.LockLatest(tx, componentID, environmentID)
-		if lerr != nil {
-			return lerr
-		}
-		if latest == 0 {
-			// No document yet: the first version is chart defaults only.
-			cvJSON, e := models.EncodeValues(cv)
-			if e != nil {
-				return e
-			}
-			empty, _ := models.EncodeValues(models.ValuesDoc{})
-			emptyRefs, _ := models.EncodeSecretRefs(nil)
-			row := &models.ComponentEnvConfig{
-				ComponentID: componentID, EnvironmentID: environmentID,
-				Comment:     "chart defaults (observed at first deploy)",
-				Overrides:   empty,
-				ChartValues: cvJSON,
-				SecretRefs:  emptyRefs,
-				CreatedBy:   by,
-			}
-			return s.repo.Append(tx, row)
-		}
-		prev, perr := s.repo.GetVersion(componentID, environmentID, latest)
-		if perr != nil {
-			return perr
-		}
-		cvJSON, e := models.EncodeValues(cv)
-		if e != nil {
-			return e
-		}
-		if prev != nil && string(prev.ChartValues) == string(cvJSON) {
-			return nil // defaults unchanged → nothing to record
-		}
-		row := &models.ComponentEnvConfig{
-			ComponentID: componentID, EnvironmentID: environmentID,
-			Comment:     "chart defaults updated",
-			Overrides:   prev.Overrides,
-			ChartValues: cvJSON,
-			SecretRefs:  prev.SecretRefs,
-			CreatedBy:   by,
-		}
-		return s.repo.Append(tx, row)
+	vJSON, err := models.EncodeValues(doc)
+	if err != nil {
+		return err
+	}
+	return s.chartRepo.Upsert(&models.ComponentChartValues{
+		ComponentID:  componentID,
+		Values:       vJSON,
+		Source:       source,
+		ChartName:    chartName,
+		ChartVersion: chartVersion,
+		LastRunID:    runID,
 	})
 }
 
