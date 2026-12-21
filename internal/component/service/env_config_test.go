@@ -236,3 +236,39 @@ func (s *EnvConfigService) chartRepoGet(dst *models.ComponentChartValues, compon
 	*dst = *row
 	return nil
 }
+
+// sameValuesDoc must be insensitive to the way PostgreSQL's jsonb type
+// re-renders a document on read: a space after every ':' and ',' and keys
+// reordered (shorter keys first). A byte comparison fails on both, which made
+// Save append a version on every call even with an unchanged body.
+func TestSameValuesDoc_IgnoresJsonbRendering(t *testing.T) {
+	// What the service marshals (encoding/json: compact, insertion order).
+	fresh := json.RawMessage(`{"image":{"tag":"2.0"},"replicas":3,"b":true,"a":"x"}`)
+	// What jsonb hands back for the same document.
+	pgRendered := json.RawMessage(`{"a": "x", "b": true, "image": {"tag": "2.0"}, "replicas": 3}`)
+	if !sameValuesDoc(fresh, pgRendered) {
+		t.Fatalf("jsonb-rendered document must compare equal to the marshalled one")
+	}
+}
+
+func TestSameValuesDoc_DetectsRealChanges(t *testing.T) {
+	cases := []struct{ name, a, b string }{
+		{"value changed", `{"replicas":3}`, `{"replicas":4}`},
+		{"key added", `{"replicas":3}`, `{"replicas":3,"x":1}`},
+		{"key removed", `{"replicas":3,"x":1}`, `{"replicas":3}`},
+		{"type changed", `{"tag":"2.0"}`, `{"tag":2.0}`},
+		{"nested change", `{"image":{"tag":"1"}}`, `{"image":{"tag":"2"}}`},
+		{"null vs missing", `{"x":null}`, `{}`},
+	}
+	for _, c := range cases {
+		if sameValuesDoc(json.RawMessage(c.a), json.RawMessage(c.b)) {
+			t.Errorf("%s: must not compare equal", c.name)
+		}
+	}
+}
+
+func TestSameValuesDoc_UndecodableNeverEqual(t *testing.T) {
+	if sameValuesDoc(json.RawMessage(`{`), json.RawMessage(`{`)) {
+		t.Fatalf("two undecodable documents must not compare equal")
+	}
+}

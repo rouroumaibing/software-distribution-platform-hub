@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sort"
 
 	"github.com/google/uuid"
@@ -193,6 +194,12 @@ func (s *EnvConfigService) Save(componentID, environmentID uuid.UUID, overrides,
 		return nil, err
 	}
 
+	ovJSON, e1 := models.EncodeValues(ov)
+	refJSON, e2 := models.EncodeSecretRefs(refs)
+	if e1 != nil || e2 != nil {
+		return nil, fmt.Errorf("encode env config: %v %v", e1, e2)
+	}
+
 	var created *models.ComponentEnvConfig
 	err = s.repo.Tx().Transaction(func(tx *gorm.DB) error {
 		latest, lerr := s.repo.LockLatest(tx, componentID, environmentID)
@@ -205,19 +212,16 @@ func (s *EnvConfigService) Save(componentID, environmentID uuid.UUID, overrides,
 				return perr
 			}
 			if prev != nil {
-				// Dedup: identical overrides + refs → no new version.
-				ovJSON, _ := models.EncodeValues(ov)
-				refJSON, _ := models.EncodeSecretRefs(refs)
-				if string(prev.Overrides) == string(ovJSON) && string(prev.SecretRefs) == string(refJSON) {
+				// Dedup: semantically identical overrides + refs → no new version.
+				// Compare decoded documents, not raw bytes: the columns are jsonb,
+				// and PostgreSQL re-renders them on read (spaces after ':' and ',',
+				// keys reordered), so a byte comparison against the freshly
+				// marshalled input never matches and every save appends a version.
+				if sameValuesDoc(prev.Overrides, ovJSON) && sameValuesDoc(prev.SecretRefs, refJSON) {
 					created = prev
 					return nil
 				}
 			}
-		}
-		ovJSON, e1 := models.EncodeValues(ov)
-		refJSON, e2 := models.EncodeSecretRefs(refs)
-		if e1 != nil || e2 != nil {
-			return fmt.Errorf("encode env config: %v %v", e1, e2)
 		}
 		row := &models.ComponentEnvConfig{
 			ComponentID:     componentID,
@@ -347,6 +351,19 @@ func (s *EnvConfigService) LatestOverrides(componentID, environmentID uuid.UUID)
 		return nil
 	}
 	return models.FlattenValues(ov)
+}
+
+// sameValuesDoc reports whether two JSON documents are semantically equal.
+// Both sides are decoded to any (maps → map[string]any, numbers → float64)
+// and compared with reflect.DeepEqual, so whitespace and key order — which
+// PostgreSQL's jsonb type normalises on read — do not affect the result.
+// An undecodable side is never equal.
+func sameValuesDoc(a, b []byte) bool {
+	var da, db any
+	if json.Unmarshal(a, &da) != nil || json.Unmarshal(b, &db) != nil {
+		return false
+	}
+	return reflect.DeepEqual(da, db)
 }
 
 func decodeDocOrEmpty(raw json.RawMessage) (models.ValuesDoc, error) {
