@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+
 	"github.com/google/uuid"
 
 	componentmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/component/models"
@@ -43,6 +45,41 @@ func (a runVarSource) EnvironmentParams(componentID, environmentID uuid.UUID) []
 		out = append(out, runnerapi.Param{Name: k, Value: v})
 	}
 	return out
+}
+
+// EnvironmentHelmValues returns the override document of one pinned config
+// version as raw JSON for the release task's -f values file. Nil when the
+// snapshot is unknown or empty, so a run without a config contributes no
+// HelmValues and the chart's own defaults stand.
+func (a runVarSource) EnvironmentHelmValues(configSnapshotID uuid.UUID) json.RawMessage {
+	if configSnapshotID == uuid.Nil {
+		return nil
+	}
+	row, err := a.envConfigRepo.GetByID(configSnapshotID)
+	if err != nil || row == nil {
+		return nil
+	}
+	return nonEmptyOverrides(row.Overrides)
+}
+
+// LatestHelmValues is the trigger-time counterpart of EnvironmentHelmValues:
+// the override document of the environment's newest config version.
+func (a runVarSource) LatestHelmValues(componentID, environmentID uuid.UUID) json.RawMessage {
+	if environmentID == uuid.Nil {
+		return nil
+	}
+	row, err := a.envConfigRepo.Latest(componentID, environmentID)
+	if err != nil || row == nil {
+		return nil
+	}
+	return nonEmptyOverrides(row.Overrides)
+}
+
+func nonEmptyOverrides(raw []byte) json.RawMessage {
+	if len(raw) == 0 || string(raw) == "{}" {
+		return nil
+	}
+	return json.RawMessage(raw)
 }
 
 // GroupParams flattens the component's bound variable groups (ascending

@@ -488,16 +488,36 @@ func (b *JobBuilder) releaseContainer(tr *sdpv1alpha1.TaskRun) corev1.Container 
 		if ns != "" {
 			cmd = append(cmd, "--namespace", ns)
 		}
-		// Values injected from the hub's parameter management.
-		for k, v := range spec.Values {
-			cmd = append(cmd, "--set", k+"="+v)
-		}
 		c := corev1.Container{
 			Name:         "release",
 			Image:        firstNonEmpty(tr.Spec.Image, b.HelmImage),
 			Command:      cmd,
 			WorkingDir:   workspaceMountPath,
 			VolumeMounts: []corev1.VolumeMount{{Name: "workspace", MountPath: workspaceMountPath}},
+		}
+		// Values (template tier, flat dotted paths) ⊕ HelmValues (environment
+		// tier, nested) are merged into one values file passed with -f, so the
+		// environment outranks the template (release_values.go). The merged
+		// YAML rides in as an env var and is written to a file by a shell
+		// preamble — the same pattern the manifest branch uses for SDP_MANIFEST.
+		values, verr := mergeReleaseValues(spec)
+		if verr != nil {
+			return corev1.Container{
+				Name:  "release",
+				Image: b.HelmImage,
+				Command: []string{"sh", "-c",
+					fmt.Sprintf("echo 'release task values: %v' >&2; exit 1", verr)},
+				WorkingDir:   workspaceMountPath,
+				VolumeMounts: []corev1.VolumeMount{{Name: "workspace", MountPath: workspaceMountPath}},
+			}
+		}
+		if values != "" {
+			cmd = append(cmd, "-f", helmValuesFile)
+			c.Command = []string{"sh", "-c",
+				fmt.Sprintf("printf '%%s' \"$SDP_HELM_VALUES\" > %s && exec \"$@\"", helmValuesFile),
+				"sh"}
+			c.Command = append(c.Command, cmd...)
+			c.Env = append(c.Env, corev1.EnvVar{Name: "SDP_HELM_VALUES", Value: values})
 		}
 		return c
 	}

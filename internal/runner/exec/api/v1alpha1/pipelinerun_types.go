@@ -1,6 +1,8 @@
 package v1alpha1
 
 import (
+	"encoding/json"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -429,10 +431,21 @@ type ReleaseSpec struct {
 	// Manifest is required when Source == Manifest.
 	Manifest *ManifestSource `json:"manifest,omitempty"`
 
-	// Values are injected (from the hub's parameter management) as Helm
-	// --set pairs (chart) or object fields (manifest). Kept as a flat
-	// key/value map so the runner stays free of any templating logic.
+	// Values are the task template's own values: a flat dotted-path map
+	// (from ReleaseConfig on the task template, after ${KEY} substitution).
+	// For charts the runner merges them, key by key, into the single
+	// values file it hands to helm; for manifests they are object fields.
 	Values map[string]string `json:"values,omitempty"`
+
+	// HelmValues are the environment's structured overrides (the
+	// component_env_configs overrides document for the run's bound
+	// environment): a nested JSON object carried as raw bytes so lists,
+	// numbers and null removals survive the hub → runner boundary
+	// intact, and so the CRD deepcopy stays generatable (map[string]any
+	// is rejected by controller-gen). For charts the runner merges
+	// Values ⊕ HelmValues into one values file passed with -f;
+	// HelmValues win on conflict (environment > template).
+	HelmValues json.RawMessage `json:"helmValues,omitempty"`
 
 	// TargetNamespace overrides the run namespace for this release.
 	TargetNamespace string `json:"targetNamespace,omitempty"`

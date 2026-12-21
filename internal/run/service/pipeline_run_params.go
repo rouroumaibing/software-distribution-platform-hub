@@ -39,6 +39,17 @@ type VarSource interface {
 	// uuid.Nil when the target did not resolve to a bound environment —
 	// implementations return no params in that case.
 	EnvironmentParams(componentID, environmentID uuid.UUID) []runnerapi.Param
+	// EnvironmentHelmValues returns the override document of one pinned
+	// config version (the configSnapshotId a run carries) as raw JSON, the
+	// nested shape helm consumes via -f. Nil when the snapshot does not
+	// exist or carries no overrides. Reading by snapshot id — not by the
+	// environment's latest — is what keeps a rerun that reuses its config
+	// on the exact values it was launched with.
+	EnvironmentHelmValues(configSnapshotID uuid.UUID) json.RawMessage
+	// LatestHelmValues is the trigger-time counterpart: the override
+	// document of the environment's newest config version (the one the run
+	// being created is about to pin). environmentID uuid.Nil yields nil.
+	LatestHelmValues(componentID, environmentID uuid.UUID) json.RawMessage
 	// GroupParams returns the entries of the component's bound variable
 	// groups, ascending priority (the resolver applies them in order, so the
 	// last application wins duplicate keys).

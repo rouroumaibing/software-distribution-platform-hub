@@ -60,7 +60,7 @@ func (s *PipelineRunService) Trigger(pipelineID uuid.UUID, req *models.TriggerRe
 		ns = defaultTargetNamespace
 	}
 	envID := s.resolveTriggerEnvironment(pipelineID, targetID, ns)
-	spec, err := s.buildSpec(pipelineID, req, envID)
+	spec, err := s.buildSpec(pipelineID, req, envID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +149,7 @@ func (s *PipelineRunService) triggerFanout(pipelineID uuid.UUID, req *models.Tri
 	// 生产强审批（B-11）：**先**判定再建任何 run —— 拒绝时不能留下半个 fan-out。
 	// 审批语义是流水线级的，用首个 target 的 spec 判定即可（各 target 的 spec
 	// 只在环境参数上不同，不影响审批门禁）。
-	firstSpec, err := s.buildSpec(pipelineID, req, s.resolveTriggerEnvironment(pipelineID, req.TargetIDs[0], ns))
+	firstSpec, err := s.buildSpec(pipelineID, req, s.resolveTriggerEnvironment(pipelineID, req.TargetIDs[0], ns), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +162,7 @@ func (s *PipelineRunService) triggerFanout(pipelineID uuid.UUID, req *models.Tri
 		// 每个 target 绑定各自的环境，values 覆盖随之不同：spec 与 params
 		// 必须按 target 独立构建，不能共用一份。
 		envID := s.resolveTriggerEnvironment(pipelineID, tid, ns)
-		spec, err := s.buildSpec(pipelineID, req, envID)
+		spec, err := s.buildSpec(pipelineID, req, envID, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -924,7 +924,11 @@ func (s *PipelineRunService) selectTarget(reqTargetID *uuid.UUID) (uuid.UUID, er
 // task in the immediately preceding stage, unless hand-authored).
 // environmentID selects the environment-values tier of the trigger-time
 // param resolution (uuid.Nil = no environment bound, tier contributes nothing).
-func (s *PipelineRunService) buildSpec(pipelineID uuid.UUID, req *models.TriggerRequest, environmentID uuid.UUID) (*runnerapi.PipelineRunSpec, error) {
+// configSnapshotID selects which config version's overrides ride on Release
+// tasks as HelmValues: nil = the environment's latest (trigger time — the
+// run being created pins that very version next), non-nil = that pinned
+// version (a rerun reusing its config must deploy the values it launched with).
+func (s *PipelineRunService) buildSpec(pipelineID uuid.UUID, req *models.TriggerRequest, environmentID uuid.UUID, configSnapshotID *uuid.UUID) (*runnerapi.PipelineRunSpec, error) {
 	p, err := s.pipelineRepo.GetByID(pipelineID)
 	if err != nil {
 		return nil, err
@@ -974,6 +978,17 @@ func (s *PipelineRunService) buildSpec(pipelineID uuid.UUID, req *models.Trigger
 	}
 	// G-5（hub 半边）：`${KEY}` 文本替换在触发时完成，模板保持静态。
 	subst := paramsMap(eff)
+	// Release tasks carry the environment's structured overrides as a
+	// nested document (HelmValues) alongside the flattened ${KEY} tier —
+	// the flat form cannot express lists / typed numbers / null removals.
+	var helmValues json.RawMessage
+	if s.varSource != nil && environmentID != uuid.Nil {
+		if configSnapshotID != nil {
+			helmValues = s.varSource.EnvironmentHelmValues(*configSnapshotID)
+		} else {
+			helmValues = s.varSource.LatestHelmValues(p.ComponentID, environmentID)
+		}
+	}
 
 	var prevStageTaskNames []string
 	for _, stage := range stages {
@@ -986,6 +1001,9 @@ func (s *PipelineRunService) buildSpec(pipelineID uuid.UUID, req *models.Trigger
 			task, err := templateToTaskSpec(&tpl, subst)
 			if err != nil {
 				return nil, err
+			}
+			if task.Type == runnerapi.TaskTypeRelease && task.ReleaseSpec != nil && len(helmValues) > 0 {
+				task.ReleaseSpec.HelmValues = helmValues
 			}
 			task.Stage = stage.Name
 			// Hand-authored DependsOn always wins (both cross-stage and

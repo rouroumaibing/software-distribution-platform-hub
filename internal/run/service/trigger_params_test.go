@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/google/uuid"
@@ -121,3 +122,10 @@ func (f fakeVarSource) EnvironmentParams(_, environmentID uuid.UUID) []runnerapi
 	return f.env
 }
 func (f fakeVarSource) GroupParams(uuid.UUID) []runnerapi.Param { return f.group }
+
+// EnvironmentHelmValues / LatestHelmValues complete the VarSource interface
+// for the fake: the trigger_params tests exercise the flat ${KEY} tier only,
+// so the nested tier yields nothing unless a test sets it.
+func (f fakeVarSource) EnvironmentHelmValues(uuid.UUID) json.RawMessage { return nil }
+
+func (f fakeVarSource) LatestHelmValues(uuid.UUID, uuid.UUID) json.RawMessage { return nil }

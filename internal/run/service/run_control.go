@@ -416,7 +416,7 @@ func (s *PipelineRunService) refreshRunConfig(run *models.PipelineRun) (*refresh
 		_ = json.Unmarshal(run.Params, &req.Params)
 	}
 	req.TargetNamespace = run.CRNamespace
-	spec, err := s.buildSpec(run.PipelineID, &req, *run.EnvironmentID)
+	spec, err := s.buildSpec(run.PipelineID, &req, *run.EnvironmentID, &snapshotID)
 	if err != nil {
 		return nil, err
 	}
