@@ -1,40 +1,46 @@
 package main
 
 import (
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
-
 	"github.com/google/uuid"
 
+	componentmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/component/models"
 	componentrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/component/repository"
 	componentsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/component/service"
+
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
 )
 
-// runVarSource adapts the component config + variable-group services to the
-// run service's VarSource interface (ui-12 §5.3 / N-26). It supplies the two
-// lower tiers of the trigger-time param resolution:
+// runVarSource adapts the environment config + variable-group services to
+// the run service's VarSource interface (ui-12 §5.3 / N-26). It supplies
+// the two lower tiers of the trigger-time param resolution:
 //
-//	declared defaults < group vars < component vars < run inputs
+//	declared defaults < group vars < environment overrides < run inputs
 //
-// Secret config rows are excluded — secrets reach tasks via the credential /
-// secret-ref flow, never as plaintext run params.
+// The environment tier is the per-environment values document's override
+// set (dotted paths flattened to ${KEY} names). Secret references are
+// excluded — secrets reach tasks as Kubernetes Secrets via secretKeyRef,
+// never as plaintext run params.
 type runVarSource struct {
-	componentConfigRepo *componentrepo.ComponentConfigRepository
-	variableGroups      *componentsvc.VariableGroupService
+	envConfigRepo  *componentrepo.EnvConfigRepository
+	variableGroups *componentsvc.VariableGroupService
 }
 
-// ComponentParams flattens the component's non-secret config rows into
-// trigger params (environment-unscoped global defaults).
-func (a runVarSource) ComponentParams(componentID uuid.UUID) []runnerapi.Param {
-	rows, err := a.componentConfigRepo.ListAll(componentID, nil)
+// EnvironmentParams flattens the environment's override keys into trigger
+// params. A scope with no document yields no params (chart defaults are
+// not injected as ${KEY} — they live in the chart, not the run).
+func (a runVarSource) EnvironmentParams(componentID, environmentID uuid.UUID) []runnerapi.Param {
+	row, err := a.envConfigRepo.Latest(componentID, environmentID)
+	if err != nil || row == nil {
+		return nil
+	}
+	ov, err := componentmodels.DecodeValues(row.Overrides)
 	if err != nil {
 		return nil
 	}
-	out := make([]runnerapi.Param, 0, len(rows))
-	for _, r := range rows {
-		if r.IsSecret || r.Key == "" {
-			continue
-		}
-		out = append(out, runnerapi.Param{Name: r.Key, Value: r.Value})
+	flat := componentmodels.FlattenValues(ov)
+	out := make([]runnerapi.Param, 0, len(flat))
+	for k, v := range flat {
+		out = append(out, runnerapi.Param{Name: k, Value: v})
 	}
 	return out
 }
@@ -51,4 +57,24 @@ func (a runVarSource) GroupParams(componentID uuid.UUID) []runnerapi.Param {
 		out = append(out, runnerapi.Param{Name: e.Key, Value: e.Value})
 	}
 	return out
+}
+
+// PinConfig resolves the environment's current config version for a run being
+// created; ok=false when the environment has no config document yet.
+func (a runVarSource) PinConfig(componentID, environmentID uuid.UUID) (uuid.UUID, bool) {
+	return a.latestConfigID(componentID, environmentID)
+}
+
+// LatestConfig is the rerun-with-latest counterpart of PinConfig: the version
+// a rerun should re-pin the run to.
+func (a runVarSource) LatestConfig(componentID, environmentID uuid.UUID) (uuid.UUID, bool) {
+	return a.latestConfigID(componentID, environmentID)
+}
+
+func (a runVarSource) latestConfigID(componentID, environmentID uuid.UUID) (uuid.UUID, bool) {
+	row, err := a.envConfigRepo.Latest(componentID, environmentID)
+	if err != nil || row == nil {
+		return uuid.Nil, false
+	}
+	return row.ID, true
 }

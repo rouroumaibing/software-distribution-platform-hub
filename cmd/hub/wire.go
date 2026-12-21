@@ -376,6 +376,7 @@ type runServiceDeps struct {
 	production     runsvc.ProductionPolicy
 	artifacts      runsvc.ArtifactRegistry
 	vars           runsvc.VarSource
+	configPinner   runsvc.ConfigPinner
 	componentGuard runsvc.ComponentGuard
 	// runTokenMinter：per-run 短时效 token 铸造器（runner-auth.md §3）。
 	// nil（未配置密钥且 dev 随机密钥被禁用等形态）= 不下发 token，签发端
@@ -428,6 +429,7 @@ func wirePipelineRuntime(ctx context.Context, cfg *config.Config, deps runServic
 		RunTokenMinter:       deps.runTokenMinter,
 		ApproveTxCoordinator: deps.approveTx,
 		SweepGate:            deps.sweepGate,
+		ConfigPinner:         deps.configPinner,
 	}
 	runSvc, err := runsvc.NewPipelineRunServiceWithOptions(deps.runRepo, deps.taskRepo,
 		deps.pipelineRepo, deps.stageRepo, deps.taskTemplateRepo, deps.targetSvc,

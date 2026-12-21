@@ -28,14 +28,17 @@ type ArtifactRegistry interface {
 	RegisterProduced(componentID, runID, taskRunID uuid.UUID, taskName, version string, storageKeys []string)
 }
 
-// VarSource supplies the component-variable tiers of the trigger-time param
+// VarSource supplies the variable tiers of the trigger-time param
 // resolution (ui-12 §5.3 / N-26). Implemented by a small adapter over the
-// component config + variable-group services (wired via
+// environment-config + variable-group services (wired via
 // PipelineRunOptions.VariableTierResolutionEnabled); nil disables the tiers
 // (tests, minimal hubs).
 type VarSource interface {
-	// ComponentParams returns the component's non-secret config entries.
-	ComponentParams(componentID uuid.UUID) []runnerapi.Param
+	// EnvironmentParams returns the environment's override keys for the
+	// component (dotted values paths as ${KEY} names). environmentID is
+	// uuid.Nil when the target did not resolve to a bound environment —
+	// implementations return no params in that case.
+	EnvironmentParams(componentID, environmentID uuid.UUID) []runnerapi.Param
 	// GroupParams returns the entries of the component's bound variable
 	// groups, ascending priority (the resolver applies them in order, so the
 	// last application wins duplicate keys).
@@ -44,12 +47,12 @@ type VarSource interface {
 
 // triggerParams resolves the effective run params for a trigger:
 //
-//	declared defaults < group vars < component vars < run inputs
+//	declared defaults < group vars < environment overrides < run inputs
 //
 // A tier only fills keys no stronger tier provided later (later add() calls
 // overwrite earlier ones), so run inputs always win. Pure over its inputs —
 // unit-testable without a DB.
-func (s *PipelineRunService) triggerParams(p *pipelinemodels.Pipeline, runParams []runnerapi.Param) []runnerapi.Param {
+func (s *PipelineRunService) triggerParams(p *pipelinemodels.Pipeline, environmentID uuid.UUID, runParams []runnerapi.Param) []runnerapi.Param {
 	out := []runnerapi.Param{}
 	idx := map[string]int{}
 	add := func(name, value string) {
@@ -69,13 +72,15 @@ func (s *PipelineRunService) triggerParams(p *pipelinemodels.Pipeline, runParams
 			add(d.Name, d.Default)
 		}
 	}
-	// 2/3. group vars then component vars (component wins on conflict).
+	// 2/3. group vars then environment overrides (environment wins on conflict).
 	if s.varSource != nil {
 		for _, prm := range s.varSource.GroupParams(p.ComponentID) {
 			add(prm.Name, prm.Value)
 		}
-		for _, prm := range s.varSource.ComponentParams(p.ComponentID) {
-			add(prm.Name, prm.Value)
+		if environmentID != uuid.Nil {
+			for _, prm := range s.varSource.EnvironmentParams(p.ComponentID, environmentID) {
+				add(prm.Name, prm.Value)
+			}
 		}
 	}
 	// 4. run inputs (highest priority).

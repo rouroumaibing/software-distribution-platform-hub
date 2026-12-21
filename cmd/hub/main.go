@@ -165,7 +165,7 @@ func main() {
 	serviceTreeRepo := orgrepo.NewServiceTreeRepository(gdb)
 	catalogRepo := catalogrepo.NewServiceRepository(gdb)
 	componentRepo := componentrepo.NewComponentRepository(gdb)
-	componentConfigRepo := componentrepo.NewComponentConfigRepository(gdb)
+	envConfigRepo := componentrepo.NewEnvConfigRepository(gdb)
 	targetRepo := targetrepo.NewTargetRepository(gdb)
 	envRepo := envrepo.NewEnvironmentRepository(gdb)
 	credRepo := credrepo.NewCredentialRepository(gdb)
@@ -269,17 +269,14 @@ func main() {
 	cascadeDel := cascade.NewDeleter(gdb)
 	catalogSvc := catalogsvc.NewCatalog(catalogRepo, pipelineRunRepo, serviceTreeRepo).WithCascade(cascadeDel)
 	componentSvc := componentsvc.NewComponentService(componentRepo, bindingRepo, componentRoleRepo, pipelineRunRepo).WithCascade(cascadeDel).WithArtifactSource(artifactRepo)
-	componentConfigSvc := componentsvc.NewComponentConfigService(componentConfigRepo, envRepo)
-	// 整环境配置版本化（ui-12 §4.1/§4.2 / N-18/N-19）：配置每次变更自动捕获
-	// 快照版本；回滚/对比走 ConfigVersionHandler。
-	configSnapshotRepo := componentrepo.NewConfigSnapshotRepository(gdb)
-	configSnapshotSvc := componentsvc.NewConfigSnapshotService(configSnapshotRepo, componentConfigRepo)
-	componentConfigSvc.AttachSnapshots(configSnapshotSvc)
+	// 环境级 values 文档：每环境一份，只追加版本；触发时取 overrides 作为
+	// ${KEY} 替换源，部署后记录 chart 默认值。
+	envConfigSvc := componentsvc.NewEnvConfigService(envConfigRepo)
 	// 共享变量组（ui-12 §5.3 / N-26）：org 级变量组 + 组件绑定；触发时合并。
 	variableGroupRepo := componentrepo.NewVariableGroupRepository(gdb)
 	variableGroupSvc := componentsvc.NewVariableGroupService(variableGroupRepo)
 	targetSvc := targetsvc.NewTargetService(targetRepo)
-	envSvc := envsvc.NewEnvironmentService(envRepo, targetRepo, componentConfigRepo)
+	envSvc := envsvc.NewEnvironmentService(envRepo, targetRepo, envConfigRepo)
 	credSvc := credsvc.NewCredentialService(credRepo)
 	envGroupSvc := envgroupsvc.NewEnvironmentGroupService(envGroupRepo)
 	// versionSvc 是流水线定义历史的**唯一写者**：pipelines.version 的自增与
@@ -400,8 +397,12 @@ func main() {
 		artifacts:        artifactSvc,
 		runTokenMinter:   runTokenMinter,
 		vars: runVarSource{
-			componentConfigRepo: componentConfigRepo,
-			variableGroups:      variableGroupSvc,
+			envConfigRepo:  envConfigRepo,
+			variableGroups: variableGroupSvc,
+		},
+		configPinner: runVarSource{
+			envConfigRepo:  envConfigRepo,
+			variableGroups: variableGroupSvc,
 		},
 		componentGuard: componentLifecycleAdapter{componentSvc},
 		notifySink:     notificationSvc.Dispatch,
@@ -497,8 +498,7 @@ func main() {
 	componentHandler := componenthandler.NewComponentHandler(componentSvc)
 	// §6.1 依赖图（服务树治理）：声明/解除/双向列表，环在写入时拒绝。
 	dependencySvc := componentsvc.NewDependencyService(componentrepo.NewDependencyRepository(gdb), componentSvc)
-	componentConfigHandler := componenthandler.NewComponentConfigHandler(componentConfigSvc)
-	configVersionHandler := componenthandler.NewConfigVersionHandler(configSnapshotSvc)
+	envConfigHandler := componenthandler.NewEnvConfigHandler(envConfigSvc)
 	variableGroupHandler := componenthandler.NewVariableGroupHandler(variableGroupSvc)
 	targetHandler := targethandler.NewTargetHandler(targetSvc)
 	envHandler := envhandler.NewEnvironmentHandler(envSvc)
@@ -894,13 +894,11 @@ func main() {
 	// 写=config:update。组织级 variable-groups CRUD 与按绑定 id 的 Unbind
 	// （路由参数是绑定 id 非 :id 组件，无法用 ResourceComponent 包装）仍走
 	// 各 handler 的 RegisterRoutes —— 跟进条目见 pytest 仓设计文档。
-	scoped.GET("/components/:id/configs", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigRead, componentConfigHandler.List)...)
-	scoped.PUT("/components/:id/configs/:key", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigUpdate, componentConfigHandler.Upsert)...)
-	scoped.DELETE("/components/:id/configs/:key", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigUpdate, componentConfigHandler.Delete)...)
-	scoped.GET("/components/:id/config-versions", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigRead, configVersionHandler.List)...)
-	scoped.GET("/components/:id/config-versions/diff", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigRead, configVersionHandler.Diff)...)
-	scoped.GET("/components/:id/config-versions/:version", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigRead, configVersionHandler.Get)...)
-	scoped.POST("/components/:id/config-versions/:version/rollback", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigUpdate, configVersionHandler.Rollback)...)
+	scoped.GET("/components/:id/env-configs/:envId", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigRead, envConfigHandler.Get)...)
+	scoped.PUT("/components/:id/env-configs/:envId", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigUpdate, envConfigHandler.Save)...)
+	scoped.GET("/components/:id/env-configs/:envId/versions", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigRead, envConfigHandler.ListVersions)...)
+	scoped.GET("/components/:id/env-configs/:envId/versions/:version", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigRead, envConfigHandler.GetVersion)...)
+	scoped.GET("/components/:id/env-configs/:envId/diff", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigRead, envConfigHandler.Diff)...)
 	scoped.GET("/components/:id/variable-group-bindings", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigRead, variableGroupHandler.ListBindings)...)
 	scoped.POST("/components/:id/variable-group-bindings", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigUpdate, variableGroupHandler.Bind)...)
 

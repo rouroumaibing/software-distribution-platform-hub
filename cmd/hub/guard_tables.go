@@ -95,9 +95,7 @@ func guardedRoutes(coord *coordination.Coordinator) []middleware.RouteKey {
 		{Method: http.MethodPut, Path: "/api/v1/components/:id/approval-policies"},
 		{Method: http.MethodPost, Path: "/api/v1/components/:id/dependencies"},
 		{Method: http.MethodDelete, Path: "/api/v1/components/:id/dependencies"},
-		{Method: http.MethodPut, Path: "/api/v1/components/:id/configs/:key"},
-		{Method: http.MethodDelete, Path: "/api/v1/components/:id/configs/:key"},
-		{Method: http.MethodPost, Path: "/api/v1/components/:id/config-versions/:version/rollback"},
+		{Method: http.MethodPut, Path: "/api/v1/components/:id/env-configs/:envId"},
 		{Method: http.MethodPost, Path: "/api/v1/components/:id/variable-group-bindings"},
 		// —— platformGroup：平台设置 / 权限管理面（RequirePlatformPermission user:manage）
 		{Method: http.MethodPut, Path: "/api/v1/platform/settings/change-window"},

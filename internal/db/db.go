@@ -101,8 +101,8 @@ func Open(cfg Config) (*gorm.DB, error) {
 		// 的显式绑定 + 角色（member/admin），hub 侧组织维度的唯一真源。
 		&orgmodels.OrgMember{},
 		&catalogmodels.Service{},
-		&componentmodels.Component{}, &componentmodels.ComponentConfig{}, &componentmodels.ComponentConfigHistory{},
-		&componentmodels.ConfigSnapshot{}, &componentmodels.VariableGroup{}, &componentmodels.ComponentVariableGroupBinding{},
+		&componentmodels.Component{}, &componentmodels.ComponentEnvConfig{},
+		&componentmodels.VariableGroup{}, &componentmodels.ComponentVariableGroupBinding{},
 		&targetmodels.Target{},
 		&environmentmodels.Environment{},
 		&credentialmodels.Credential{},

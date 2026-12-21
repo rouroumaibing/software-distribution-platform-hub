@@ -38,7 +38,7 @@ type PipelineStore interface {
 
 // PipelineService manages Pipeline's own metadata (name/kind/description);
 // stages and task templates are managed via StageService/TaskTemplateService
-// as their own sub-resources, mirroring how ComponentConfig sits alongside
+// as their own sub-resources, mirroring how ComponentEnvConfig sits alongside
 // Component.
 type PipelineService struct {
 	repo     PipelineStore

@@ -127,12 +127,12 @@ func deleteComponents(tx *gorm.DB, scope *gorm.DB) error {
 			return tx.Where("component_id IN (?)", scope).
 				Delete(&envmodels.Environment{}).Error
 		},
-		// configs: 硬删；`component_config_history` **不动** —— 它是审计事实，
-		// 且其 component_id 外键指向 components，而 components 是**软删**，
-		// 故外键不会级联、历史自然存活（§6.4 #5「保留 config_history」）。
+		// env configs: 硬删 —— 每环境 values 文档随环境一起消失；run 上
+		// 的 config_snapshot_id 指向的行一并删除（run 行本身保留，引用
+		// 变为悬空 uuid，读取侧按「配置已随环境删除」展示）。
 		func() error {
 			return tx.Where("component_id IN (?)", scope).
-				Delete(&componentmodels.ComponentConfig{}).Error
+				Delete(&componentmodels.ComponentEnvConfig{}).Error
 		},
 		// bindings: 「随父级联」硬删，不走"给硬删表补 deleted_at"那条路。
 		// 依据: `component_role_bindings.component_id` 的外键**本就是 ON DELETE CASCADE**

@@ -103,26 +103,32 @@ func TestSchema_StageAndTaskTemplateAreSoftDeleted(t *testing.T) {
 	}
 }
 
-// B-14：配置审计行新增 environment_key 快照列（FK 的摘除靠 migrations/0008 手跑，
-// AutoMigrate 只加列、不删约束）。
-func TestSchema_ConfigHistoryCarriesEnvironmentKeySnapshot(t *testing.T) {
+// 环境级 values 文档表：(component, environment, version) 三列唯一索引是版本
+// 单调性的 DB 层保证；三个 JSON 列 NOT NULL 且默认 '{}'。
+func TestSchema_ComponentEnvConfigsScopeVersionUnique(t *testing.T) {
 	rec, gdb := openDryRun(t)
-	if err := gdb.AutoMigrate(&componentmodels.ComponentConfigHistory{}); err != nil {
+	if err := gdb.AutoMigrate(&componentmodels.ComponentEnvConfig{}); err != nil {
 		t.Fatalf("dry-run AutoMigrate: %v", err)
 	}
 	ddl := rec.joined()
 	t.Logf("generated DDL:\n%s", ddl)
 
-	stmt := createTableStmt(ddl, "component_config_history")
+	stmt := createTableStmt(ddl, "component_env_configs")
 	if stmt == "" {
-		t.Fatalf("no CREATE TABLE emitted for component_config_history:\n%s", ddl)
+		t.Fatalf("no CREATE TABLE emitted for component_env_configs:\n%s", ddl)
 	}
-	if !strings.Contains(stmt, `"environment_key" varchar(64)`) {
-		t.Errorf("component_config_history must carry the environment_key snapshot, got:\n%s", stmt)
+	for _, want := range []string{`"component_id" uuid`, `"environment_id" uuid`, `"overrides"`, `"chart_values"`, `"secret_refs"`} {
+		if !strings.Contains(stmt, want) {
+			t.Errorf("component_env_configs must carry column %s, got:\n%s", want, stmt)
+		}
 	}
-	// environment_id 仍保留为"尽力引用"（只摘约束、不删列）。
-	if !strings.Contains(stmt, `"environment_id" uuid`) {
-		t.Errorf("environment_id column must be kept (FK dropped, column retained), got:\n%s", stmt)
+	// GORM maps Go int to bigint on Postgres (same as pipeline_versions.version).
+	if !strings.Contains(stmt, `"version" bigint`) {
+		t.Errorf("component_env_configs.version must be bigint, got:\n%s", stmt)
+	}
+	wantIdx := `CREATE UNIQUE INDEX IF NOT EXISTS "idx_component_env_configs_scope_version" ON "component_env_configs" ("component_id","environment_id","version")`
+	if !strings.Contains(ddl, wantIdx) {
+		t.Errorf("scope-version unique index missing, want:\n  %s\ngot:\n%s", wantIdx, ddl)
 	}
 }
 

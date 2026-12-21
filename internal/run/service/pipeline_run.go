@@ -55,18 +55,19 @@ func (s *PipelineRunService) Trigger(pipelineID uuid.UUID, req *models.TriggerRe
 	if err := s.assertTargetsMatchEnvType(p.EnvType, []uuid.UUID{targetID}); err != nil {
 		return nil, err
 	}
-	spec, err := s.buildSpec(pipelineID, req)
+	ns := req.TargetNamespace
+	if ns == "" {
+		ns = defaultTargetNamespace
+	}
+	envID := s.resolveTriggerEnvironment(pipelineID, targetID, ns)
+	spec, err := s.buildSpec(pipelineID, req, envID)
 	if err != nil {
 		return nil, err
 	}
 	if err := s.enforceProductionApproval(spec, productionGuardTargets(targetID, nil)); err != nil {
 		return nil, err
 	}
-	ns := req.TargetNamespace
-	if ns == "" {
-		ns = defaultTargetNamespace
-	}
-	paramsJSON, err := json.Marshal(s.triggerParams(p, req.Params))
+	paramsJSON, err := json.Marshal(s.triggerParams(p, envID, req.Params))
 	if err != nil {
 		return nil, err
 	}
@@ -75,6 +76,27 @@ func (s *PipelineRunService) Trigger(pipelineID uuid.UUID, req *models.TriggerRe
 		return nil, err
 	}
 	return []*models.PipelineRun{run}, nil
+}
+
+// resolveTriggerEnvironment resolves the environment a (pipeline, target,
+// namespace) trigger binds to, so the trigger-time param resolution can
+// pull that environment's values overrides. Best-effort and identical in
+// order to denormalizeOwnership (component/org first, then the unique
+// environment match); an unresolved environment yields uuid.Nil and the
+// environment tier contributes no params.
+func (s *PipelineRunService) resolveTriggerEnvironment(pipelineID, targetID uuid.UUID, ns string) uuid.UUID {
+	if s.componentMeta == nil || s.environmentMeta == nil {
+		return uuid.Nil
+	}
+	componentID, _, err := s.componentMeta.ResolveComponentOrg(pipelineID)
+	if err != nil || componentID == uuid.Nil {
+		return uuid.Nil
+	}
+	envID, ok := s.environmentMeta.UniqueByComponentTargetNamespace(componentID, targetID, ns)
+	if !ok {
+		return uuid.Nil
+	}
+	return envID
 }
 
 // assertTargetsMatchEnvType rejects a trigger whose targets are not the
@@ -120,25 +142,34 @@ func (s *PipelineRunService) triggerFanout(pipelineID uuid.UUID, req *models.Tri
 		return nil, err
 	}
 
-	spec, err := s.buildSpec(pipelineID, req)
-	if err != nil {
-		return nil, err
-	}
-	// 生产强审批（B-11）：**先**判定再建任何 run —— 拒绝时不能留下半个 fan-out。
-	if err := s.enforceProductionApproval(spec, productionGuardTargets(uuid.Nil, req.TargetIDs)); err != nil {
-		return nil, err
-	}
 	ns := req.TargetNamespace
 	if ns == "" {
 		ns = defaultTargetNamespace
 	}
-	paramsJSON, err := json.Marshal(s.triggerParams(p, req.Params))
+	// 生产强审批（B-11）：**先**判定再建任何 run —— 拒绝时不能留下半个 fan-out。
+	// 审批语义是流水线级的，用首个 target 的 spec 判定即可（各 target 的 spec
+	// 只在环境参数上不同，不影响审批门禁）。
+	firstSpec, err := s.buildSpec(pipelineID, req, s.resolveTriggerEnvironment(pipelineID, req.TargetIDs[0], ns))
 	if err != nil {
+		return nil, err
+	}
+	if err := s.enforceProductionApproval(firstSpec, productionGuardTargets(uuid.Nil, req.TargetIDs)); err != nil {
 		return nil, err
 	}
 
 	runs := make([]*models.PipelineRun, 0, len(req.TargetIDs))
 	for _, tid := range req.TargetIDs {
+		// 每个 target 绑定各自的环境，values 覆盖随之不同：spec 与 params
+		// 必须按 target 独立构建，不能共用一份。
+		envID := s.resolveTriggerEnvironment(pipelineID, tid, ns)
+		spec, err := s.buildSpec(pipelineID, req, envID)
+		if err != nil {
+			return nil, err
+		}
+		paramsJSON, err := json.Marshal(s.triggerParams(p, envID, req.Params))
+		if err != nil {
+			return nil, err
+		}
 		run, err := s.createRun(pipelineID, tid, spec, ns, paramsJSON, p.Version, req)
 		if err != nil {
 			// Partial-fanout compensation: every run created before the
@@ -193,6 +224,14 @@ func (s *PipelineRunService) createRun(pipelineID, targetID uuid.UUID, spec *run
 		TriggerSource:  triggerSourceOf(req),
 	}
 	componentID, orgID, haveMeta := s.denormalizeOwnership(pipelineID, targetID, ns, run)
+	// Pin the config version whose overrides fed this run. Resolved after
+	// denormalizeOwnership so the environment binding is already on the row;
+	// an unpinned run (no config document / pinner not wired) is valid.
+	if s.configPinner != nil && haveMeta && run.EnvironmentID != nil {
+		if snapshotID, ok := s.configPinner.PinConfig(componentID, *run.EnvironmentID); ok {
+			run.ConfigSnapshotID = &snapshotID
+		}
+	}
 
 	// Seed rows are built up-front and created atomically with the run row: a
 	// seed failure rolls the whole trigger back instead of stranding a live
@@ -883,7 +922,9 @@ func (s *PipelineRunService) selectTarget(reqTargetID *uuid.UUID) (uuid.UUID, er
 // a runnerapi.PipelineRunSpec, deriving DependsOn across stages per the
 // platform's DAG convention (every task in a later stage depends on every
 // task in the immediately preceding stage, unless hand-authored).
-func (s *PipelineRunService) buildSpec(pipelineID uuid.UUID, req *models.TriggerRequest) (*runnerapi.PipelineRunSpec, error) {
+// environmentID selects the environment-values tier of the trigger-time
+// param resolution (uuid.Nil = no environment bound, tier contributes nothing).
+func (s *PipelineRunService) buildSpec(pipelineID uuid.UUID, req *models.TriggerRequest, environmentID uuid.UUID) (*runnerapi.PipelineRunSpec, error) {
 	p, err := s.pipelineRepo.GetByID(pipelineID)
 	if err != nil {
 		return nil, err
@@ -926,8 +967,8 @@ func (s *PipelineRunService) buildSpec(pipelineID uuid.UUID, req *models.Trigger
 	if req.RepoURL != "" {
 		spec.Repo = &runnerapi.RepoSource{URL: req.RepoURL, Ref: req.RepoRef, Path: req.RepoPath}
 	}
-	// N-26：生效参数 = 声明默认 < 变量组 < 组件变量 < 运行输入（triggerParams）。
-	eff := s.triggerParams(p, req.Params)
+	// N-26：生效参数 = 声明默认 < 变量组 < 环境覆盖 < 运行输入（triggerParams）。
+	eff := s.triggerParams(p, environmentID, req.Params)
 	if len(eff) > 0 {
 		spec.Params = eff
 	}

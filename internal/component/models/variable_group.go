@@ -17,8 +17,8 @@ import (
 //
 // The model lives in the component package (not org) because its consumer —
 // the binding table and the trigger-time resolver — is component-scoped, and
-// the component package must not import org models (same reason EnvKeyResolver
-// is a one-method interface).
+// the component package must not import org models (cross-package needs go
+// through one-method interfaces such as ConfigCounter).
 type VariableGroup struct {
 	ID          uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	OrgID       uuid.UUID `gorm:"type:uuid;not null;index" json:"orgId"`

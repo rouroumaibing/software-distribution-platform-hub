@@ -48,20 +48,6 @@ func (r *EnvironmentRepository) ProductionTargets(targetIDs []uuid.UUID) ([]uuid
 	return out, err
 }
 
-// ResolveKey returns an environment's human-readable key (e.g. "beta"), used to
-// denormalize an environment_key snapshot onto component_config_history rows
-// (B-14 / DELETE-CONTRACT §6.6-2). It returns a plain string rather than
-// *models.Environment so the component package can depend on this narrow slice
-// without importing environment/models — the same "narrow interface, no
-// cross-layer model import" pattern used for the delete-cascade counters.
-func (r *EnvironmentRepository) ResolveKey(envID uuid.UUID) (string, error) {
-	env, err := r.GetByID(envID)
-	if err != nil {
-		return "", err
-	}
-	return env.Key, nil
-}
-
 // UniqueForComponentTargetNamespace resolves the single environment matching
 // the trigger-time (component, target, namespace) triple — the run↔environment
 // binding behind the 环境覆盖档 approval policy (ui-12 §5.1). ok=false when zero

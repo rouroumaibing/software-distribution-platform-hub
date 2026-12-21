@@ -30,7 +30,7 @@
 | 04_environments.sql | environments | 组件详情-环境 |
 | 05_pipelines.sql | pipelines, pipeline_stages, pipeline_task_templates, pipeline_versions | 组件详情-流水线、流水线编辑器 |
 | 06_permissions.sql | roles(V1 只读), component_role_bindings | 平台管理-主体与平台权限、组件详情-权限 |
-| 07_component_configs.sql | component_configs | 组件详情-配置 |
+| 07_component_env_configs.sql | component_env_configs | 组件详情-环境-参数配置 |
 | 08_runs_artifacts.sql | pipeline_runs, task_runs, artifacts | 运行中心、组件详情-运行记录/发布/制品库/日志 |
 | 09_rbac_multiorg.sql | platform_roles, platform_role_bindings, component_roles | 平台权限、组件角色选择器（§7 两层 RBAC） |
 | 10_credentials.sql | credentials | 接入管理、组件详情-环境-凭据区 |
@@ -59,7 +59,7 @@ hub 的读时自举默认组织（Default/default）与本种子数据互不影�
 `c1`=targets `c2`=environments `d1`=pipelines `d2`=pipeline_stages
 `d3`=pipeline_task_templates `d4`=pipeline_versions
 `e1`=**已退役**（原 users，D3 删表） `e2`=roles `e3`=component_role_bindings
-`f1`=component_configs `f2`=pipeline_runs `f3`=task_runs `f4`=artifacts
+`f1`=component_env_configs `f2`=pipeline_runs `f3`=task_runs `f4`=artifacts
 
 新增文件请沿用该前缀段，跨文件外键直接引用对应 UUID。
 
@@ -77,7 +77,7 @@ hub 的读时自举默认组织（Default/default）与本种子数据互不影�
 
 ```bash
 kubectl -n sdp-workflow exec -it deploy/postgres -- psql -U postgresql -d CMDB \
-  -c "TRUNCATE credentials, artifacts, task_runs, pipeline_runs, component_configs,
+  -c "TRUNCATE credentials, artifacts, task_runs, pipeline_runs, component_env_configs,
       component_role_bindings, roles, pipeline_versions,
       pipeline_task_templates, pipeline_stages, pipelines,
       environments, targets, components, services,

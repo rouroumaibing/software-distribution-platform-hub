@@ -138,12 +138,13 @@ func (s *EnvironmentService) Update(id uuid.UUID, e *models.Environment) error {
 // on residual config overrides — instead we surface that the delete will
 // cascade-remove them as an audit warning. Cluster-side resources are
 // intentionally not reclaimed (decision 1, 2026-09-16). The environment is
-// hard-deleted; its audit history in component_config_history survives because
-// the FK to environments was dropped (B-14).
+// hard-deleted together with its component_env_configs rows; runs that pinned
+// one of those versions keep config_snapshot_id as a dangling reference and
+// the read side renders it as "config removed with the environment".
 func (s *EnvironmentService) Delete(id uuid.UUID) error {
 	if s.configCounter != nil {
 		if n, err := s.configCounter.CountByEnvironment(id); err == nil && n > 0 {
-			applog.Warnf("environment: deleting env %s will cascade-remove %d config override(s)", id, n)
+			applog.Warnf("environment: deleting env %s will cascade-remove %d environment config(s)", id, n)
 		}
 	}
 	return s.repo.Delete(id)
