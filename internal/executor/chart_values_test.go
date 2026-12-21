@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -128,5 +129,51 @@ func TestChartValues_SinkErrorPassesThrough(t *testing.T) {
 		&fakeChartSink{err: common.ErrBadRequest.WithError(errors.New("values is not an object"))},
 	)
 	w := putChartValues(t, h, runID.String(), runID.String(), `{"values":[1]}`)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+// YAML body（Build postflight 发的形态）：hub 侧解码为 JSON 后交给 sink，
+// 元数据从 query 取。这样任务容器不需要任何 YAML 工具链。
+func TestChartValues_YAMLBodyDecodedToJSON(t *testing.T) {
+	runID, compID := uuid.New(), uuid.New()
+	sink := &fakeChartSink{}
+	h := NewChartValuesHandler(&fakeRunComponentResolver{runID: runID, componentID: compID}, sink)
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.PUT("/api/v1/runs/:id/chart-values", func(c *gin.Context) {
+		middleware.InjectRunToken(c, middleware.RunTokenIdentity{RunID: runID.String()})
+		h.Handle(c)
+	})
+	body := "replicaCount: 2\nimage:\n  repository: nginx\n  tag: \"1.25\"\n"
+	req := httptest.NewRequest(http.MethodPut,
+		"/api/v1/runs/"+runID.String()+"/chart-values?source=nginx-v1.tgz&chartName=nginx&chartVersion=1.0.0",
+		strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/yaml")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusNoContent, w.Code, w.Body.String())
+	require.JSONEq(t, `{"replicaCount":2,"image":{"repository":"nginx","tag":"1.25"}}`, string(sink.values),
+		"YAML must be stored as JSON; quoted tag must stay a string")
+	require.Equal(t, "nginx-v1.tgz", sink.source)
+	require.Equal(t, "nginx", sink.chartName)
+	require.Equal(t, "1.0.0", sink.chartVer)
+}
+
+func TestChartValues_InvalidYAMLIs400(t *testing.T) {
+	runID := uuid.New()
+	h := NewChartValuesHandler(
+		&fakeRunComponentResolver{runID: runID, componentID: uuid.New()}, &fakeChartSink{})
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.PUT("/api/v1/runs/:id/chart-values", func(c *gin.Context) {
+		middleware.InjectRunToken(c, middleware.RunTokenIdentity{RunID: runID.String()})
+		h.Handle(c)
+	})
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/runs/"+runID.String()+"/chart-values", strings.NewReader("a: [unclosed"))
+	req.Header.Set("Content-Type", "application/yaml")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusBadRequest, w.Code)
 }

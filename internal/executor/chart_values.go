@@ -3,14 +3,25 @@ package executor
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"sigs.k8s.io/yaml"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
 )
+
+// isYAMLBody reports whether the request carries a raw values.yaml instead
+// of the JSON envelope.
+func isYAMLBody(c *gin.Context) bool {
+	ct := c.ContentType()
+	return strings.HasPrefix(ct, "application/yaml") || strings.HasPrefix(ct, "text/yaml")
+}
 
 // chart-values: the machine route a Build-task Job container calls to hand
 // back the values.yaml it extracted from the version package it just built.
@@ -63,12 +74,15 @@ func NewChartValuesHandler(runs RunComponentResolver, sink ChartValuesSink) *Cha
 
 // Handle godoc
 // @Summary Upload the chart defaults extracted from a built version package
-// @Description Machine endpoint called by a Build-task Job container with its per-run token. Stores the package's values.yaml as the component's current chart defaults (component-scoped, replaced on every successful build). The component is resolved from the run; the body cannot name one.
+// @Description Machine endpoint called by a Build-task Job container with its per-run token. Stores the package's values.yaml as the component's current chart defaults (component-scoped, replaced on every successful build). The component is resolved from the run; the body cannot name one. Two body shapes: application/json (ChartValuesRequest) or application/yaml (the raw values.yaml, with source / chartName / chartVersion as query parameters — what the Build postflight sends).
 // @Tags runs
 // @Accept json
 // @Produce json
 // @Param id path string true "Run ID (UUID)"
-// @Param body body executor.ChartValuesRequest true "Chart values"
+// @Param source query string false "Package identity (YAML body only), e.g. the archive file name"
+// @Param chartName query string false "Chart name (YAML body only)"
+// @Param chartVersion query string false "Chart version (YAML body only)"
+// @Param body body executor.ChartValuesRequest true "Chart values (JSON) or raw values.yaml (Content-Type: application/yaml)"
 // @Success 204 "No Content"
 // @Failure 400 {object} common.Envelope
 // @Failure 401 {object} common.Envelope
@@ -90,13 +104,42 @@ func (h *ChartValuesHandler) Handle(c *gin.Context) {
 	}
 
 	var req ChartValuesRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	// Two body shapes are accepted:
+	//   - application/json (default): ChartValuesRequest as documented.
+	//   - application/yaml: the raw values.yaml of the package, with the
+	//     package identity (source / chartName / chartVersion) as query
+	//     parameters. This is what the Build postflight sends — the task
+	//     container needs no YAML tooling, the hub decodes it here.
+	if isYAMLBody(c) {
+		raw, rerr := io.ReadAll(c.Request.Body)
+		if rerr != nil {
+			common.AbortWithError(c, common.ErrBadRequest.WithError(errors.New("cannot read body")))
+			return
+		}
+		req = ChartValuesRequest{
+			Values:       json.RawMessage(raw),
+			Source:       c.Query("source"),
+			ChartName:    c.Query("chartName"),
+			ChartVersion: c.Query("chartVersion"),
+		}
+	} else if err := c.ShouldBindJSON(&req); err != nil {
 		common.AbortWithError(c, common.ErrBadRequest.WithError(errors.New("bad body")))
 		return
 	}
 	if len(req.Values) == 0 {
 		common.AbortWithError(c, common.ErrBadRequest.WithError(errors.New("values 必填")))
 		return
+	}
+	if isYAMLBody(c) {
+		// YAML → JSON so the sink (and every stored document) stays JSON.
+		// sigs.k8s.io/yaml marshals through JSON, so a *json.RawMessage
+		// target yields the JSON bytes directly — no intermediate map.
+		var j json.RawMessage
+		if yerr := yaml.Unmarshal(req.Values, &j); yerr != nil {
+			common.AbortWithError(c, common.ErrBadRequest.WithError(fmt.Errorf("values 不是合法的 YAML: %w", yerr)))
+			return
+		}
+		req.Values = j
 	}
 
 	componentID, err := h.runs.ComponentOfRun(id)

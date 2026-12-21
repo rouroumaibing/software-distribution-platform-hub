@@ -1553,7 +1553,7 @@ const docTemplate = `{
         },
         "/runs/{id}/chart-values": {
             "put": {
-                "description": "Machine endpoint called by a Build-task Job container with its per-run token. Stores the package's values.yaml as the component's current chart defaults (component-scoped, replaced on every successful build). The component is resolved from the run; the body cannot name one.",
+                "description": "Machine endpoint called by a Build-task Job container with its per-run token. Stores the package's values.yaml as the component's current chart defaults (component-scoped, replaced on every successful build). The component is resolved from the run; the body cannot name one. Two body shapes: application/json (ChartValuesRequest) or application/yaml (the raw values.yaml, with source / chartName / chartVersion as query parameters — what the Build postflight sends).",
                 "consumes": [
                     "application/json"
                 ],
@@ -1573,7 +1573,25 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "Chart values",
+                        "type": "string",
+                        "description": "Package identity (YAML body only), e.g. the archive file name",
+                        "name": "source",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Chart name (YAML body only)",
+                        "name": "chartName",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Chart version (YAML body only)",
+                        "name": "chartVersion",
+                        "in": "query"
+                    },
+                    {
+                        "description": "Chart values (JSON) or raw values.yaml (Content-Type: application/yaml)",
                         "name": "body",
                         "in": "body",
                         "required": true,

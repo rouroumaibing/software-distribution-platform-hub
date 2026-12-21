@@ -1281,17 +1281,32 @@ paths:
     put:
       consumes:
       - application/json
-      description: Machine endpoint called by a Build-task Job container with its
-        per-run token. Stores the package's values.yaml as the component's current
+      description: 'Machine endpoint called by a Build-task Job container with its
+        per-run token. Stores the package''s values.yaml as the component''s current
         chart defaults (component-scoped, replaced on every successful build). The
-        component is resolved from the run; the body cannot name one.
+        component is resolved from the run; the body cannot name one. Two body shapes:
+        application/json (ChartValuesRequest) or application/yaml (the raw values.yaml,
+        with source / chartName / chartVersion as query parameters — what the Build
+        postflight sends).'
       parameters:
       - description: Run ID (UUID)
         in: path
         name: id
         required: true
         type: string
-      - description: Chart values
+      - description: Package identity (YAML body only), e.g. the archive file name
+        in: query
+        name: source
+        type: string
+      - description: Chart name (YAML body only)
+        in: query
+        name: chartName
+        type: string
+      - description: Chart version (YAML body only)
+        in: query
+        name: chartVersion
+        type: string
+      - description: 'Chart values (JSON) or raw values.yaml (Content-Type: application/yaml)'
         in: body
         name: body
         required: true

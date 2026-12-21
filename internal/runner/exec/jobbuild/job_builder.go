@@ -375,11 +375,19 @@ func paramsToEnv(params []sdpv1alpha1.Param) []corev1.EnvVar {
 // read pipeline context without the platform having to template them into
 // the command line.
 func (b *JobBuilder) mainContainer(tr *sdpv1alpha1.TaskRun) corev1.Container {
-	command := tr.Spec.Command
-	args := tr.Spec.Args
-	if tr.Spec.ScriptPath != "" {
-		command = []string{"sh", tr.Spec.ScriptPath}
-		args = tr.Spec.ScriptArgs
+	var command, args []string
+	if isBuildTask(tr) {
+		// Build tasks run the user script wrapped with the package-contract
+		// postflight (build_postflight.go); the wrapped command carries its
+		// own `sh -c` and folds the args in.
+		command, args = buildTaskMainCommand(tr)
+	} else {
+		command = tr.Spec.Command
+		args = tr.Spec.Args
+		if tr.Spec.ScriptPath != "" {
+			command = []string{"sh", tr.Spec.ScriptPath}
+			args = tr.Spec.ScriptArgs
+		}
 	}
 
 	env := []corev1.EnvVar{
