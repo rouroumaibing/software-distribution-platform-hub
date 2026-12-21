@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -265,6 +266,10 @@ type runSummary struct {
 	mu      sync.Mutex
 	state   map[string]sdpv1alpha1.TaskRunPhase
 	message map[string]string
+	// dispatchJobID is the segment identity (SDP_DISPATCH_JOB_ID). Stamped on
+	// every status frame so the hub can discard frames from a superseded
+	// segment; empty when the env is absent (unit fixtures).
+	dispatchJobID string
 }
 
 // newTaskSummary seeds every task Pending except names in resumeFrom, which
@@ -275,7 +280,11 @@ func newTaskSummary(tasks []sdpv1alpha1.PipelineTaskSpec, resumeFrom ...string) 
 	for _, name := range resumeFrom {
 		done[name] = true
 	}
-	s := &runSummary{state: map[string]sdpv1alpha1.TaskRunPhase{}, message: map[string]string{}}
+	s := &runSummary{
+		state:         map[string]sdpv1alpha1.TaskRunPhase{},
+		message:       map[string]string{},
+		dispatchJobID: os.Getenv("SDP_DISPATCH_JOB_ID"),
+	}
 	for _, t := range tasks {
 		if done[t.Name] {
 			s.state[t.Name] = sdpv1alpha1.TaskRunSucceeded
@@ -402,6 +411,7 @@ func (s *runSummary) statusFrame(p sdpv1alpha1.ApplyPipelineRunPayload, phase sd
 		Phase:                phase,
 		Message:              msg,
 		Tasks:                tasks,
+		DispatchJobID:        s.dispatchJobID,
 	}
 }
 

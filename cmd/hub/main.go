@@ -383,7 +383,6 @@ func main() {
 		gdb:              gdb,
 		runRepo:          pipelineRunRepo,
 		taskRepo:         taskRunRepo,
-		generationStore:  taskRunRepo,
 		pipelineRepo:     pipelineSvc,
 		stageRepo:        stageRepo,
 		taskTemplateRepo: taskTemplateRepo,

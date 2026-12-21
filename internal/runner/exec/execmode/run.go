@@ -94,6 +94,7 @@ func Run(bi BuildInfo) int {
 		PipelineRunNamespace: m.Payload.Namespace,
 		Phase:                phase,
 		Message:              msg,
+		DispatchJobID:        dispatchJobID,
 		RunnerVersion:        bi.Version,
 	}
 	if err := cb.Send(sdpv1alpha1.MessageStatusUpdate, term); err != nil {

@@ -52,9 +52,6 @@ type PipelineRunOptions struct {
 	// §3); nil = no tokens are issued and signing falls back to the legacy
 	// declared-set path.
 	RunTokenMinter *runtoken.Minter
-	// GenerationStore persists rerun generations (rerun #30); nil = the
-	// generation gate and history are disabled.
-	GenerationStore GenerationStore
 	// ApproveTxCoordinator runs the approve dual-write in one transaction
 	// (#4); nil = legacy sequential writes.
 	ApproveTxCoordinator ApproveTxCoordinator
@@ -73,12 +70,12 @@ func (o PipelineRunOptions) Summary() string {
 		"productionApproval=%t approvalPolicy=%t changeWindow=%t componentGovernance=%t "+
 			"variableTiers=%t artifactRegistration=%t rolloutReflux=%t envAttribution=%t "+
 			"finishedHook=%t notify=%t jobSA=%t concurrency=%d sweep=%s "+
-			"runToken=%t generation=%t approveTx=%t sweepGate=%t execWake=%t",
+			"runToken=%t approveTx=%t sweepGate=%t execWake=%t",
 		o.ProductionApprovalEnabled, o.ApprovalPolicyEnabled, o.ChangeWindowGuardEnabled,
 		o.ComponentGovernanceEnabled, o.VariableTierResolutionEnabled, o.ArtifactRegistrationEnabled,
 		o.RolloutRefluxEnabled, o.EnvironmentAttributionEnabled, o.RunFinishedHookEnabled,
 		o.NotifyEnabled, o.JobServiceAccount != "", o.RunConcurrencyLimit, o.SweepInterval,
-		o.RunTokenMinter != nil, o.GenerationStore != nil, o.ApproveTxCoordinator != nil, o.SweepGate != nil,
+		o.RunTokenMinter != nil, o.ApproveTxCoordinator != nil, o.SweepGate != nil,
 		o.ExecWake != nil)
 }
 
@@ -87,12 +84,8 @@ func (o PipelineRunOptions) Summary() string {
 // from a Pipeline's current stages/tasks + target), and Delete
 // isn't a normal operation on history. Handler wires these methods by hand.
 type PipelineRunService struct {
-	repo     PipelineRunStore
-	taskRepo TaskRunStore
-	// generationStore is the rerun-generation persistence surface (rerun #30).
-	// Optional: nil in legacy test fixtures = generation gate/history disabled,
-	// core phase-CAS + token-mint rerun fixes still apply.
-	generationStore  GenerationStore
+	repo             PipelineRunStore
+	taskRepo         TaskRunStore
 	pipelineRepo     PipelineDefStore
 	varSource        VarSource
 	stageRepo        StageStore
@@ -234,7 +227,6 @@ func NewPipelineRunServiceWithOptions(
 		runConcurrencyLimit: opts.RunConcurrencyLimit,
 		policySummary:       opts.Summary(),
 		runTokenMinter:      opts.RunTokenMinter,
-		generationStore:     opts.GenerationStore,
 		approveTx:           opts.ApproveTxCoordinator,
 		sweepGate:           opts.SweepGate,
 		execWake:            opts.ExecWake,

@@ -131,7 +131,34 @@ func (f *fakePipelineRunStore) FindQueued(limit int) ([]models.PipelineRun, erro
 	return out, nil
 }
 
+// TransitionPhase gives the fake the phaseCASStore surface so the rerun
+// admission CAS can be exercised without a database. It matches on the
+// current phase, applies the transition and reports the row count exactly
+// like the SQL UPDATE ... WHERE phase IN (?) it stands in for.
+func (f *fakePipelineRunStore) TransitionPhase(id uuid.UUID, from []string, phase runnerapi.PipelineRunPhase, message string, completion *time.Time) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, ok := f.runs[id]
+	if !ok {
+		return 0, gorm.ErrRecordNotFound
+	}
+	for _, fp := range from {
+		if string(r.Phase) == fp {
+			r.Phase = phase
+			r.Message = message
+			if completion != nil {
+				r.CompletionTime = completion
+			}
+			return 1, nil
+		}
+	}
+	return 0, nil
+}
+
 type fakeTaskRunStore struct{}
+
+func (f fakeTaskRunStore) ListAttempts(uuid.UUID) ([]models.TaskRunAttempt, error) { return nil, nil }
+func (f fakeTaskRunStore) ArchiveAttempt(*models.TaskRun, string, string) error    { return nil }
 
 func (fakeTaskRunStore) Upsert(*models.TaskRun) error { return nil }
 func (fakeTaskRunStore) SaveStatus(uuid.UUID, runnerapi.TaskRunStatusSummary) error {

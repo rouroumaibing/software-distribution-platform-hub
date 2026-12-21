@@ -17,6 +17,9 @@ import (
 
 type statefulTaskStore struct{ rows []models.TaskRun }
 
+func (s statefulTaskStore) ListAttempts(uuid.UUID) ([]models.TaskRunAttempt, error) { return nil, nil }
+func (s statefulTaskStore) ArchiveAttempt(*models.TaskRun, string, string) error    { return nil }
+
 func (s *statefulTaskStore) Upsert(t *models.TaskRun) error {
 	for i := range s.rows {
 		if s.rows[i].ID == t.ID {

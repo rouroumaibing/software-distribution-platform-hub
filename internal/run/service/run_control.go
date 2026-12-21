@@ -179,9 +179,10 @@ func (s *PipelineRunService) CancelRun(ctx context.Context, runID uuid.UUID, ope
 
 // RerunTask re-runs a single task (and every downstream task that depends on
 // it) without re-dispatching the whole PipelineRun — the surgical
-// counterpart to Redispatch. The executor track reruns by resetting hub task
-// rows and enqueueing one resume segment; no task Job is deleted/rebuilt by
-// hub, the exec body creates a fresh one for every Pending row it sees.
+// counterpart to Redispatch. The executor track reruns by archiving each
+// affected task row, resetting it to Pending and enqueueing one resume
+// segment; no task Job is deleted by hub, the exec body creates a fresh one
+// (named after the new segment) for every Pending row it sees.
 func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, taskName, operator string) error {
 	if taskName == "" {
 		return fmt.Errorf("rerun needs a task name")
@@ -204,8 +205,51 @@ func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, tas
 		return ErrRunTerminal
 	}
 
-	// The executor track reruns by resetting hub task rows and enqueueing one
-	// resume segment; no TaskRun CR is deleted/rebuilt.
+	// One live segment per run. A live run (Running / WaitingApproval) that
+	// already has an active segment — a previous rerun still in flight, or a
+	// resume segment not yet done — cannot host another rerun: the second
+	// would race the first for the same task rows. A Failed run is exempt:
+	// its status frame has already landed, and the segment-done frame that
+	// retires the dispatch row follows within milliseconds; rejecting here
+	// would turn that window into a spurious 409. The check is read-only; the
+	// admission CAS below closes the window between two concurrent requests.
+	if run.Phase != runnerapi.PipelineRunFailed {
+		if active, aerr := s.dispatchRepo.ListActiveApplyByRun(runID); aerr != nil {
+			return fmt.Errorf("rerun: list active segments: %w", aerr)
+		} else if len(active) > 0 {
+			return common.DomainErrorWithReasons(common.KindRun, http.StatusConflict, 1,
+				"Run already has an active segment",
+				fmt.Sprintf("run %s is executing segment %s; wait for it to finish before rerunning", runID, active[0].ID))
+		}
+	}
+
+	// Admission CAS on the run row. Two concurrent reruns both read the same
+	// phase above and both pass the switch; without this only the one whose
+	// UPDATE lands first proceeds, the other gets a 409. For a Failed run the
+	// same CAS also reopens it to Pending (a terminal phase is absorbing, so
+	// the resume segment's frames would otherwise be dropped).
+	from := []string{string(run.Phase)}
+	to := run.Phase
+	if run.Phase == runnerapi.PipelineRunFailed {
+		to = runnerapi.PipelineRunPending
+	}
+	cas, ok := s.repo.(phaseCASStore)
+	if !ok {
+		return fmt.Errorf("rerun: run store lacks phase CAS; rerun admission is unsupported")
+	}
+	if n, uerr := cas.TransitionPhase(run.ID, from, to, "rerun requested by "+operator, nil); uerr != nil {
+		return fmt.Errorf("rerun: reopen failed run %s: %w", runID, uerr)
+	} else if n == 0 {
+		fresh, gerr := s.repo.GetByID(runID)
+		if gerr != nil {
+			return gerr
+		}
+		return common.DomainErrorWithReasons(common.KindRun, http.StatusConflict, 1,
+			"Run phase changed before the rerun landed",
+			fmt.Sprintf("run %s is %s; reload before retrying", runID, fresh.Phase))
+	}
+	run.Phase = to
+
 	// A rerun rebuilds task rows; retire any rollout pollers from the old
 	// generation so a stale canary cannot write onto revived tasks.
 	s.StopRollouts(runID)
@@ -218,13 +262,28 @@ func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, tas
 	if terr != nil {
 		return fmt.Errorf("rerun: list task runs: %w", terr)
 	}
+	// The outgoing segment is the one every archived row is attributed to:
+	// the latest apply row, which is the segment that produced the current
+	// task state. Resolved before the resume segment is enqueued so it is
+	// still the previous one.
+	var outgoingSegment string
+	if latest, lerr := s.dispatchRepo.LatestByRun(runID); lerr == nil && latest != nil {
+		outgoingSegment = latest.ID.String()
+	}
 	resume := make([]string, 0, len(rows))
 	for i := range rows {
 		row := &rows[i]
 		switch {
 		case blocked[row.TaskName]:
+			// Snapshot the outgoing generation before the reset. Idempotent
+			// per (task_run_id, segment): a closure that lists the same row
+			// twice does not insert twice.
+			if aerr := s.taskRepo.ArchiveAttempt(row, outgoingSegment, operator); aerr != nil {
+				return fmt.Errorf("rerun: archive task %s: %w", row.TaskName, aerr)
+			}
 			row.Phase = runnerapi.TaskRunPending
 			row.Message = "rerun requested by " + operator
+			row.CompletionTime = nil
 			if row.TaskName == taskName {
 				row.RetryCount++
 			}
@@ -235,41 +294,17 @@ func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, tas
 			resume = append(resume, row.TaskName)
 		}
 	}
-	active, lerr := s.dispatchRepo.ListActiveApplyByRun(runID)
-	if lerr != nil {
-		return fmt.Errorf("rerun: list active segments: %w", lerr)
-	}
-	for i := range active {
-		_ = s.dispatchRepo.MarkDead(active[i].ID, "superseded by rerun of "+taskName)
-	}
-	// A Failed run is terminal and absorbs every later status frame, so the
-	// rerun must reopen it first — the same Failed-guarded CAS Redispatch
-	// does. Without this the resume segment executes but the run row stays
-	// Failed forever (ApplyStatus drops non-terminal frames on a terminal
-	// run). Running/WaitingApproval runs keep their phase: enqueueSegment
-	// flips them to Running once the row is persisted.
-	if run.Phase == runnerapi.PipelineRunFailed {
-		if cas, ok := s.repo.(phaseCASStore); ok {
-			if _, uerr := cas.TransitionPhase(run.ID,
-				[]string{string(runnerapi.PipelineRunFailed)},
-				runnerapi.PipelineRunPending, "rerun requested by "+operator, nil); uerr != nil {
-				return fmt.Errorf("rerun: reopen failed run %s: %w", runID, uerr)
-			}
-		} else {
-			run.Message = "rerun requested by " + operator
-			if uerr := s.repo.Update(run); uerr != nil {
-				return fmt.Errorf("rerun: reopen failed run %s: %w", runID, uerr)
-			}
+	// The admission check above guarantees no active segment here; this is
+	// a defensive sweep in case one appeared between the check and now.
+	if active, lerr := s.dispatchRepo.ListActiveApplyByRun(runID); lerr == nil {
+		for i := range active {
+			_ = s.dispatchRepo.MarkDead(active[i].ID, "superseded by rerun of "+taskName)
 		}
-		// enqueueSegment inspects run.Phase to decide whether to flip to
-		// Running; hand it the reopened view, not the stale Failed one.
-		run.Phase = runnerapi.PipelineRunPending
 	}
+	// enqueueSegment inspects run.Phase to decide whether to flip to
+	// Running; hand it the post-CAS view.
 	if eerr := s.enqueueSegment(run, apply, resume); eerr != nil {
 		return eerr
-	}
-	if s.generationStore != nil {
-		_ = s.generationStore.MarkAwaitingGeneration(runID, taskName, operator)
 	}
 	return nil
 }
@@ -302,12 +337,9 @@ func rerunClosure(spec *runnerapi.PipelineRunSpec, taskName string) map[string]b
 // returned by the normal task endpoints. Used by the console "execution history"
 // view to render "attempt #N" alongside each archived snapshot.
 func (s *PipelineRunService) TaskAttempts(runID uuid.UUID, taskName string) ([]models.TaskRunAttempt, error) {
-	if s.generationStore == nil {
-		return nil, nil
-	}
 	tr, err := s.taskRepo.GetByRunAndTaskName(runID, taskName)
 	if err != nil {
 		return nil, err
 	}
-	return s.generationStore.ListAttempts(tr.ID)
+	return s.taskRepo.ListAttempts(tr.ID)
 }

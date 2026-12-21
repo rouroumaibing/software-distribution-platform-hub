@@ -15,6 +15,14 @@ type StatusUpdatePayload struct {
 	StartTime            *metav1.Time           `json:"startTime,omitempty"`
 	CompletionTime       *metav1.Time           `json:"completionTime,omitempty"`
 	Tasks                []TaskRunStatusSummary `json:"tasks,omitempty"`
+	// DispatchJobID identifies the segment that produced this frame (the
+	// dispatch_jobs row the hub launched this exec container for). A rerun
+	// or redispatch retires the previous segment and enqueues a new one; the
+	// hub compares this field against the run's latest apply dispatch row and
+	// discards a frame from a superseded segment before it can write onto the
+	// revived run. Empty on frames from a container without the env
+	// (unit fixtures); the hub then skips the gate.
+	DispatchJobID string `json:"dispatchJobId,omitempty"`
 	// RunnerVersion is the exec binary's build identity (ldflags-injected
 	// main.runnerVersion, SemVer.stamp), self-reported by the container on
 	// every status frame. It is the only version source for the target row:

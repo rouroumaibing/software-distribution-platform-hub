@@ -24,6 +24,9 @@ import (
 
 type identityTaskRepo struct{ taskID uuid.UUID }
 
+func (s identityTaskRepo) ListAttempts(uuid.UUID) ([]models.TaskRunAttempt, error) { return nil, nil }
+func (s identityTaskRepo) ArchiveAttempt(*models.TaskRun, string, string) error    { return nil }
+
 func (identityTaskRepo) Upsert(*models.TaskRun) error                               { return nil }
 func (identityTaskRepo) SaveStatus(uuid.UUID, runnerapi.TaskRunStatusSummary) error { return nil }
 func (s identityTaskRepo) GetByRunAndTaskName(uuid.UUID, string) (*models.TaskRun, error) {

@@ -360,7 +360,6 @@ type runServiceDeps struct {
 	gdb              *gorm.DB
 	runRepo          runsvc.PipelineRunStore
 	taskRepo         runsvc.TaskRunStore
-	generationStore  runsvc.GenerationStore
 	pipelineRepo     runsvc.PipelineDefStore
 	stageRepo        runsvc.StageStore
 	taskTemplateRepo runsvc.TaskTemplateStore
@@ -427,7 +426,6 @@ func wirePipelineRuntime(ctx context.Context, cfg *config.Config, deps runServic
 		// approveTx：审批双写事务化（#4）。sweepGate：协调框架 master 门，
 		// nil = 无条件扫描。
 		RunTokenMinter:       deps.runTokenMinter,
-		GenerationStore:      deps.generationStore,
 		ApproveTxCoordinator: deps.approveTx,
 		SweepGate:            deps.sweepGate,
 	}

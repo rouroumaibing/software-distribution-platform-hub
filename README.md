@@ -14,6 +14,7 @@
 | --- | --- |
 | `make build` | 编译二进制到 `output/bin/hub`（`go build ./cmd/hub`） |
 | `make package` | 组件打包：交叉编译 → 运行时镜像 + docker save + charts → 交付包 `output/hub_<version>_<arch>_<北京时间秒级时间戳>.tar.gz`（如 `hub_26.12.0_amd64_20261130164426.tar.gz`；默认 x86，`make package VERSION=<v> ARCH=arm64` 或 `build/hub/build.sh [version] [--amd64|--arm64]` 指定架构） |
+| `make package-all` | **打包本仓全部镜像**：串行执行 `build/runner/build.sh`（执行镜像）→ `build/hub/build.sh`（hub），任一失败即停。两者共用 `output/`，并行会互相清掉中间产物，**日常交付用这个入口**而不是分别手跑两个 `build.sh`；参数同 `package`（`VERSION` / `ARCH`） |
 | `make start-dev` | 启动本地开发服务（`hack/svc.sh start`：pid 文件 + 进程组管理，启动前自动清理旧实例；`go run ./cmd/hub`） |
 | `make stop-dev` | 停止本地开发服务（`hack/svc.sh stop`，按 pid 文件 + 进程特征兜底清理） |
 | `make clean` | **先停本地服务**，再删生成物（`output/ .run/ coverage/`、历史位置 `bin/`、仓根裸编译二进制、散落单文件），保留下载依赖与工具链；**`swagger/` 下的 swaggo 生成物已入库，默认保留** |

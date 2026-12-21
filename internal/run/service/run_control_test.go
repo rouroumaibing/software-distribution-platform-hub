@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runtoken"
 
@@ -22,6 +24,11 @@ import (
 // taskRunStoreWithTask returns a TaskRun for any name so the rerun precondition
 // (task belongs to the run) is satisfied.
 type taskRunStoreWithTask struct{}
+
+func (s taskRunStoreWithTask) ListAttempts(uuid.UUID) ([]models.TaskRunAttempt, error) {
+	return nil, nil
+}
+func (s taskRunStoreWithTask) ArchiveAttempt(*models.TaskRun, string, string) error { return nil }
 
 func (taskRunStoreWithTask) Upsert(*models.TaskRun) error { return nil }
 func (taskRunStoreWithTask) SaveStatus(uuid.UUID, runnerapi.TaskRunStatusSummary) error {
@@ -146,37 +153,83 @@ func TestRerunTaskRejectsUnknownTask(t *testing.T) {
 	}
 }
 
-// recordingGenerationStore is a GenerationStore test double: it records the
-// MarkAwaitingGeneration call and returns a controllable awaiting map.
-type recordingGenerationStore struct {
-	marked   []string
-	markOp   string
-	awaiting map[string]string
-	attempts []models.TaskRunAttempt
+// archiveTaskStore is a TaskRunStore double that records ArchiveAttempt
+// calls and serves them back through ListAttempts, so tests can assert what a
+// rerun archived without a database.
+type archiveTaskStore struct {
+	taskRunStoreWithTask
+	rows     []models.TaskRun
+	archived []models.TaskRunAttempt
 }
 
-func (g *recordingGenerationStore) MarkAwaitingGeneration(_ uuid.UUID, taskName, operator string) error {
-	g.marked = append(g.marked, taskName)
-	g.markOp = operator
+func (s *archiveTaskStore) ListByPipelineRunID(uuid.UUID) ([]models.TaskRun, error) {
+	return s.rows, nil
+}
+
+func (s *archiveTaskStore) GetByRunAndTaskName(_ uuid.UUID, name string) (*models.TaskRun, error) {
+	for i := range s.rows {
+		if s.rows[i].TaskName == name {
+			return &s.rows[i], nil
+		}
+	}
+	return nil, gorm.ErrRecordNotFound
+}
+
+func (s *archiveTaskStore) Upsert(t *models.TaskRun) error {
+	for i := range s.rows {
+		if s.rows[i].ID == t.ID {
+			s.rows[i] = *t
+			return nil
+		}
+	}
+	s.rows = append(s.rows, *t)
 	return nil
 }
-func (g *recordingGenerationStore) AwaitingGenerations(uuid.UUID) (map[string]string, error) {
-	return g.awaiting, nil
-}
-func (g *recordingGenerationStore) ListAttempts(uuid.UUID) ([]models.TaskRunAttempt, error) {
-	return g.attempts, nil
+
+func (s *archiveTaskStore) ArchiveAttempt(tr *models.TaskRun, dispatchJobID, operator string) error {
+	s.archived = append(s.archived, models.TaskRunAttempt{
+		TaskRunID: tr.ID, DispatchJobID: dispatchJobID, Phase: tr.Phase, RetryCount: tr.RetryCount, Operator: operator,
+	})
+	return nil
 }
 
-// D6: rerun must mint a fresh per-run token into the payload and mark the
-// outgoing generation as awaiting (so the ApplyStatus gate can reject stale
-// tail frames). The token must carry this run's identity and decode cleanly.
-func TestRerunTaskMintsFreshTokenAndMarksGeneration(t *testing.T) {
+func (s *archiveTaskStore) ListAttempts(uuid.UUID) ([]models.TaskRunAttempt, error) {
+	return s.archived, nil
+}
+
+// losingCASRunStore forwards every read to the embedded store but reports
+// every CAS as lost, emulating a concurrent writer that moved the row first.
+type losingCASRunStore struct {
+	PipelineRunStore
+	phaseCASStore
+}
+
+func (l *losingCASRunStore) TransitionPhase(uuid.UUID, []string, runnerapi.PipelineRunPhase, string, *time.Time) (int64, error) {
+	return 0, nil
+}
+
+// D6: rerun must mint a fresh per-run token into the payload and archive the
+// outgoing generation of every task in the rerun closure (operator attributed)
+// before resetting the rows. The token must carry this run's identity.
+func TestRerunTaskMintsFreshTokenAndArchivesOutgoing(t *testing.T) {
 	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-d6", Phase: runnerapi.PipelineRunFailed}
 	svc := controlService(run)
+	// Two-node spec so the rerun closure covers build and its dependent.
+	store0 := svc.dispatchRepo.(*fakeDispatchStore)
+	for _, j := range store0.all() {
+		_ = store0.MarkDead(j.ID, "reseed")
+	}
+	_ = store0.Create(&models.DispatchJob{PipelineRunID: run.ID, TargetID: run.TargetID,
+		Kind: models.DispatchKindApply, ExecKind: models.ExecKindKubernetes,
+		State:   models.DispatchJobCompleted,
+		Payload: datatypes.JSON(`{"name":"pr","namespace":"sdp-runs","spec":{"pipelineRef":"p","tasks":[{"name":"build","type":"Build"},{"name":"deploy","type":"Deploy","dependsOn":["build"]}]}}`)})
 	minter := runtoken.NewMinter([]byte("d6-test-secret"), 0)
 	svc.runTokenMinter = minter
-	gen := &recordingGenerationStore{}
-	svc.generationStore = gen
+	tasks := &archiveTaskStore{rows: []models.TaskRun{
+		{ID: uuid.New(), PipelineRunID: run.ID, TaskName: "build", Phase: runnerapi.TaskRunFailed, RetryCount: 0},
+		{ID: uuid.New(), PipelineRunID: run.ID, TaskName: "deploy", Phase: runnerapi.TaskRunSucceeded},
+	}}
+	svc.taskRepo = tasks
 
 	if err := svc.RerunTask(context.Background(), run.ID, "build", "alice"); err != nil {
 		t.Fatalf("RerunTask: %v", err)
@@ -207,41 +260,147 @@ func TestRerunTaskMintsFreshTokenAndMarksGeneration(t *testing.T) {
 	if claims.RunID != run.ID.String() {
 		t.Errorf("token runID = %q, want %q", claims.RunID, run.ID)
 	}
-	if len(gen.marked) != 1 || gen.marked[0] != "build" || gen.markOp != "alice" {
-		t.Errorf("MarkAwaitingGeneration calls = %v op=%q, want [build] alice", gen.marked, gen.markOp)
+	if len(tasks.archived) != 2 {
+		t.Fatalf("archived = %d rows, want 2 (build + downstream deploy)", len(tasks.archived))
+	}
+	for _, a := range tasks.archived {
+		if a.Operator != "alice" {
+			t.Errorf("archived operator = %q, want alice", a.Operator)
+		}
+	}
+	// build was Failed in the outgoing generation; deploy was Succeeded.
+	if tasks.archived[0].Phase != runnerapi.TaskRunFailed || tasks.archived[1].Phase != runnerapi.TaskRunSucceeded {
+		t.Errorf("archived phases = %s,%s; want Failed,Succeeded", tasks.archived[0].Phase, tasks.archived[1].Phase)
+	}
+	// The target task's live row is reset to Pending with RetryCount bumped.
+	if tasks.rows[0].Phase != runnerapi.TaskRunPending || tasks.rows[0].RetryCount != 1 {
+		t.Errorf("build row after rerun = %s r%d, want Pending r1", tasks.rows[0].Phase, tasks.rows[0].RetryCount)
+	}
+	if tasks.rows[1].Phase != runnerapi.TaskRunPending || tasks.rows[1].RetryCount != 0 {
+		t.Errorf("deploy row after rerun = %s r%d, want Pending r0", tasks.rows[1].Phase, tasks.rows[1].RetryCount)
 	}
 }
 
-// No legacy fallback: if the hub cannot mint a token for the rerun, the rerun
-// must fail rather than dispatch a frame carrying the first generation's
-// dead/expiring token. A Minter with an empty secret fails Mint deterministically.
-func TestRerunTaskFailsWhenTokenMintFails(t *testing.T) {
-	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-fail-mint", Phase: runnerapi.PipelineRunFailed}
+// A second rerun racing the first must be refused with a 409: the admission
+// CAS on the run row is the only thing standing between two concurrent
+// requests and a double-enqueued resume segment.
+func TestRerunTaskConcurrentSecondRerunGets409(t *testing.T) {
+	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-race", Phase: runnerapi.PipelineRunRunning}
 	svc := controlService(run)
-	svc.runTokenMinter = runtoken.NewMinter([]byte{}, 0)
+	svc.runTokenMinter = runtoken.NewMinter([]byte("race-secret"), 0)
+	// The CAS wrapper always reports "lost" to emulate the other request
+	// having moved the row first.
+	svc.repo = &losingCASRunStore{PipelineRunStore: svc.repo, phaseCASStore: svc.repo.(phaseCASStore)}
 
-	if err := svc.RerunTask(context.Background(), run.ID, "build", "alice"); err == nil {
-		t.Fatal("RerunTask succeeded despite mint failure; want fail-fast (no old-token fallback)")
+	err := svc.RerunTask(context.Background(), run.ID, "build", "bob")
+	var ae *common.APIError
+	if !errors.As(err, &ae) {
+		t.Fatalf("err = %v, want APIError 409", err)
+	}
+	if ae.Code != http.StatusConflict {
+		t.Errorf("code = %d, want 409", ae.Code)
 	}
 	store := svc.dispatchRepo.(*fakeDispatchStore)
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if len(store.jobs) != 1 {
-		t.Errorf("dispatch jobs = %d, want 1 (the seeded apply only; no resume segment)", len(store.jobs))
+	if n := len(store.jobs); n != 1 {
+		t.Errorf("dispatch jobs = %d, want 1 (no resume segment enqueued)", n)
+	}
+}
+
+// A run that already has an active segment (a previous rerun or resume
+// still executing) refuses a second rerun with 409 and touches nothing:
+// two live segments would race for the same task rows.
+func TestRerunTaskRejectsRunWithActiveSegment(t *testing.T) {
+	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-active", Phase: runnerapi.PipelineRunRunning}
+	svc := controlService(run)
+	svc.runTokenMinter = runtoken.NewMinter([]byte("active-secret"), 0)
+	store := svc.dispatchRepo.(*fakeDispatchStore)
+	_ = store.Create(&models.DispatchJob{PipelineRunID: run.ID, TargetID: run.TargetID,
+		Kind: models.DispatchKindApply, ExecKind: models.ExecKindKubernetes,
+		State: models.DispatchJobDispatched})
+	tasks := &archiveTaskStore{rows: []models.TaskRun{
+		{ID: uuid.New(), PipelineRunID: run.ID, TaskName: "build", Phase: runnerapi.TaskRunFailed},
+	}}
+	svc.taskRepo = tasks
+
+	err := svc.RerunTask(context.Background(), run.ID, "build", "carol")
+	var ae *common.APIError
+	if !errors.As(err, &ae) {
+		t.Fatalf("err = %v, want APIError 409", err)
+	}
+	if ae.Code != http.StatusConflict {
+		t.Errorf("code = %d, want 409", ae.Code)
+	}
+	if len(tasks.archived) != 0 {
+		t.Errorf("archived %d rows on a refused rerun, want 0", len(tasks.archived))
+	}
+	if tasks.rows[0].Phase != runnerapi.TaskRunFailed {
+		t.Errorf("task row mutated on a refused rerun: %s", tasks.rows[0].Phase)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if n := len(store.jobs); n != 2 {
+		t.Errorf("dispatch jobs = %d, want 2 (seed + active; no resume segment)", n)
+	}
+}
+
+// A Failed run whose segment-done frame has not yet retired the dispatch
+// row (status frame lands first, segment-done follows within milliseconds)
+// must still accept a rerun: the window is the normal terminal path, not a
+// concurrent-execution conflict.
+func TestRerunTaskAcceptsFailedRunWithSegmentStillDispatched(t *testing.T) {
+	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-tail", Phase: runnerapi.PipelineRunFailed}
+	svc := controlService(run)
+	svc.runTokenMinter = runtoken.NewMinter([]byte("tail-secret"), 0)
+	store := svc.dispatchRepo.(*fakeDispatchStore)
+	for _, j := range store.all() {
+		_ = store.MarkDead(j.ID, "reseed")
+	}
+	_ = store.Create(&models.DispatchJob{PipelineRunID: run.ID, TargetID: run.TargetID,
+		Kind: models.DispatchKindApply, ExecKind: models.ExecKindKubernetes,
+		State:   models.DispatchJobDispatched,
+		Payload: datatypes.JSON(`{"name":"pr","namespace":"sdp-runs","spec":{"pipelineRef":"p","tasks":[{"name":"build","type":"Build"}]}}`)})
+	tasks := &archiveTaskStore{rows: []models.TaskRun{
+		{ID: uuid.New(), PipelineRunID: run.ID, TaskName: "build", Phase: runnerapi.TaskRunFailed},
+	}}
+	svc.taskRepo = tasks
+
+	if err := svc.RerunTask(context.Background(), run.ID, "build", "dave"); err != nil {
+		t.Fatalf("RerunTask on Failed run with tail segment: %v", err)
+	}
+	if len(tasks.archived) != 1 {
+		t.Fatalf("archived = %d, want 1", len(tasks.archived))
+	}
+	if len(tasks.archived) == 1 && tasks.archived[0].DispatchJobID == "" {
+		t.Errorf("archived row has empty DispatchJobID; want the outgoing segment")
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	resume := 0
+	for _, j := range store.jobs {
+		if j.State == models.DispatchJobPending {
+			resume++
+		}
+	}
+	if resume != 1 {
+		t.Errorf("pending resume segments = %d, want 1", resume)
 	}
 }
 
 func TestTaskAttemptsReturnsArchivedGenerations(t *testing.T) {
-	svc := &PipelineRunService{
-		taskRepo: taskRunStoreWithTask{},
+	tasks := &archiveTaskStore{
+		rows: []models.TaskRun{{ID: uuid.New(), TaskName: "build"}},
+		archived: []models.TaskRunAttempt{
+			{DispatchJobID: "seg-1"}, {DispatchJobID: "seg-2"},
+		},
 	}
-	gen := &recordingGenerationStore{attempts: []models.TaskRunAttempt{{UID: "u1"}, {UID: "u2"}}}
-	svc.generationStore = gen
+	svc := &PipelineRunService{taskRepo: tasks}
 	out, err := svc.TaskAttempts(uuid.New(), "build")
 	if err != nil {
 		t.Fatalf("TaskAttempts: %v", err)
 	}
-	if len(out) != 2 || out[0].UID != "u1" || out[1].UID != "u2" {
-		t.Errorf("attempts = %+v, want u1,u2", out)
+	if len(out) != 2 || out[0].DispatchJobID != "seg-1" || out[1].DispatchJobID != "seg-2" {
+		t.Errorf("attempts = %+v, want seg-1,seg-2", out)
 	}
 }

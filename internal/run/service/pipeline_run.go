@@ -496,32 +496,23 @@ func (s *PipelineRunService) ApplyStatus(ctx context.Context, targetID uuid.UUID
 		return nil
 	}
 
-	// Generation gate (D4): a rerun deletes the target TaskRun CR and rebuilds
-	// it with a fresh UID. Frames queued just before the delete can carry the
-	// outgoing UID and a stale terminal phase; if allowed through they would
-	// write Failed onto the just-revived run, and ApplyStatusFrame's n==0 guard
-	// would then drop every subsequent new-generation frame. Detect such stale
-	// tail frames BEFORE ApplyStatusFrame and discard the whole frame. A task
-	// is stale when it is still awaiting a fresh generation (rerun endpoint set
-	// the flag) and the frame's UID matches the archived outgoing UID. Must be
-	// here — inside SaveStatus would already be too late for the run phase.
-	var awaiting map[string]string
-	if s.generationStore != nil {
-		var aerr error
-		awaiting, aerr = s.generationStore.AwaitingGenerations(run.ID)
-		if aerr != nil {
-			applog.Warnf("run: generation gate lookup failed for run %s (failing open): %v", run.ID, aerr)
-		}
-	}
-	if len(awaiting) > 0 {
-		for _, ts := range payload.Tasks {
-			if ts.UID == "" {
-				continue
-			}
-			if outgoingUID, flagged := awaiting[ts.Name]; flagged && ts.UID == outgoingUID {
-				applog.Infof("run: stale generation frame for run %s task %s (uid=%s) discarded", run.ID, ts.Name, ts.UID)
-				return nil
-			}
+	// Segment gate: a rerun or redispatch retires the run's active segment
+	// (dispatch row dead) and enqueues a new one. The retired segment's exec
+	// container may still be alive and emit tail frames; if those were applied
+	// they would write a stale phase onto the revived run (and the terminal
+	// n==0 guard would then absorb every new-segment frame). A frame is stale
+	// when its DispatchJobID differs from the run's latest apply dispatch row.
+	// Must run here — inside SaveStatus would be too late for the run phase.
+	// Frames without a DispatchJobID (fixture, or an exec image predating the
+	// field) skip the gate.
+	if payload.DispatchJobID != "" {
+		latest, lerr := s.dispatchRepo.LatestByRun(run.ID)
+		if lerr != nil {
+			applog.Warnf("run: segment gate lookup failed for run %s (failing open): %v", run.ID, lerr)
+		} else if latest.ID.String() != payload.DispatchJobID {
+			applog.Infof("run: stale segment frame for run %s (frame=%s, latest=%s) discarded",
+				run.ID, payload.DispatchJobID, latest.ID)
+			return nil
 		}
 	}
 

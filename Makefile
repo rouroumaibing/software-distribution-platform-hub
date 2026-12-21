@@ -18,7 +18,7 @@ APP := hub
 # 刻意不写回仓根 bin/：产物集中在 output/ 才能"一条命令清干净"（对齐参考工程 old/go-devops 的 output/ 收敛做法）。
 BIN := output/bin/$(APP)
 
-.PHONY: help clean clean-deep build package start-dev stop-dev swagger-sync swagger-check alerts-check
+.PHONY: help clean clean-deep build package package-all start-dev stop-dev swagger-sync swagger-check alerts-check
 
 help:
 	@echo "targets:"
@@ -26,6 +26,7 @@ help:
 	@echo "  clean-deep   同 clean（本仓无仓内下载依赖）"
 	@echo "  build        编译二进制到 $(BIN)"
 	@echo "  package      组件打包：构建镜像 (build/$(APP)/build.sh)"
+	@echo "  package-all  串行打包执行镜像 + hub (build/build-all.sh：先 runner 后 hub，共用 output/)"
 	@echo "  start-dev    启动本地开发服务(后台, pid 文件 + 进程组管理)"
 	@echo "  stop-dev     停止本地开发服务(按 pid 文件 + 进程清理)"
 	@echo "  swagger-sync 重新生成 swagger/ 下 swaggo 生成物"
@@ -88,6 +89,10 @@ build:
 
 package:
 	bash build/$(APP)/build.sh $(VERSION) $(ARCH:%=--%)
+
+# 串行打包执行镜像 + hub：两者共用 output/，build/build-all.sh 固化「先 runner 后 hub」顺序
+package-all:
+	bash build/build-all.sh $(VERSION) $(ARCH:%=--%)
 
 start-dev:
 	@bash hack/svc.sh start

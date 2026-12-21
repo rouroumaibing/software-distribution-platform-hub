@@ -74,6 +74,10 @@ type TaskRunStore interface {
 	SaveStatus(runID uuid.UUID, ts runnerapi.TaskRunStatusSummary) error
 	GetByRunAndTaskName(runID uuid.UUID, taskName string) (*models.TaskRun, error)
 	ListByPipelineRunID(runID uuid.UUID) ([]models.TaskRun, error)
+	// ListAttempts returns the archived generations of one task row, oldest
+	// first; ArchiveAttempt snapshots a live row before a rerun resets it.
+	ListAttempts(taskRunID uuid.UUID) ([]models.TaskRunAttempt, error)
+	ArchiveAttempt(tr *models.TaskRun, dispatchJobID, operator string) error
 }
 
 // taskCancelStore is the optional cancel surface over task rows. Cancel
@@ -81,18 +85,6 @@ type TaskRunStore interface {
 // side keep compiling; the real repository implements it.
 type taskCancelStore interface {
 	CancelActive(runID uuid.UUID, operator string) (int64, error)
-}
-
-// GenerationStore is the rerun-generation surface over task_runs. Kept
-// separate from TaskRunStore so existing single-purpose fakes are unaffected;
-// nil (tests / unwired) = generation features degrade gracefully: the gate
-// simply sees no awaiting tasks and history is empty, while phase CAS and
-// token mint (the core rerun fixes) still work. Production wiring injects the
-// same TaskRunRepository instance that backs taskRepo.
-type GenerationStore interface {
-	MarkAwaitingGeneration(runID uuid.UUID, taskName, operator string) error
-	AwaitingGenerations(runID uuid.UUID) (map[string]string, error)
-	ListAttempts(taskRunID uuid.UUID) ([]models.TaskRunAttempt, error)
 }
 
 // PipelineDefStore reads the pipeline definition (version + component).

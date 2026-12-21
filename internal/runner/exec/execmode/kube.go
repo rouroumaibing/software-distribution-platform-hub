@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -229,12 +230,31 @@ func syntheticTaskRun(p sdpv1alpha1.ApplyPipelineRunPayload, ns string, task sdp
 	}
 }
 
+// taskJobName derives the target-cluster Job name for one task. The segment
+// suffix (first 8 chars of SDP_DISPATCH_JOB_ID) keeps a rerun's Job from
+// colliding with the previous segment's Job of the same name while that one
+// is still in graceful deletion; it is empty only when the env is absent
+// (unit fixtures), which keeps the legacy bare form.
 func taskJobName(p sdpv1alpha1.ApplyPipelineRunPayload, task sdpv1alpha1.PipelineTaskSpec) string {
 	seed := p.RunID
 	if len(seed) > 8 {
 		seed = seed[:8]
 	}
-	return fmt.Sprintf("sdp-task-%s-%s", seed, sanitizeName(task.Name))
+	name := fmt.Sprintf("sdp-task-%s-%s", seed, sanitizeName(task.Name))
+	if seg := segmentSuffix(); seg != "" {
+		name += "-" + seg
+	}
+	return name
+}
+
+// segmentSuffix returns the short segment identity used in Job names, or
+// "" when SDP_DISPATCH_JOB_ID is unset.
+func segmentSuffix() string {
+	id := os.Getenv("SDP_DISPATCH_JOB_ID")
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
 }
 
 func sanitizeName(s string) string {

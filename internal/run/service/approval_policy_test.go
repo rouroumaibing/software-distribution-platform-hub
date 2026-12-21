@@ -137,6 +137,9 @@ type stubTaskRunStore struct {
 	taskID   uuid.UUID
 }
 
+func (s stubTaskRunStore) ListAttempts(uuid.UUID) ([]models.TaskRunAttempt, error) { return nil, nil }
+func (s stubTaskRunStore) ArchiveAttempt(*models.TaskRun, string, string) error    { return nil }
+
 func (stubTaskRunStore) Upsert(*models.TaskRun) error                               { return nil }
 func (stubTaskRunStore) SaveStatus(uuid.UUID, runnerapi.TaskRunStatusSummary) error { return nil }
 func (stubTaskRunStore) GetByRunAndTaskName(uuid.UUID, string) (*models.TaskRun, error) {
