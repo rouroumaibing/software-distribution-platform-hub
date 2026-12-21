@@ -6,7 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// 文档把端点名写死了（README §5.2、hub/API-REFERENCE.md、STORY-BACKLOG C-10：
+// 文档把端点名写死了（CROSS-COMPONENT-ALIGNMENT §2 授权模型、hub/API-REFERENCE.md、STORY-BACKLOG C-10：
 // `/platform-roles`、`/platform-role-bindings`），所以这里逐条钉住路径与方法 ——
 // 拼错一个字符，console 与文档就会和实现静默分叉，而编译完全不会报错。
 //
