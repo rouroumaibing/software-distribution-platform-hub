@@ -160,6 +160,47 @@ const docTemplate = `{
                 }
             }
         },
+        "/components/{id}/chart-values": {
+            "get": {
+                "description": "Returns the values.yaml of the version package the component's latest successful Build produced, with the package identity (source, chart name/version, run). Component-scoped: every environment renders against this document. A component that has never been built returns an empty values object.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "components"
+                ],
+                "summary": "Chart defaults of a component's latest built package",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Component ID (UUID)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
         "/components/{id}/dependencies": {
             "get": {
                 "produces": [
@@ -1510,6 +1551,68 @@ const docTemplate = `{
                 }
             }
         },
+        "/runs/{id}/chart-values": {
+            "put": {
+                "description": "Machine endpoint called by a Build-task Job container with its per-run token. Stores the package's values.yaml as the component's current chart defaults (component-scoped, replaced on every successful build). The component is resolved from the run; the body cannot name one.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "runs"
+                ],
+                "summary": "Upload the chart defaults extracted from a built version package",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Run ID (UUID)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Chart values",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/executor.ChartValuesRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
         "/runs/{id}/progress": {
             "get": {
                 "description": "Lightweight status endpoint for high-frequency console polling; returns the run phase and per-task status rows, not the full pipeline definition.",
@@ -1937,6 +2040,9 @@ const docTemplate = `{
                     }
                 }
             }
+        },
+        "executor.ChartValuesRequest": {
+            "type": "object"
         },
         "handler.ApprovalDecisionRequest": {
             "type": "object",

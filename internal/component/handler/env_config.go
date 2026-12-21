@@ -65,6 +65,54 @@ func (h *EnvConfigHandler) Get(c *gin.Context) {
 	common.OK(c, eff)
 }
 
+// chartValuesView is the GET /components/:id/chart-values body: the defaults
+// document plus the package identity it came from. A component whose package
+// has never been built yields an empty document with empty identity, not 404,
+// so the console renders the defaults column before the first build.
+type chartValuesView struct {
+	Values       json.RawMessage `json:"values"`
+	Source       string          `json:"source,omitempty"`
+	ChartName    string          `json:"chartName,omitempty"`
+	ChartVersion string          `json:"chartVersion,omitempty"`
+	LastRunID    *uuid.UUID      `json:"lastRunId,omitempty"`
+	UpdatedAt    string          `json:"updatedAt,omitempty"`
+}
+
+// GetChartValues godoc
+// @Summary Chart defaults of a component's latest built package
+// @Description Returns the values.yaml of the version package the component's latest successful Build produced, with the package identity (source, chart name/version, run). Component-scoped: every environment renders against this document. A component that has never been built returns an empty values object.
+// @Tags components
+// @Produce json
+// @Param id path string true "Component ID (UUID)"
+// @Success 200 {object} common.Envelope
+// @Failure 400 {object} common.Envelope
+// @Failure 500 {object} common.Envelope
+// @Router /components/{id}/chart-values [get]
+func (h *EnvConfigHandler) GetChartValues(c *gin.Context) {
+	componentID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		common.AbortWithError(c, common.ErrBadRequest.WithError(errors.New("bad component id")))
+		return
+	}
+	rec, err := h.svc.ChartValuesRecord(componentID)
+	if err != nil {
+		common.AbortWithError(c, err)
+		return
+	}
+	view := chartValuesView{Values: json.RawMessage(`{}`)}
+	if rec != nil {
+		view = chartValuesView{
+			Values:       json.RawMessage(rec.Values),
+			Source:       rec.Source,
+			ChartName:    rec.ChartName,
+			ChartVersion: rec.ChartVersion,
+			LastRunID:    rec.LastRunID,
+			UpdatedAt:    rec.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"),
+		}
+	}
+	common.OK(c, view)
+}
+
 // GetVersion godoc
 // @Summary One pinned version of an environment's values config
 // @Description Returns the effective config as of a specific version — the view a run pinned to that version launched with.

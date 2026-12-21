@@ -634,6 +634,7 @@ func main() {
 		"/api/v1/artifacts/upload-url":   {},
 		"/api/v1/artifacts/storage-url":  {},
 		"/api/v1/runs/:id/exec-callback": {},
+		"/api/v1/runs/:id/chart-values":  {},
 	}))
 	// AuditMiddleware is the single cross-cutting writer for mutating requests
 	// (§6). It runs after UserContext so the subject is resolved, and wraps
@@ -698,6 +699,10 @@ func main() {
 		}
 	})
 	api.POST(strings.TrimPrefix(executor.ExecCallbackPath, "/api/v1"), execCallback.Handle)
+	// chart-values：Build 任务容器用 run token 回传版本包 values.yaml（组件级
+	// 默认值，component 从 run 反查）。与 exec-callback 同一条 run token 链。
+	chartValuesHandler := executor.NewChartValuesHandler(domainLocator, envConfigSvc)
+	api.PUT(strings.TrimPrefix(executor.ChartValuesPath, "/api/v1"), chartValuesHandler.Handle)
 	releaseHandler.RegisterRoutes(api)
 	roleHandler.RegisterRoutes(api)
 	componentRoleHandler.RegisterRoutes(api)
@@ -901,6 +906,7 @@ func main() {
 	scoped.GET("/components/:id/env-configs/:envId/versions", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigRead, envConfigHandler.ListVersions)...)
 	scoped.GET("/components/:id/env-configs/:envId/versions/:version", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigRead, envConfigHandler.GetVersion)...)
 	scoped.GET("/components/:id/env-configs/:envId/diff", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigRead, envConfigHandler.Diff)...)
+	scoped.GET("/components/:id/chart-values", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigRead, envConfigHandler.GetChartValues)...)
 	scoped.GET("/components/:id/variable-group-bindings", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigRead, variableGroupHandler.ListBindings)...)
 	scoped.POST("/components/:id/variable-group-bindings", wrap(middleware.ResourceComponent, "id", permmodels.ActionConfigUpdate, variableGroupHandler.Bind)...)
 

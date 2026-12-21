@@ -12,6 +12,8 @@ definitions:
           type: string
         type: array
     type: object
+  executor.ChartValuesRequest:
+    type: object
   handler.ApprovalDecisionRequest:
     properties:
       approved:
@@ -360,6 +362,36 @@ paths:
           schema:
             $ref: '#/definitions/common.Envelope'
       summary: 回写制品扫描结果（S-2 双通道推端点）
+  /components/{id}/chart-values:
+    get:
+      description: 'Returns the values.yaml of the version package the component''s
+        latest successful Build produced, with the package identity (source, chart
+        name/version, run). Component-scoped: every environment renders against this
+        document. A component that has never been built returns an empty values object.'
+      parameters:
+      - description: Component ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/common.Envelope'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/common.Envelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/common.Envelope'
+      summary: Chart defaults of a component's latest built package
+      tags:
+      - components
   /components/{id}/dependencies:
     delete:
       consumes:
@@ -1243,6 +1275,50 @@ paths:
           schema:
             $ref: '#/definitions/common.Envelope'
       summary: Cancel a running pipeline run
+      tags:
+      - runs
+  /runs/{id}/chart-values:
+    put:
+      consumes:
+      - application/json
+      description: Machine endpoint called by a Build-task Job container with its
+        per-run token. Stores the package's values.yaml as the component's current
+        chart defaults (component-scoped, replaced on every successful build). The
+        component is resolved from the run; the body cannot name one.
+      parameters:
+      - description: Run ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Chart values
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/executor.ChartValuesRequest'
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/common.Envelope'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/common.Envelope'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/common.Envelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/common.Envelope'
+      summary: Upload the chart defaults extracted from a built version package
       tags:
       - runs
   /runs/{id}/progress:

@@ -86,6 +86,9 @@ type DomainRule struct {
 //	runs/:id/exec-callback      — in-hub executor 回灌（RUNNER-INHUB §8）：
 //	                              per-run token 自守（RunTokenScopeGuard +
 //	                              handler 内 runID 复核 + 身份字段覆写）
+//	runs/:id/chart-values       — Build 任务容器回传版本包 values.yaml：
+//	                              同上 per-run token 自守（RunTokenScopeGuard +
+//	                              runID 复核 + component 从 run 反查）
 //	runs/:id/artifacts/:name    — runner artifact upload
 //	artifacts/:id/scan-result   — S-2 双通道回写，调用方未核实（console 或扫描器）
 //	notifications/read-mark     — 用户自态游标（无需组件归属）
@@ -94,6 +97,7 @@ var RunnerFlowWhitelist = []string{
 	"/api/v1/artifacts/upload-url",
 	"/api/v1/artifacts/storage-url",
 	"/api/v1/runs/:id/exec-callback",
+	"/api/v1/runs/:id/chart-values",
 	"/api/v1/runs/:id/artifacts/:name",
 	"/api/v1/artifacts/:id/scan-result",
 	"/api/v1/notifications/read-mark",

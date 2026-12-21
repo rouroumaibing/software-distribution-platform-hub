@@ -111,6 +111,13 @@ func (s *EnvConfigService) ChartValues(componentID uuid.UUID) (models.ValuesDoc,
 	return s.chartValues(componentID)
 }
 
+// ChartValuesRecord returns the component's chart defaults together with
+// the package identity they were extracted from, or nil when the component's
+// package has never been built.
+func (s *EnvConfigService) ChartValuesRecord(componentID uuid.UUID) (*models.ComponentChartValues, error) {
+	return s.chartRepo.Get(componentID)
+}
+
 func (s *EnvConfigService) chartValues(componentID uuid.UUID) (models.ValuesDoc, error) {
 	row, err := s.chartRepo.Get(componentID)
 	if err != nil {
