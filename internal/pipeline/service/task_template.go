@@ -180,6 +180,12 @@ func (s *TaskTemplateService) Update(id uuid.UUID, t *models.PipelineTaskTemplat
 		t.ApprovalConfig = cur.ApprovalConfig
 	}
 
+	// type 与上面的 JSON 列同约定：未提交时保留现值，非空才过白名单。
+	// PUT 的调用方不一定提交整行——console 拖拽排序只发 {displayOrder}，
+	// 若把漏传当非法值，排序会被 400 整体打断。
+	if t.Type == "" {
+		t.Type = cur.Type
+	}
 	if err := validateTaskType(t.Type); err != nil {
 		return err
 	}
