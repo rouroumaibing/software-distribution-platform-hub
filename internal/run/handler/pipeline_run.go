@@ -480,20 +480,23 @@ func (h *PipelineRunHandler) Cancel(c *gin.Context) {
 
 // RerunTask godoc
 // @Summary Re-run a single task of a pipeline run
-// @Description Asks the Runner owning the run to reset one task (and, on the Runner, every downstream task that depends on it) so the DAG picks it up again — without re-dispatching the whole run.
+// @Description Asks the Runner owning the run to reset one task (and, on the Runner, every downstream task that depends on it) so the DAG picks it up again — without re-dispatching the whole run. An optional JSON body {"useLatestConfig": true} re-reads the bound environment's current config and the pipeline's present definition instead of reusing the trigger-time spec; it is rejected (400) when the run has no bound environment config to refresh.
 // @Tags runs
+// @Accept json
 // @Produce json
 // @Param id path string true "Pipeline Run ID (UUID)"
 // @Param name path string true "Task name"
+// @Param body body object false "Rerun options"
 // @Success 200 {object} common.Envelope
 // @Failure 400 {object} common.Envelope
 // @Failure 404 {object} common.Envelope
+// @Failure 409 {object} common.Envelope
 // @Failure 500 {object} common.Envelope
 // @Router /runs/{id}/tasks/{name}/rerun [post]
 func (h *PipelineRunHandler) RerunTask(c *gin.Context) {
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
-		common.Fail(c, http.StatusBadRequest, err)
+		common.AbortWithError(c, common.ErrBadRequest.WithError(err))
 		return
 	}
 	taskName := c.Param("name")
@@ -501,11 +504,21 @@ func (h *PipelineRunHandler) RerunTask(c *gin.Context) {
 	if sub, ok := middleware.CurrentSubject(c); ok {
 		operator = sub
 	}
-	if err := h.svc.RerunTask(c.Request.Context(), id, taskName, operator); err != nil {
+	// Empty body = plain retry with the trigger-time config.
+	var body struct {
+		UseLatestConfig bool `json:"useLatestConfig"`
+	}
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&body); err != nil {
+			common.AbortWithError(c, common.ErrBadRequest.WithError(err))
+			return
+		}
+	}
+	if err := h.svc.RerunTask(c.Request.Context(), id, taskName, operator, body.UseLatestConfig); err != nil {
 		common.AbortWithError(c, err)
 		return
 	}
-	common.OK(c, gin.H{"message": "rerun dispatched", "runId": id.String(), "taskName": taskName})
+	common.OK(c, gin.H{"message": "rerun dispatched", "runId": id.String(), "taskName": taskName, "useLatestConfig": body.UseLatestConfig})
 }
 
 // TaskAttempts godoc

@@ -130,7 +130,7 @@ func TestRerunTaskEnqueuesResumeSegment(t *testing.T) {
 	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-9", Phase: runnerapi.PipelineRunFailed}
 	svc := controlService(run)
 
-	if err := svc.RerunTask(context.Background(), run.ID, "build", "bob"); err != nil {
+	if err := svc.RerunTask(context.Background(), run.ID, "build", "bob", false); err != nil {
 		t.Fatalf("RerunTask: %v", err)
 	}
 	// Rerun on the exec track re-dispatches by resetting hub task rows and
@@ -147,7 +147,7 @@ func TestRerunTaskRejectsUnknownTask(t *testing.T) {
 	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr"}
 	_ = svc.repo.Create(run)
 
-	err := svc.RerunTask(context.Background(), run.ID, "ghost", "bob")
+	err := svc.RerunTask(context.Background(), run.ID, "ghost", "bob", false)
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("err = %v, want wrapped gorm.ErrRecordNotFound", err)
 	}
@@ -231,7 +231,7 @@ func TestRerunTaskMintsFreshTokenAndArchivesOutgoing(t *testing.T) {
 	}}
 	svc.taskRepo = tasks
 
-	if err := svc.RerunTask(context.Background(), run.ID, "build", "alice"); err != nil {
+	if err := svc.RerunTask(context.Background(), run.ID, "build", "alice", false); err != nil {
 		t.Fatalf("RerunTask: %v", err)
 	}
 	// The newest row is the resume segment; its apply payload carries the token.
@@ -292,7 +292,7 @@ func TestRerunTaskConcurrentSecondRerunGets409(t *testing.T) {
 	// having moved the row first.
 	svc.repo = &losingCASRunStore{PipelineRunStore: svc.repo, phaseCASStore: svc.repo.(phaseCASStore)}
 
-	err := svc.RerunTask(context.Background(), run.ID, "build", "bob")
+	err := svc.RerunTask(context.Background(), run.ID, "build", "bob", false)
 	var ae *common.APIError
 	if !errors.As(err, &ae) {
 		t.Fatalf("err = %v, want APIError 409", err)
@@ -324,7 +324,7 @@ func TestRerunTaskRejectsRunWithActiveSegment(t *testing.T) {
 	}}
 	svc.taskRepo = tasks
 
-	err := svc.RerunTask(context.Background(), run.ID, "build", "carol")
+	err := svc.RerunTask(context.Background(), run.ID, "build", "carol", false)
 	var ae *common.APIError
 	if !errors.As(err, &ae) {
 		t.Fatalf("err = %v, want APIError 409", err)
@@ -366,7 +366,7 @@ func TestRerunTaskAcceptsFailedRunWithSegmentStillDispatched(t *testing.T) {
 	}}
 	svc.taskRepo = tasks
 
-	if err := svc.RerunTask(context.Background(), run.ID, "build", "dave"); err != nil {
+	if err := svc.RerunTask(context.Background(), run.ID, "build", "dave", false); err != nil {
 		t.Fatalf("RerunTask on Failed run with tail segment: %v", err)
 	}
 	if len(tasks.archived) != 1 {

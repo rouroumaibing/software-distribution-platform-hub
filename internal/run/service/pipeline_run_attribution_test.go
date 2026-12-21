@@ -98,3 +98,68 @@ func TestTriggerAttribution_AbsentMetaStaysEmpty(t *testing.T) {
 		t.Fatalf("未装配 resolver 应两列留空，得到 org=%v env=%v", runs[0].OrgID, runs[0].EnvironmentID)
 	}
 }
+
+type fakeConfigPinner struct {
+	snapshotID uuid.UUID
+	ok         bool
+}
+
+func (f fakeConfigPinner) PinConfig(uuid.UUID, uuid.UUID) (uuid.UUID, bool) {
+	return f.snapshotID, f.ok
+}
+
+func (f fakeConfigPinner) LatestConfig(uuid.UUID, uuid.UUID) (uuid.UUID, bool) {
+	return f.snapshotID, f.ok
+}
+
+// 触发时 run 行钉住当次使用的环境配置版本（config_snapshot_id），前提是
+// 环境归属已解析且该环境有配置文档。
+func TestTriggerPinsConfigSnapshot(t *testing.T) {
+	store := newFakeDispatchStore()
+	svc := newFullTestService(store)
+	envID, snapshotID := uuid.New(), uuid.New()
+	svc.componentMeta = fakeComponentMeta{componentID: uuid.New(), orgID: uuid.New()}
+	svc.environmentMeta = fakeEnvMeta{envID: envID, ok: true}
+	svc.configPinner = fakeConfigPinner{snapshotID: snapshotID, ok: true}
+
+	targetID := uuid.New()
+	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{
+		TargetID:    &targetID,
+		TriggeredBy: "tester",
+	})
+	if err != nil {
+		t.Fatalf("trigger: %v", err)
+	}
+	if runs[0].ConfigSnapshotID == nil || *runs[0].ConfigSnapshotID != snapshotID {
+		t.Fatalf("run 行应钉住 config_snapshot_id=%s，得到 %v", snapshotID, runs[0].ConfigSnapshotID)
+	}
+}
+
+// 环境未绑定配置文档（或环境归属未解析）时 run 不钉配置，触发照常——
+// 「还没有保存过配置」是首次部署的常态，不是错误。
+func TestTriggerConfigSnapshot_StaysEmptyWithoutDocument(t *testing.T) {
+	for name, env := range map[string]fakeEnvMeta{
+		"env resolved, no document": {envID: uuid.New(), ok: true},
+		"env unresolved":            {ok: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newFakeDispatchStore()
+			svc := newFullTestService(store)
+			svc.componentMeta = fakeComponentMeta{componentID: uuid.New(), orgID: uuid.New()}
+			svc.environmentMeta = env
+			svc.configPinner = fakeConfigPinner{ok: false}
+
+			targetID := uuid.New()
+			runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{
+				TargetID:    &targetID,
+				TriggeredBy: "tester",
+			})
+			if err != nil {
+				t.Fatalf("trigger: %v", err)
+			}
+			if runs[0].ConfigSnapshotID != nil {
+				t.Fatalf("无配置文档时不应钉 config_snapshot_id，得到 %s", runs[0].ConfigSnapshotID)
+			}
+		})
+	}
+}

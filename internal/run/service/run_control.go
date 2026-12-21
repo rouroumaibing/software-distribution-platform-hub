@@ -2,11 +2,13 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/datatypes"
 
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
 
@@ -183,7 +185,16 @@ func (s *PipelineRunService) CancelRun(ctx context.Context, runID uuid.UUID, ope
 // affected task row, resetting it to Pending and enqueueing one resume
 // segment; no task Job is deleted by hub, the exec body creates a fresh one
 // (named after the new segment) for every Pending row it sees.
-func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, taskName, operator string) error {
+//
+// useLatestConfig picks which values the rerun executes with. false reuses
+// the trigger-time spec verbatim (the common "retry after a transient
+// failure" case). true re-reads the bound environment's current overrides
+// and rebuilds the spec from the pipeline's present definition, so edits
+// made to the config (or the pipeline) since the trigger take effect; the
+// run row is re-pinned to that config version. A rerun that cannot honour
+// the request (no bound environment, no config document, pinner not wired)
+// is rejected up front rather than silently falling back.
+func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, taskName, operator string, useLatestConfig bool) error {
 	if taskName == "" {
 		return fmt.Errorf("rerun needs a task name")
 	}
@@ -203,6 +214,16 @@ func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, tas
 	case runnerapi.PipelineRunFailed, runnerapi.PipelineRunRunning, runnerapi.PipelineRunWaitingApproval:
 	default:
 		return ErrRunTerminal
+	}
+
+	// A latest-config rerun needs a bound environment with a config document.
+	// Resolved before any CAS so a rejected request leaves the run untouched.
+	var refreshed *refreshedConfig
+	if useLatestConfig {
+		refreshed, err = s.refreshRunConfig(run)
+		if err != nil {
+			return err
+		}
 	}
 
 	// One live segment per run. A live run (Running / WaitingApproval) that
@@ -257,6 +278,12 @@ func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, tas
 	if aerr != nil {
 		return aerr
 	}
+	if refreshed != nil {
+		// The rebuilt spec replaces the trigger-time one for this and every
+		// later segment; the task set is re-derived from it below.
+		apply.Spec = *refreshed.spec
+		apply.ResumeFrom = nil
+	}
 	blocked := rerunClosure(&apply.Spec, taskName)
 	rows, terr := s.taskRepo.ListByPipelineRunID(runID)
 	if terr != nil {
@@ -294,6 +321,33 @@ func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, tas
 			resume = append(resume, row.TaskName)
 		}
 	}
+	// A rebuilt spec may name tasks the run has no row for (the pipeline
+	// gained a task since the trigger). Seed them Pending so the segment
+	// can execute them; tasks dropped from the spec simply keep their old
+	// rows untouched and are never resumed.
+	if refreshed != nil {
+		have := make(map[string]bool, len(rows))
+		for i := range rows {
+			have[rows[i].TaskName] = true
+		}
+		for i := range apply.Spec.Tasks {
+			t := &apply.Spec.Tasks[i]
+			if have[t.Name] || !blocked[t.Name] {
+				continue
+			}
+			if uerr := s.taskRepo.Upsert(&models.TaskRun{
+				ID:            uuid.New(),
+				PipelineRunID: runID,
+				TaskName:      t.Name,
+				StageName:     t.Stage,
+				Type:          t.Type,
+				Phase:         runnerapi.TaskRunPending,
+				Message:       "rerun requested by " + operator,
+			}); uerr != nil {
+				return fmt.Errorf("rerun: seed task %s: %w", t.Name, uerr)
+			}
+		}
+	}
 	// The admission check above guarantees no active segment here; this is
 	// a defensive sweep in case one appeared between the check and now.
 	if active, lerr := s.dispatchRepo.ListActiveApplyByRun(runID); lerr == nil {
@@ -306,7 +360,74 @@ func (s *PipelineRunService) RerunTask(ctx context.Context, runID uuid.UUID, tas
 	if eerr := s.enqueueSegment(run, apply, resume); eerr != nil {
 		return eerr
 	}
+	// Re-pin the run to the config that is now driving it, and refresh the
+	// denormalized params/version so the run detail reflects what executes.
+	// Best-effort: the segment is already queued, a row update failure only
+	// leaves the detail view stale.
+	if refreshed != nil {
+		if uerr := s.repo.Update(run); uerr != nil {
+			applog.Warnf("run: re-pin config for run %s: %v", runID, uerr)
+		}
+	}
 	return nil
+}
+
+// refreshedConfig carries the rebuilt inputs of a latest-config rerun.
+type refreshedConfig struct {
+	spec *runnerapi.PipelineRunSpec
+}
+
+// refreshRunConfig rebuilds the run's spec from the bound environment's
+// current values overrides and the pipeline's present definition. It also
+// mutates run (ConfigSnapshotID / Params / PipelineVersion) to the values
+// that will drive the rerun; the caller persists the row after the segment
+// is enqueued.
+func (s *PipelineRunService) refreshRunConfig(run *models.PipelineRun) (*refreshedConfig, error) {
+	badRequest := func(msg string) error {
+		return common.DomainErrorWithReasons(common.KindRun, http.StatusBadRequest, 3,
+			"Latest config unavailable", msg)
+	}
+	if s.configPinner == nil {
+		return nil, badRequest("config pinning is not enabled on this hub")
+	}
+	if run.EnvironmentID == nil {
+		return nil, badRequest("run is not bound to an environment; there is no environment config to refresh")
+	}
+	componentID := run.PipelineID
+	if s.componentMeta != nil {
+		cid, _, err := s.componentMeta.ResolveComponentOrg(run.PipelineID)
+		if err != nil || cid == uuid.Nil {
+			return nil, badRequest("cannot resolve the component owning this run")
+		}
+		componentID = cid
+	}
+	snapshotID, ok := s.configPinner.LatestConfig(componentID, *run.EnvironmentID)
+	if !ok {
+		return nil, badRequest("the bound environment has no saved config; save one before retrying with it")
+	}
+	p, err := s.pipelineRepo.GetByID(run.PipelineID)
+	if err != nil {
+		return nil, err
+	}
+	// The trigger-time run inputs stay in effect; only the environment tier
+	// is re-read. spec.Params is rebuilt through the same four-tier chain.
+	var req models.TriggerRequest
+	if len(run.Params) > 0 {
+		_ = json.Unmarshal(run.Params, &req.Params)
+	}
+	req.TargetNamespace = run.CRNamespace
+	spec, err := s.buildSpec(run.PipelineID, &req, *run.EnvironmentID)
+	if err != nil {
+		return nil, err
+	}
+	run.ConfigSnapshotID = &snapshotID
+	run.PipelineVersion = p.Version
+	if eff := s.triggerParams(p, *run.EnvironmentID, req.Params); len(eff) > 0 {
+		if b, merr := json.Marshal(eff); merr == nil {
+			run.Params = datatypes.JSON(b)
+		}
+	}
+	return &refreshedConfig{spec: spec}, nil
 }
 
 // rerunClosure returns the task and every transitive dependent in declared

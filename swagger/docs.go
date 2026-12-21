@@ -244,6 +244,295 @@ const docTemplate = `{
                 }
             }
         },
+        "/components/{id}/env-configs/{envId}": {
+            "get": {
+                "description": "Returns the latest effective config for (component, environment): merged (chart defaults ⊕ overrides), overrides (only the keys explicitly set), chartValues (the chart defaults observed at the last deploy), secretRefs, overridden (dotted paths that carry an override) and the version meta. An environment with no saved config returns an empty version-0 view instead of 404.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "components"
+                ],
+                "summary": "Effective values config of one environment",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Component ID (UUID)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Environment ID (UUID)",
+                        "name": "envId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "description": "Replaces the environment's override set and appends a new version. Body: overrides (the full explicit key set; a key omitted here reverts to its chart default on the next deploy), secretRefs (key → {ref, secret, key}; secret values never enter overrides) and an optional comment. Saving a set identical to the latest version is a no-op that returns the existing version.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "components"
+                ],
+                "summary": "Save the override set of one environment",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Component ID (UUID)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Environment ID (UUID)",
+                        "name": "envId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Overrides + secret refs",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/components/{id}/env-configs/{envId}/diff": {
+            "get": {
+                "description": "Flattens both versions' merged views and reports added / removed / modified keys. Secret-backed keys are compared by reference and rendered as \"\u003csecret\u003e \u003cref\u003e\", never as plaintext.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "components"
+                ],
+                "summary": "Key-level diff between two versions",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Component ID (UUID)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Environment ID (UUID)",
+                        "name": "envId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Base version",
+                        "name": "from",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Target version",
+                        "name": "to",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/components/{id}/env-configs/{envId}/versions": {
+            "get": {
+                "description": "Returns the append-only version rows (version, comment, createdBy, createdAt) newest-first.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "components"
+                ],
+                "summary": "Version history of an environment's values config",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Component ID (UUID)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Environment ID (UUID)",
+                        "name": "envId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Max rows (default 50)",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/components/{id}/env-configs/{envId}/versions/{version}": {
+            "get": {
+                "description": "Returns the effective config as of a specific version — the view a run pinned to that version launched with.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "components"
+                ],
+                "summary": "One pinned version of an environment's values config",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Component ID (UUID)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Environment ID (UUID)",
+                        "name": "envId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Version number (1-based)",
+                        "name": "version",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
         "/components/{id}/versions": {
             "get": {
                 "produces": [
@@ -1500,7 +1789,10 @@ const docTemplate = `{
         },
         "/runs/{id}/tasks/{name}/rerun": {
             "post": {
-                "description": "Asks the Runner owning the run to reset one task (and, on the Runner, every downstream task that depends on it) so the DAG picks it up again — without re-dispatching the whole run.",
+                "description": "Asks the Runner owning the run to reset one task (and, on the Runner, every downstream task that depends on it) so the DAG picks it up again — without re-dispatching the whole run. An optional JSON body {\"useLatestConfig\": true} re-reads the bound environment's current config and the pipeline's present definition instead of reusing the trigger-time spec; it is rejected (400) when the run has no bound environment config to refresh.",
+                "consumes": [
+                    "application/json"
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -1522,6 +1814,14 @@ const docTemplate = `{
                         "name": "name",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "description": "Rerun options",
+                        "name": "body",
+                        "in": "body",
+                        "schema": {
+                            "type": "object"
+                        }
                     }
                 ],
                 "responses": {
@@ -1539,6 +1839,12 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/common.Envelope"
                         }

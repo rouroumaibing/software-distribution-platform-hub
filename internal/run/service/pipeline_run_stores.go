@@ -189,3 +189,14 @@ type ComponentMetaStore interface {
 type EnvironmentMetaStore interface {
 	UniqueByComponentTargetNamespace(componentID, targetID uuid.UUID, namespace string) (envID uuid.UUID, ok bool)
 }
+
+// ConfigPinner resolves the component_env_configs version a run should pin at
+// trigger time. ok=false = the environment has no config document yet, and
+// the run is created without a pin. LatestConfig is the rerun-with-latest
+// path: it returns the environment's current config version so a rerun can
+// re-pin the run to it (the spec itself is rebuilt through VarSource, which
+// reads the same latest version).
+type ConfigPinner interface {
+	PinConfig(componentID, environmentID uuid.UUID) (snapshotID uuid.UUID, ok bool)
+	LatestConfig(componentID, environmentID uuid.UUID) (snapshotID uuid.UUID, ok bool)
+}

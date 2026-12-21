@@ -24,6 +24,13 @@ type PipelineRun struct {
 	OrgID         *uuid.UUID `gorm:"type:uuid;index" json:"orgId,omitempty"`
 	EnvironmentID *uuid.UUID `gorm:"type:uuid;index" json:"environmentId,omitempty"`
 
+	// ConfigSnapshotID pins the component_env_configs version whose overrides
+	// fed this run at trigger time, so the run detail can show exactly which
+	// values produced it and a rerun can choose to keep or refresh them. nil =
+	// the bound environment had no config document when the run was created
+	// (every value came from the chart defaults / group vars / run inputs).
+	ConfigSnapshotID *uuid.UUID `gorm:"type:uuid;index" json:"configSnapshotId,omitempty"`
+
 	// Bridges this row to the live K8s object: kubectl get pipelinerun
 	// {CRName} -n {CRNamespace} --context {target}.
 	// (cr_name, target_id) 复合索引：GetByCRNameTarget 是每次 runner 状态

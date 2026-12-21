@@ -58,6 +58,9 @@ type PipelineRunOptions struct {
 	// SweepGate is the multi-instance leader gate for background sweeps;
 	// nil = sweeps run unconditionally.
 	SweepGate func() bool
+	// ConfigPinner pins the component_env_configs version a run uses at trigger
+	// time (run.ConfigSnapshotID); nil = runs are created without a config pin.
+	ConfigPinner ConfigPinner
 	// ExecWake pokes the in-hub executor so it claims a freshly pending
 	// dispatch row immediately instead of waiting for its next tick (#49).
 	// nil = the executor only runs on its ticker (test fixtures).
@@ -96,6 +99,7 @@ type PipelineRunService struct {
 	approvalRepo     PipelineApprovalStore
 	componentMeta    ComponentMetaStore
 	environmentMeta  EnvironmentMetaStore
+	configPinner     ConfigPinner
 
 	runConcurrencyLimit int
 	productionPolicy    ProductionPolicy
@@ -230,6 +234,7 @@ func NewPipelineRunServiceWithOptions(
 		approveTx:           opts.ApproveTxCoordinator,
 		sweepGate:           opts.SweepGate,
 		execWake:            opts.ExecWake,
+		configPinner:        opts.ConfigPinner,
 		rolloutRuntimeState: rolloutRuntimeState{
 			rolloutStarted: map[uuid.UUID]uuid.UUID{},
 		},

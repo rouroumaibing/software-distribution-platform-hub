@@ -110,7 +110,7 @@ func TestRerunTask_FailedRun_ReopensBeforeEnqueue(t *testing.T) {
 	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-reopen", Phase: runnerapi.PipelineRunFailed}
 	svc, _ := controlServiceCAS(run)
 
-	if err := svc.RerunTask(context.Background(), run.ID, "build", "alice"); err != nil {
+	if err := svc.RerunTask(context.Background(), run.ID, "build", "alice", false); err != nil {
 		t.Fatalf("RerunTask: %v", err)
 	}
 	row, _ := svc.repo.GetByID(run.ID)
@@ -125,7 +125,7 @@ func TestRerunTask_CancelledRun_DoesNotReopen(t *testing.T) {
 	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-cas", Phase: runnerapi.PipelineRunCancelled}
 	svc, _ := controlServiceCAS(run)
 
-	_ = svc.RerunTask(context.Background(), run.ID, "build", "alice")
+	_ = svc.RerunTask(context.Background(), run.ID, "build", "alice", false)
 	store := svc.dispatchRepo.(*fakeDispatchStore)
 	store.mu.Lock()
 	n := len(store.jobs)
@@ -141,7 +141,34 @@ func TestRerunTask_FailedRun_MintFailure(t *testing.T) {
 	svc, _ := controlServiceCAS(run)
 	svc.runTokenMinter = runtoken.NewMinter([]byte{}, 0)
 
-	if err := svc.RerunTask(context.Background(), run.ID, "build", "alice"); err == nil {
+	if err := svc.RerunTask(context.Background(), run.ID, "build", "alice", false); err == nil {
 		t.Fatal("RerunTask succeeded despite mint failure")
+	}
+}
+
+// A latest-config rerun must be rejected up front when the hub cannot honour
+// it (no pinner wired), and the rejection must leave the run untouched: no
+// phase reopen, no resume segment. Silently falling back to the trigger-time
+// config would report a refresh that never happened.
+func TestRerunTask_UseLatestConfig_WithoutPinner_RejectsAndLeavesRunAlone(t *testing.T) {
+	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-latest", Phase: runnerapi.PipelineRunFailed}
+	svc, _ := controlServiceCAS(run)
+
+	err := svc.RerunTask(context.Background(), run.ID, "build", "alice", true)
+	if err == nil {
+		t.Fatal("RerunTask(useLatestConfig) succeeded without a config pinner")
+	}
+	if status, ok := asCoded(err); !ok || status != 400 {
+		t.Fatalf("error = %v (coded=%v), want a 400 APIError", err, ok)
+	}
+	if row, _ := svc.repo.GetByID(run.ID); row.Phase != runnerapi.PipelineRunFailed {
+		t.Fatalf("run phase = %s, want Failed preserved", row.Phase)
+	}
+	store := svc.dispatchRepo.(*fakeDispatchStore)
+	store.mu.Lock()
+	n := len(store.jobs)
+	store.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("dispatch jobs = %d, want only the seeded apply (no segment for a rejected rerun)", n)
 	}
 }
