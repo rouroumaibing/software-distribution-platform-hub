@@ -8,7 +8,6 @@ package execmode
 
 import (
 	"context"
-	"embed"
 	"fmt"
 	"log"
 	"net/url"
@@ -24,9 +23,6 @@ import (
 	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1alpha1"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/jobbuild"
 )
-
-//go:embed crds/*.yaml
-var crdFS embed.FS
 
 const (
 	pollInterval = 2 * time.Second
