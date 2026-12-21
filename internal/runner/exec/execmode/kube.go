@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -75,6 +76,15 @@ func runKubernetes(ctx context.Context, m *connMaterial, cb *CallbackClient) (bo
 	if builder.HubCABundle != "" {
 		if err := ensureHubCAConfigMap(ctx, clientset, ns, builder.HubCABundle); err != nil {
 			return false, describeTargetFailure(err, cfg.Host, ns)
+		}
+	}
+	// Release tasks act in the target namespace as the task ServiceAccount; a
+	// missing Role there surfaces only when helm is already running inside
+	// the task Job ("secrets is forbidden"). Diagnose it before launch so
+	// the run message names the grant the target administrator must make.
+	if sa := p.Spec.ServiceAccountName; sa != "" {
+		if err := preflightReleaseRBAC(ctx, clientset, p.Spec.Tasks, sa, ns); err != nil {
+			return false, err
 		}
 	}
 
@@ -387,4 +397,102 @@ func ensureTaskServiceAccount(ctx context.Context, clientset kubernetes.Interfac
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 	}, metav1.CreateOptions{})
 	return describeForbidden(err, ns, "serviceaccounts", "create")
+}
+
+// releaseRBACRules is what `helm upgrade --install` needs in the target
+// namespace, expressed as the task ServiceAccount's point of view. It is
+// deliberately the union helm touches for a plain chart (workloads, service
+// discovery, config, storage, batch and ingress); a chart that uses CRDs
+// needs more, and the administrator grants that out of band.
+var releaseRBACRules = []struct {
+	group    string
+	resource string
+}{
+	{"", "secrets"},
+	{"", "configmaps"},
+	{"", "services"},
+	{"", "serviceaccounts"},
+	{"", "persistentvolumeclaims"},
+	{"", "pods"},
+	{"apps", "deployments"},
+	{"apps", "statefulsets"},
+	{"batch", "jobs"},
+	{"networking.k8s.io", "ingresses"},
+}
+
+// preflightReleaseRBAC asks the target API server, via SubjectAccessReview,
+// whether the task ServiceAccount may create and list the resources helm
+// needs in every Release task's target namespace. The exec Job itself acts as
+// the kubeconfig identity, so the review is issued by that identity on the
+// ServiceAccount's behalf; if the identity may not create reviews at all the
+// check is skipped rather than failing the launch — the kubeconfig's own
+// access is a separate concern that the task Job will surface on its own.
+// A denied rule fails the launch before any task Job exists, naming the
+// grant the target cluster's administrator must make.
+func preflightReleaseRBAC(ctx context.Context, clientset kubernetes.Interface, tasks []sdpv1alpha1.PipelineTaskSpec, sa, saNamespace string) error {
+	targets := releaseTargetNamespaces(tasks, saNamespace)
+	if len(targets) == 0 {
+		return nil
+	}
+	subject := "system:serviceaccount:" + saNamespace + ":" + sa
+	for _, ns := range targets {
+		for _, rule := range releaseRBACRules {
+			for _, verb := range []string{"create", "list"} {
+				allowed, err := subjectAccessReview(ctx, clientset, subject, rule.group, rule.resource, verb, ns)
+				if err != nil {
+					log.Printf("execmode: release rbac preflight skipped (%s %s/%s in %q): %v", verb, rule.group, rule.resource, ns, err)
+					return nil
+				}
+				if !allowed {
+					return fmt.Errorf(
+						"execmode: task service account %s lacks %s on %s/%s in namespace %q — helm cannot release there; grant it on the target cluster (the platform does not create Roles: the identity is the administrator's to decide)",
+						subject, verb, rule.group, rule.resource, ns)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// releaseTargetNamespaces lists the distinct namespaces Release tasks act
+// in. A Release without TargetNamespace uses the segment namespace.
+func releaseTargetNamespaces(tasks []sdpv1alpha1.PipelineTaskSpec, fallback string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, t := range tasks {
+		if t.Type != sdpv1alpha1.TaskTypeRelease {
+			continue
+		}
+		ns := fallback
+		if t.ReleaseSpec != nil && t.ReleaseSpec.TargetNamespace != "" {
+			ns = t.ReleaseSpec.TargetNamespace
+		}
+		if !seen[ns] {
+			seen[ns] = true
+			out = append(out, ns)
+		}
+	}
+	return out
+}
+
+// subjectAccessReview issues one SubjectAccessReview and reports whether the
+// subject is allowed. Any API error (including Forbidden on the review
+// itself) is returned so the caller can decide to skip the preflight.
+func subjectAccessReview(ctx context.Context, clientset kubernetes.Interface, user, group, resource, verb, namespace string) (bool, error) {
+	review := &authorizationv1.SubjectAccessReview{
+		Spec: authorizationv1.SubjectAccessReviewSpec{
+			User: user,
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Group:     group,
+				Resource:  resource,
+				Verb:      verb,
+				Namespace: namespace,
+			},
+		},
+	}
+	res, err := clientset.AuthorizationV1().SubjectAccessReviews().Create(ctx, review, metav1.CreateOptions{})
+	if err != nil {
+		return false, err
+	}
+	return res.Status.Allowed, nil
 }

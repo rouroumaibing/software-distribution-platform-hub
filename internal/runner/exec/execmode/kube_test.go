@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -223,4 +224,59 @@ func TestDescribeTargetFailure(t *testing.T) {
 	if !errors.Is(describeTargetFailure(refused, "h", "n"), refused) {
 		t.Errorf("original error must stay wrapped")
 	}
+}
+
+// A Release task runs helm as the task ServiceAccount in its target
+// namespace; when that identity lacks a helm-needed permission the launch
+// must fail before any task Job exists, naming the exact grant.
+func TestPreflightReleaseRBACDeniedFailsBeforeLaunch(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	cs.PrependReactor("create", "subjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		r := a.(k8stesting.CreateAction).GetObject().(*authorizationv1.SubjectAccessReview)
+		allowed := r.Spec.ResourceAttributes.Resource != "secrets"
+		return true, &authorizationv1.SubjectAccessReview{
+			Status: authorizationv1.SubjectAccessReviewStatus{Allowed: allowed},
+		}, nil
+	})
+	tasks := []sdpv1alpha1.PipelineTaskSpec{{
+		Name: "release", Type: sdpv1alpha1.TaskTypeRelease,
+		ReleaseSpec: &sdpv1alpha1.ReleaseSpec{TargetNamespace: "shop"},
+	}}
+	err := preflightReleaseRBAC(context.Background(), cs, tasks, "sdp-deploy", "default")
+	require.Error(t, err)
+	for _, want := range []string{"system:serviceaccount:default:sdp-deploy", "create", "secrets", `namespace "shop"`, "administrator"} {
+		require.Contains(t, err.Error(), want)
+	}
+}
+
+// The review is issued by the kubeconfig identity; an identity that may not
+// create reviews at all must not block the launch — the preflight is a
+// diagnosis, not an authorization gate of its own.
+func TestPreflightReleaseRBACSkipsWhenReviewForbidden(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	cs.PrependReactor("create", "subjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(
+			authorizationv1.Resource("subjectaccessreviews"), "", errors.New("denied by test"))
+	})
+	tasks := []sdpv1alpha1.PipelineTaskSpec{{
+		Name: "release", Type: sdpv1alpha1.TaskTypeRelease,
+		ReleaseSpec: &sdpv1alpha1.ReleaseSpec{TargetNamespace: "shop"},
+	}}
+	require.NoError(t, preflightReleaseRBAC(context.Background(), cs, tasks, "sdp-deploy", "default"))
+}
+
+// Only Release tasks act in a target namespace; a Build-only segment issues
+// no review at all.
+func TestPreflightReleaseRBACNoReleaseNoReview(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	calls := 0
+	cs.PrependReactor("create", "subjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		calls++
+		return true, &authorizationv1.SubjectAccessReview{}, nil
+	})
+	tasks := []sdpv1alpha1.PipelineTaskSpec{{
+		Name: "build", Type: sdpv1alpha1.TaskTypeBuild, Image: "golang:1.27",
+	}}
+	require.NoError(t, preflightReleaseRBAC(context.Background(), cs, tasks, "sdp-deploy", "default"))
+	require.Equal(t, 0, calls)
 }
