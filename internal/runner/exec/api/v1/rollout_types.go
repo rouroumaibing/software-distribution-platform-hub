@@ -172,15 +172,6 @@ type RolloutStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
-// Rollout is the Schema for the rollouts API.
-type Rollout struct {
-	metav1.TypeMeta   `json:",inline"`
-	metav1.ObjectMeta `json:"metadata,omitempty"`
-
-	Spec   RolloutSpec   `json:"spec,omitempty"`
-	Status RolloutStatus `json:"status,omitempty"`
-}
-
 // Rollout control annotations are the legacy encoding of operator intents.
 // Current code only reads them as a compatibility fallback when
 // Spec.DesiredAction is empty; it never writes an intent here. New commands

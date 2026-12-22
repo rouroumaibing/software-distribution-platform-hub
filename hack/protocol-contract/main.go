@@ -61,6 +61,113 @@ var hubOnlyConstants = map[string]map[string]string{
 	},
 }
 
+// deepCopyExempt: structs in the truth dir that deliberately have no
+// DeepCopyInto method. Every entry needs a reason.
+var deepCopyExempt = map[string]string{}
+
+// refTypePrefixes / refTypeExact: field types whose values share backing
+// storage on a plain struct copy, so DeepCopyInto must handle them
+// explicitly. Anything else (string / int / bool / enum / value struct) is
+// covered by the "*out = *in" line every DeepCopyInto starts with.
+var refTypePrefixes = []string{"*", "[]", "map["}
+var refTypeExact = map[string]bool{
+	"json.RawMessage":             true,
+	"metav1.Duration":             true,
+	"corev1.ResourceRequirements": true,
+}
+
+func isRefType(t string) bool {
+	if refTypeExact[t] {
+		return true
+	}
+	for _, p := range refTypePrefixes {
+		if strings.HasPrefix(t, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// parseDeepCopy returns, per type name, the set of struct fields its
+// DeepCopyInto body references as in.X / out.X.
+func parseDeepCopy(path string) (map[string]map[string]bool, error) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, path, nil, 0)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	out := map[string]map[string]bool{}
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "DeepCopyInto" || fn.Recv == nil || len(fn.Recv.List) != 1 {
+			continue
+		}
+		star, ok := fn.Recv.List[0].Type.(*ast.StarExpr)
+		if !ok {
+			continue
+		}
+		id, ok := star.X.(*ast.Ident)
+		if !ok {
+			continue
+		}
+		seen := map[string]bool{}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			if x, ok := sel.X.(*ast.Ident); ok && (x.Name == "in" || x.Name == "out") {
+				seen[sel.Sel.Name] = true
+			}
+			return true
+		})
+		out[id.Name] = seen
+	}
+	return out, nil
+}
+
+// checkDeepCopy verifies the hand-maintained zz_generated.deepcopy.go in the
+// truth dir stays in step with the struct declarations:
+//   - every struct has a DeepCopyInto (or is listed in deepCopyExempt);
+//   - every reference-typed field is touched inside DeepCopyInto (a plain
+//     struct copy would alias the backing array / map);
+//   - DeepCopyInto references no field the struct no longer declares.
+func checkDeepCopy(dir string, types map[string]*typeDef) []string {
+	var problems []string
+	dc, err := parseDeepCopy(filepath.Join(dir, "zz_generated.deepcopy.go"))
+	if err != nil {
+		return []string{err.Error()}
+	}
+	for _, name := range sortedKeys(types) {
+		td := types[name]
+		if td.Kind != "struct" {
+			continue
+		}
+		touched, has := dc[name]
+		if !has {
+			if deepCopyExempt[name] == "" {
+				problems = append(problems, fmt.Sprintf("%s: no DeepCopyInto (add one to zz_generated.deepcopy.go or list it in deepCopyExempt)", name))
+			}
+			continue
+		}
+		for _, key := range sortedKeys(td.Fields) {
+			if isRefType(td.Fields[key].Type) && !touched[td.Fields[key].Name] {
+				problems = append(problems, fmt.Sprintf("%s.%s: %s is a reference type but DeepCopyInto never touches it (aliasing on copy)", name, td.Fields[key].Name, td.Fields[key].Type))
+			}
+		}
+		declared := map[string]bool{}
+		for _, key := range td.Fields {
+			declared[key.Name] = true
+		}
+		for fld := range touched {
+			if !declared[fld] {
+				problems = append(problems, fmt.Sprintf("%s.DeepCopyInto: references %s, which the struct does not declare", name, fld))
+			}
+		}
+	}
+	return problems
+}
+
 type field struct {
 	Name string
 	Type string
@@ -85,7 +192,14 @@ func fieldName(fset *token.FileSet, fld *ast.Field) string {
 	if len(fld.Names) > 0 {
 		return fld.Names[0].Name
 	}
-	return exprString(fset, fld.Type)
+	// Embedded field: its Go name is the type's own identifier without
+	// the package qualifier (metav1.ObjectMeta -> ObjectMeta), which is
+	// how DeepCopyInto refers to it (in.ObjectMeta).
+	t := exprString(fset, fld.Type)
+	if i := strings.LastIndex(t, "."); i >= 0 {
+		return t[i+1:]
+	}
+	return t
 }
 
 func parseTypes(dir string, skip func(string) bool) (map[string]*typeDef, error) {
@@ -281,6 +395,8 @@ func main() {
 			}
 		}
 	}
+
+	problems = append(problems, checkDeepCopy(*runnerDir, runnerTypes)...)
 
 	if len(problems) > 0 {
 		fmt.Fprintln(os.Stderr, "protocol contract FAIL:")

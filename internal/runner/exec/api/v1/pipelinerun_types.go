@@ -358,15 +358,6 @@ type PipelineRunStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
-// PipelineRun is the Schema for the pipelineruns API.
-type PipelineRun struct {
-	metav1.TypeMeta   `json:",inline"`
-	metav1.ObjectMeta `json:"metadata,omitempty"`
-
-	Spec   PipelineRunSpec   `json:"spec,omitempty"`
-	Status PipelineRunStatus `json:"status,omitempty"`
-}
-
 // ReleaseSourceType selects how a Release task applies its software unit.
 type ReleaseSourceType string
 
