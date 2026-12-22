@@ -119,8 +119,8 @@ type PipelineRunSpec struct {
 	EnvironmentID string `json:"environmentID"`
 	// TargetNamespace is the namespace the runner creates Jobs/TaskRuns in.
 	// Convention: {tenant}-{project}-{env}.
-	TargetNamespace    string `json:"targetNamespace"`
-	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+	TargetNamespace string `json:"targetNamespace"`
+
 	// TimeoutSeconds bounds the whole pipeline run; 0 means no overall limit.
 	TimeoutSeconds int64 `json:"timeoutSeconds,omitempty"`
 	// TriggeredBy records the hub-side user/system identity that started this

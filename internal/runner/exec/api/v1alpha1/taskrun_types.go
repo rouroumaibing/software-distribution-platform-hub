@@ -54,8 +54,7 @@ type TaskRunSpec struct {
 	Env       []corev1.EnvVar             `json:"env,omitempty"`
 	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
 
-	Namespace          string `json:"namespace"`
-	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+	Namespace string `json:"namespace"`
 
 	RetryPolicy *RetryPolicy `json:"retryPolicy,omitempty"`
 

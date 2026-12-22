@@ -257,8 +257,6 @@ type PipelineRunSpec struct {
 	// Convention: {tenant}-{project}-{env}.
 	TargetNamespace string `json:"targetNamespace"`
 
-	ServiceAccountName string `json:"serviceAccountName,omitempty"`
-
 	// TimeoutSeconds bounds the whole pipeline run; 0 means no overall limit.
 	TimeoutSeconds int64 `json:"timeoutSeconds,omitempty"`
 

@@ -27,26 +27,64 @@ import (
 
 const workspaceMountPath = "/workspace"
 
+// Kubeconfig volume: the target kubeconfig is written by the exec container
+// into a Secret owned by the task Job and mounted read-only here, so helm and
+// kubectl inside the task Job act with the kubeconfig identity the
+// administrator supplied — never with a platform-created identity.
+const (
+	kubeconfigVolumeName   = "sdp-kubeconfig"
+	kubeconfigMountPath    = "/etc/sdp/kubeconfig"
+	kubeconfigFileName     = "kubeconfig"
+	kubeconfigSecretPrefix = "sdp-kubeconfig-"
+)
+
+// KubeconfigSecretName derives the Secret name carrying the kubeconfig for a
+// task Job. The exec container creates it under this name right after the Job
+// exists; the Job mounts it by the same name.
+func KubeconfigSecretName(jobName string) string {
+	return kubeconfigSecretPrefix + jobName
+}
+
+// kubeconfigVolume is the Secret volume every Release task Job mounts. The
+// file is readable by its owner only, matching the executor's conn Secret
+// mount: the kubeconfig is a credential.
+func kubeconfigVolume(jobName string) corev1.Volume {
+	mode := int32(0o400)
+	return corev1.Volume{
+		Name: kubeconfigVolumeName,
+		VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{SecretName: KubeconfigSecretName(jobName), DefaultMode: &mode},
+		},
+	}
+}
+
+// kubeconfigMount binds the Secret volume read-only and exposes it through
+// KUBECONFIG so unmodified helm / kubectl pick it up.
+func kubeconfigMount() (corev1.VolumeMount, corev1.EnvVar) {
+	return corev1.VolumeMount{Name: kubeconfigVolumeName, MountPath: kubeconfigMountPath, ReadOnly: true},
+		corev1.EnvVar{Name: "KUBECONFIG", Value: kubeconfigMountPath + "/" + kubeconfigFileName}
+}
+
 // standard images used for the plumbing init containers; overridable via
 // JobBuilder fields (wired from SDP_JOB_IMAGE_* env in execmode/kube.go)
 // so a self-hosted registry mirror can be swapped in without touching call
 // sites (G-7).
 const (
 	// DefaultGitImage / DefaultArtifactImage / DefaultHelmImage /
-	// DefaultKubectlImage are exported so cmd/runner can wire env overrides
-	// without this package importing os (G-7: all four are overridable via
-	// SDP_JOB_IMAGE_* runner env).
+	// DefaultKubectlImage are the compile-time fallbacks, exported so
+	// execmode can wire env overrides without this package importing os
+	// (G-7: all four are overridable via SDP_JOB_IMAGE_*).
 	//
-	// Job 镜像统一为 runner 自身镜像（ubuntu 基座 + 内置 shell/kubectl/helm/git/
-	// curl，见 build/runner/images/Dockerfile）：实际生效值由 chart 注入——
-	// deployment-runner 模板 default 取 image.imageAddr，随不可变 tag 走，目标
-	// 集群上 runner pod 已拉过同镜像，Job 启动零拉取。以下常量仅为环境未注入
-	// SDP_JOB_IMAGE_* 时的编译期兜底，与 chart 约定脱钩时以 chart 为准。
-	// 离线/受限 registry 环境仍可用 SDP_JOB_IMAGE_* 覆盖（G-7 语义不变）。
+	// Each value is resolved at runtime by execmode, in this order:
+	//   git / curl:  SDP_JOB_IMAGE_GIT / SDP_JOB_IMAGE_ARTIFACT, else the constant.
+	//   helm / kubectl: SDP_JOB_IMAGE_HELM / SDP_JOB_IMAGE_KUBECTL, else
+	//   SDP_EXEC_IMAGE, else the constant.
+	// The exec image carries helm and kubectl, so SDP_EXEC_IMAGE is the
+	// default in a deployed hub and the two constants below are only reached
+	// when that env is absent (unit fixtures, a bare local run).
 	DefaultGitImage      = "harbor.sdpworkflow.com/sdp/git:2.45.2"
 	DefaultArtifactImage = "harbor.sdpworkflow.com/sdp/curl:8.8.0" // G-6：consume 需要 curl + sh
 
-	// helm/kubectl 为 runner 镜像内置的官方二进制（见 images/Dockerfile 构建参数）。
 	DefaultHelmImage    = "harbor.sdpworkflow.com/sdp/helm:3.14.4"
 	DefaultKubectlImage = "harbor.sdpworkflow.com/sdp/kubectl:1.30"
 )
@@ -231,11 +269,10 @@ func (b *JobBuilder) Build(tr *sdpv1alpha1.TaskRun) *batchv1.Job {
 			BackoffLimit: &backoffLimit,
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
-					RestartPolicy:      corev1.RestartPolicyNever,
-					ServiceAccountName: tr.Spec.ServiceAccountName,
-					InitContainers:     initContainers,
-					Containers:         []corev1.Container{main},
-					Volumes:            append([]corev1.Volume{{Name: "workspace", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}, caVolumes...),
+					RestartPolicy:  corev1.RestartPolicyNever,
+					InitContainers: initContainers,
+					Containers:     []corev1.Container{main},
+					Volumes:        append(b.volumes(tr, jobName(tr)), caVolumes...),
 				},
 			},
 		},
@@ -246,6 +283,17 @@ func (b *JobBuilder) Build(tr *sdpv1alpha1.TaskRun) *batchv1.Job {
 	}
 
 	return job
+}
+
+// volumes lists the Job-level volumes: the workspace EmptyDir always, plus
+// the kubeconfig Secret for Release tasks (helm / kubectl need the target
+// credential; Build and Test tasks do not).
+func (b *JobBuilder) volumes(tr *sdpv1alpha1.TaskRun, name string) []corev1.Volume {
+	vols := []corev1.Volume{{Name: "workspace", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+	if tr.Spec.Type == sdpv1alpha1.TaskTypeRelease {
+		vols = append(vols, kubeconfigVolume(name))
+	}
+	return vols
 }
 
 // jobName derives the Job name for a TaskRun. The first attempt uses the
@@ -439,10 +487,13 @@ func (b *JobBuilder) releaseContainer(tr *sdpv1alpha1.TaskRun) corev1.Container 
 			Image: b.HelmImage,
 			Command: []string{"sh", "-c",
 				"echo 'release task missing ReleaseSpec' >&2; exit 1"},
-			WorkingDir:   workspaceMountPath,
-			VolumeMounts: []corev1.VolumeMount{{Name: "workspace", MountPath: workspaceMountPath}},
+			WorkingDir: workspaceMountPath,
+			VolumeMounts: []corev1.VolumeMount{
+				{Name: "workspace", MountPath: workspaceMountPath},
+			},
 		}
 	}
+	kcMount, kcEnv := kubeconfigMount()
 
 	ns := spec.TargetNamespace
 	if ns == "" {
@@ -461,14 +512,18 @@ func (b *JobBuilder) releaseContainer(tr *sdpv1alpha1.TaskRun) corev1.Container 
 			{Name: "SDP_RELEASE_NS", Value: ns},
 		}
 		env = append(env, paramsToEnv(tr.Spec.Params)...)
+		env = append(env, kcEnv)
 		c := corev1.Container{
 			Name:  "release",
 			Image: firstNonEmpty(tr.Spec.Image, b.KubectlImage),
 			Command: []string{"sh", "-c",
 				`printf '%s' "$SDP_MANIFEST" | kubectl apply -f - --namespace "$SDP_RELEASE_NS"`},
-			Env:          env,
-			WorkingDir:   workspaceMountPath,
-			VolumeMounts: []corev1.VolumeMount{{Name: "workspace", MountPath: workspaceMountPath}},
+			Env:        env,
+			WorkingDir: workspaceMountPath,
+			VolumeMounts: []corev1.VolumeMount{
+				{Name: "workspace", MountPath: workspaceMountPath},
+				kcMount,
+			},
 		}
 		return c
 	default: // ReleaseSourceChart (and unspecified → chart)
@@ -489,11 +544,15 @@ func (b *JobBuilder) releaseContainer(tr *sdpv1alpha1.TaskRun) corev1.Container 
 			cmd = append(cmd, "--namespace", ns)
 		}
 		c := corev1.Container{
-			Name:         "release",
-			Image:        firstNonEmpty(tr.Spec.Image, b.HelmImage),
-			Command:      cmd,
-			WorkingDir:   workspaceMountPath,
-			VolumeMounts: []corev1.VolumeMount{{Name: "workspace", MountPath: workspaceMountPath}},
+			Name:       "release",
+			Image:      firstNonEmpty(tr.Spec.Image, b.HelmImage),
+			Command:    cmd,
+			Env:        []corev1.EnvVar{kcEnv},
+			WorkingDir: workspaceMountPath,
+			VolumeMounts: []corev1.VolumeMount{
+				{Name: "workspace", MountPath: workspaceMountPath},
+				kcMount,
+			},
 		}
 		// Values (template tier, flat dotted paths) ⊕ HelmValues (environment
 		// tier, nested) are merged into one values file passed with -f, so the
@@ -507,8 +566,11 @@ func (b *JobBuilder) releaseContainer(tr *sdpv1alpha1.TaskRun) corev1.Container 
 				Image: b.HelmImage,
 				Command: []string{"sh", "-c",
 					fmt.Sprintf("echo 'release task values: %v' >&2; exit 1", verr)},
-				WorkingDir:   workspaceMountPath,
-				VolumeMounts: []corev1.VolumeMount{{Name: "workspace", MountPath: workspaceMountPath}},
+				WorkingDir: workspaceMountPath,
+				VolumeMounts: []corev1.VolumeMount{
+					{Name: "workspace", MountPath: workspaceMountPath},
+					kcMount,
+				},
 			}
 		}
 		if values != "" {

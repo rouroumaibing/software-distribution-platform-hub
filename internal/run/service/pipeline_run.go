@@ -959,12 +959,6 @@ func (s *PipelineRunService) buildSpec(pipelineID uuid.UUID, req *models.Trigger
 		// pipeline_runs.timeout_seconds，SweepRunTimeouts 据此清扫）。
 		TimeoutSeconds: req.TimeoutSeconds,
 	}
-	// 目标集群 task Job 的 ServiceAccount：注入 PipelineRunSpec.serviceAccountName，
-	// 由 exec 容器在目标集群建 task Job 时使用。该 SA 由 exec 容器在目标集群缺失时
-	// 创建；留空则 task Job 用目标 ns 的 default SA。
-	if s.jobServiceAccount != "" {
-		spec.ServiceAccountName = s.jobServiceAccount
-	}
 	if spec.TargetNamespace == "" {
 		spec.TargetNamespace = defaultTargetNamespace
 	}

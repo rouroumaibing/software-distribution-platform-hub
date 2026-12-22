@@ -37,8 +37,6 @@ type PipelineRunOptions struct {
 	RunFinishedHook               func(pipelineID uuid.UUID, phase string)
 	NotifyEnabled                 bool
 	NotifySink                    func(evt, subject, title, body string)
-	// JobServiceAccount is injected verbatim; empty keeps the legacy default SA.
-	JobServiceAccount string
 	// RunConcurrencyLimit <= 0 falls back to DefaultRunConcurrencyLimit.
 	RunConcurrencyLimit int
 	// SweepInterval <= 0 uses the 15s default.
@@ -72,12 +70,12 @@ func (o PipelineRunOptions) Summary() string {
 	return fmt.Sprintf(
 		"productionApproval=%t approvalPolicy=%t changeWindow=%t componentGovernance=%t "+
 			"variableTiers=%t artifactRegistration=%t rolloutReflux=%t envAttribution=%t "+
-			"finishedHook=%t notify=%t jobSA=%t concurrency=%d sweep=%s "+
+			"finishedHook=%t notify=%t concurrency=%d sweep=%s "+
 			"runToken=%t approveTx=%t sweepGate=%t execWake=%t",
 		o.ProductionApprovalEnabled, o.ApprovalPolicyEnabled, o.ChangeWindowGuardEnabled,
 		o.ComponentGovernanceEnabled, o.VariableTierResolutionEnabled, o.ArtifactRegistrationEnabled,
 		o.RolloutRefluxEnabled, o.EnvironmentAttributionEnabled, o.RunFinishedHookEnabled,
-		o.NotifyEnabled, o.JobServiceAccount != "", o.RunConcurrencyLimit, o.SweepInterval,
+		o.NotifyEnabled, o.RunConcurrencyLimit, o.SweepInterval,
 		o.RunTokenMinter != nil, o.ApproveTxCoordinator != nil, o.SweepGate != nil,
 		o.ExecWake != nil)
 }
@@ -109,7 +107,6 @@ type PipelineRunService struct {
 	componentGuard      ComponentGuard
 	approvalPolicyStore ApprovalPolicyStore
 	artifactRegistry    ArtifactRegistry
-	jobServiceAccount   string
 	sweepInterval       time.Duration
 	rolloutStore        RolloutSnapshotStore
 	// approveTx 为 nil 时（单测/未装配形态）Approve 保持旧的两段顺序写；
@@ -227,7 +224,6 @@ func NewPipelineRunServiceWithOptions(
 		approvalRepo:        approvalRepo,
 		componentMeta:       componentMeta,
 		sweepInterval:       sweepInterval,
-		jobServiceAccount:   opts.JobServiceAccount,
 		runConcurrencyLimit: opts.RunConcurrencyLimit,
 		policySummary:       opts.Summary(),
 		runTokenMinter:      opts.RunTokenMinter,

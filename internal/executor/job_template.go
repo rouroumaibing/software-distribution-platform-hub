@@ -199,6 +199,10 @@ func executorEnv(ej ExecutableJob) []corev1.EnvVar {
 		{Name: "SDP_DISPATCH_JOB_ID", Value: ej.JobID.String()},
 		{Name: "SDP_TARGET_ID", Value: ej.TargetID.String()},
 		{Name: "SDP_ENV_TYPE", Value: string(ej.ExecKind)},
+		// The exec image carries helm and kubectl; Release task Jobs reuse it
+		// as their container image so no separate helm/kubectl image has to
+		// exist in the registry (execmode reads SDP_EXEC_IMAGE as the default).
+		{Name: "SDP_EXEC_IMAGE", Value: ej.Image},
 	}
 }
 

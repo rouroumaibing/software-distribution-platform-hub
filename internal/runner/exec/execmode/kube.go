@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	authorizationv1 "k8s.io/api/authorization/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,12 +27,15 @@ import (
 )
 
 const (
-	pollInterval = 2 * time.Second
 	// segmentNS is where task Jobs land on the target cluster. The platform
 	// owns no namespace there: `default` always exists, so a target cluster
 	// never has to be prepared for the platform's sake.
 	segmentNS = "default"
 )
+
+// pollInterval is how often a task Job is polled for its verdict. It is a
+// variable only so tests can shorten it; production code never writes it.
+var pollInterval = 2 * time.Second
 
 // runKubernetes executes the segment directly against the target API server.
 // paused=true means the segment reached an approval gate and must not report a
@@ -57,10 +60,14 @@ func runKubernetes(ctx context.Context, m *connMaterial, cb *CallbackClient) (bo
 		ns = segmentNS
 	}
 	builder := &jobbuild.JobBuilder{
-		GitImage:             envOr("SDP_JOB_IMAGE_GIT", jobbuild.DefaultGitImage),
-		ArtifactImage:        envOr("SDP_JOB_IMAGE_ARTIFACT", jobbuild.DefaultArtifactImage),
-		HelmImage:            envOr("SDP_JOB_IMAGE_HELM", jobbuild.DefaultHelmImage),
-		KubectlImage:         envOr("SDP_JOB_IMAGE_KUBECTL", jobbuild.DefaultKubectlImage),
+		GitImage:      envOr("SDP_JOB_IMAGE_GIT", jobbuild.DefaultGitImage),
+		ArtifactImage: envOr("SDP_JOB_IMAGE_ARTIFACT", jobbuild.DefaultArtifactImage),
+		// helm / kubectl ship inside the exec image, so Release task Jobs reuse
+		// that image by default instead of pulling a separate helm/kubectl image
+		// from the registry. SDP_JOB_IMAGE_* still overrides for registries that
+		// want a dedicated tool image.
+		HelmImage:            envOr("SDP_JOB_IMAGE_HELM", envOr("SDP_EXEC_IMAGE", jobbuild.DefaultHelmImage)),
+		KubectlImage:         envOr("SDP_JOB_IMAGE_KUBECTL", envOr("SDP_EXEC_IMAGE", jobbuild.DefaultKubectlImage)),
 		HubBaseURL:           envOr("SDP_HUB_BASE_URL", "https://hub.sdp-workflow.svc:8080"),
 		HubCABundle:          string(m.CAPEM),
 		HardenTaskContainers: envOr("SDP_TASK_HARDEN", "true") != "false",
@@ -68,23 +75,9 @@ func runKubernetes(ctx context.Context, m *connMaterial, cb *CallbackClient) (bo
 	if err := ensureNamespace(ctx, clientset, ns); err != nil {
 		return false, describeTargetFailure(err, cfg.Host, ns)
 	}
-	if p.Spec.ServiceAccountName != "" {
-		if err := ensureTaskServiceAccount(ctx, clientset, ns, p.Spec.ServiceAccountName); err != nil {
-			return false, describeTargetFailure(err, cfg.Host, ns)
-		}
-	}
 	if builder.HubCABundle != "" {
 		if err := ensureHubCAConfigMap(ctx, clientset, ns, builder.HubCABundle); err != nil {
 			return false, describeTargetFailure(err, cfg.Host, ns)
-		}
-	}
-	// Release tasks act in the target namespace as the task ServiceAccount; a
-	// missing Role there surfaces only when helm is already running inside
-	// the task Job ("secrets is forbidden"). Diagnose it before launch so
-	// the run message names the grant the target administrator must make.
-	if sa := p.Spec.ServiceAccountName; sa != "" {
-		if err := preflightReleaseRBAC(ctx, clientset, p.Spec.Tasks, sa, ns); err != nil {
-			return false, err
 		}
 	}
 
@@ -105,7 +98,7 @@ func runKubernetes(ctx context.Context, m *connMaterial, cb *CallbackClient) (bo
 		// The target API is the concurrency boundary. Keep one Job per task
 		// observable and cancellable rather than fanning out inside the base Job.
 		for _, task := range batch {
-			runTargetTask(ctx, clientset, builder, p, ns, task, summary, cb)
+			runTargetTask(ctx, clientset, builder, p, m.Kubeconfig, ns, task, summary, cb)
 		}
 	}
 
@@ -124,14 +117,14 @@ func runKubernetes(ctx context.Context, m *connMaterial, cb *CallbackClient) (bo
 // runTargetTask creates one target-cluster Job from the shared JobBuilder,
 // waits for its verdict, deletes it, and refluxes the task phase. A non-zero
 // Job outcome is a task failure; hub orchestrator owns retries via ResumeFrom.
-func runTargetTask(ctx context.Context, clientset kubernetes.Interface, builder *jobbuild.JobBuilder, p sdpv1alpha1.ApplyPipelineRunPayload, ns string, task sdpv1alpha1.PipelineTaskSpec, summary *runSummary, cb *CallbackClient) {
+func runTargetTask(ctx context.Context, clientset kubernetes.Interface, builder *jobbuild.JobBuilder, p sdpv1alpha1.ApplyPipelineRunPayload, kubeconfig []byte, ns string, task sdpv1alpha1.PipelineTaskSpec, summary *runSummary, cb *CallbackClient) {
 	job := builder.Build(syntheticTaskRun(p, ns, task))
 	defer func() {
-		_ = clientset.BatchV1().Jobs(ns).Delete(ctx, job.Name, metav1.DeleteOptions{})
+		_ = clientset.BatchV1().Jobs(ns).Delete(ctx, job.Name, taskJobDeleteOptions())
 	}()
 	// A rerun segment reuses the deterministic name; clear the old Job first
 	// so a completed predecessor cannot be mistaken for this attempt.
-	if err := clientset.BatchV1().Jobs(ns).Delete(ctx, job.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+	if err := clientset.BatchV1().Jobs(ns).Delete(ctx, job.Name, taskJobDeleteOptions()); err != nil && !apierrors.IsNotFound(err) {
 		if apierrors.IsForbidden(err) {
 			// Without delete the Create below collides with the old Job and
 			// fails as AlreadyExists, which hides the real cause.
@@ -144,10 +137,25 @@ func runTargetTask(ctx context.Context, clientset kubernetes.Interface, builder 
 		// traced back to it.
 		log.Printf("execmode: delete stale task job %s/%s: %v", ns, job.Name, err)
 	}
-	if _, err := clientset.BatchV1().Jobs(ns).Create(ctx, job, metav1.CreateOptions{}); err != nil {
+	created, err := clientset.BatchV1().Jobs(ns).Create(ctx, job, metav1.CreateOptions{})
+	if err != nil {
 		summary.failIfPending(task.Name, fmt.Sprintf("create task job: %v", describeForbidden(err, ns, "jobs.batch", "create")))
 		reportTaskFrame(p, summary, cb, task.Name)
 		return
+	}
+	// Only a Release task mounts the kubeconfig Secret (see jobbuild.volumes),
+	// so only a Release task gets the credential written into the target
+	// namespace. Writing it for Build / Test would put the credential on disk
+	// there for no reason. The Secret is written right after the Job exists so
+	// it can carry the Job as owner and be collected with it. The pod waits in
+	// ContainerCreating until the volume source shows up, so the ordering is
+	// safe.
+	if task.Type == sdpv1alpha1.TaskTypeRelease {
+		if err := ensureKubeconfigSecret(ctx, clientset, ns, jobbuild.KubeconfigSecretName(job.Name), kubeconfig, created); err != nil {
+			summary.failIfPending(task.Name, fmt.Sprintf("create kubeconfig secret: %v", err))
+			reportTaskFrame(p, summary, cb, task.Name)
+			return
+		}
 	}
 	// The Job exists: report the task as in flight now rather than at its
 	// end, so a long-running task does not keep the run at Pending.
@@ -214,22 +222,21 @@ func syntheticTaskRun(p sdpv1alpha1.ApplyPipelineRunPayload, ns string, task sdp
 			Namespace: ns,
 		},
 		Spec: sdpv1alpha1.TaskRunSpec{
-			PipelineRunRef:     p.Name,
-			TaskName:           task.Name,
-			Type:               task.Type,
-			Image:              task.Image,
-			ScriptPath:         task.ScriptPath,
-			ScriptArgs:         task.ScriptArgs,
-			Command:            task.Command,
-			Args:               task.Args,
-			Repo:               repo,
-			Produces:           task.Produces,
-			Consumes:           task.Consumes,
-			Namespace:          ns,
-			ServiceAccountName: p.Spec.ServiceAccountName,
-			RetryPolicy:        task.RetryPolicy,
-			TimeoutSeconds:     task.TimeoutSeconds,
-			ReleaseSpec:        task.ReleaseSpec,
+			PipelineRunRef: p.Name,
+			TaskName:       task.Name,
+			Type:           task.Type,
+			Image:          task.Image,
+			ScriptPath:     task.ScriptPath,
+			ScriptArgs:     task.ScriptArgs,
+			Command:        task.Command,
+			Args:           task.Args,
+			Repo:           repo,
+			Produces:       task.Produces,
+			Consumes:       task.Consumes,
+			Namespace:      ns,
+			RetryPolicy:    task.RetryPolicy,
+			TimeoutSeconds: task.TimeoutSeconds,
+			ReleaseSpec:    task.ReleaseSpec,
 			// Canary is hub-owned in S3; the task Job runs the plain release.
 			RolloutSpec: nil,
 			Params:      p.Spec.Params,
@@ -380,119 +387,56 @@ func ensureNamespace(ctx context.Context, clientset kubernetes.Interface, ns str
 	return describeForbidden(err, ns, "namespaces", "create")
 }
 
-// ensureTaskServiceAccount creates the ServiceAccount the task Jobs run as
-// when it is missing. Without it the Job controller cannot create the task
-// pod (FailedCreate) and the Job stays 0/1 forever — neither Succeeded nor
-// Failed — so the absence is healed here instead of being left for the
-// poll loop to wait out.
-func ensureTaskServiceAccount(ctx context.Context, clientset kubernetes.Interface, ns, name string) error {
-	_, err := clientset.CoreV1().ServiceAccounts(ns).Get(ctx, name, metav1.GetOptions{})
-	if err == nil {
-		return nil
+// ensureKubeconfigSecret writes the target kubeconfig into a Secret in the
+// task namespace so the task Job's helm / kubectl containers act with the
+// kubeconfig identity. The bytes are passed through verbatim — the same
+// material the exec container mounted — so the task Job sees exactly the
+// credential the administrator supplied. The Secret is owned by the Job that
+// mounts it and is garbage-collected with it.
+func ensureKubeconfigSecret(ctx context.Context, clientset kubernetes.Interface, ns, name string, kubeconfig []byte, owner *batchv1.Job) error {
+	if len(kubeconfig) == 0 {
+		return fmt.Errorf("execmode: kubernetes target but no kubeconfig material mounted")
 	}
-	if !apierrors.IsNotFound(err) {
-		return describeForbidden(err, ns, "serviceaccounts", "get")
-	}
-	_, err = clientset.CoreV1().ServiceAccounts(ns).Create(ctx, &corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
-	}, metav1.CreateOptions{})
-	return describeForbidden(err, ns, "serviceaccounts", "create")
-}
-
-// releaseRBACRules is what `helm upgrade --install` needs in the target
-// namespace, expressed as the task ServiceAccount's point of view. It is
-// deliberately the union helm touches for a plain chart (workloads, service
-// discovery, config, storage, batch and ingress); a chart that uses CRDs
-// needs more, and the administrator grants that out of band.
-var releaseRBACRules = []struct {
-	group    string
-	resource string
-}{
-	{"", "secrets"},
-	{"", "configmaps"},
-	{"", "services"},
-	{"", "serviceaccounts"},
-	{"", "persistentvolumeclaims"},
-	{"", "pods"},
-	{"apps", "deployments"},
-	{"apps", "statefulsets"},
-	{"batch", "jobs"},
-	{"networking.k8s.io", "ingresses"},
-}
-
-// preflightReleaseRBAC asks the target API server, via SubjectAccessReview,
-// whether the task ServiceAccount may create and list the resources helm
-// needs in every Release task's target namespace. The exec Job itself acts as
-// the kubeconfig identity, so the review is issued by that identity on the
-// ServiceAccount's behalf; if the identity may not create reviews at all the
-// check is skipped rather than failing the launch — the kubeconfig's own
-// access is a separate concern that the task Job will surface on its own.
-// A denied rule fails the launch before any task Job exists, naming the
-// grant the target cluster's administrator must make.
-func preflightReleaseRBAC(ctx context.Context, clientset kubernetes.Interface, tasks []sdpv1alpha1.PipelineTaskSpec, sa, saNamespace string) error {
-	targets := releaseTargetNamespaces(tasks, saNamespace)
-	if len(targets) == 0 {
-		return nil
-	}
-	subject := "system:serviceaccount:" + saNamespace + ":" + sa
-	for _, ns := range targets {
-		for _, rule := range releaseRBACRules {
-			for _, verb := range []string{"create", "list"} {
-				allowed, err := subjectAccessReview(ctx, clientset, subject, rule.group, rule.resource, verb, ns)
-				if err != nil {
-					log.Printf("execmode: release rbac preflight skipped (%s %s/%s in %q): %v", verb, rule.group, rule.resource, ns, err)
-					return nil
-				}
-				if !allowed {
-					return fmt.Errorf(
-						"execmode: task service account %s lacks %s on %s/%s in namespace %q — helm cannot release there; grant it on the target cluster (the platform does not create Roles: the identity is the administrator's to decide)",
-						subject, verb, rule.group, rule.resource, ns)
-				}
-			}
-		}
-	}
-	return nil
-}
-
-// releaseTargetNamespaces lists the distinct namespaces Release tasks act
-// in. A Release without TargetNamespace uses the segment namespace.
-func releaseTargetNamespaces(tasks []sdpv1alpha1.PipelineTaskSpec, fallback string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, t := range tasks {
-		if t.Type != sdpv1alpha1.TaskTypeRelease {
-			continue
-		}
-		ns := fallback
-		if t.ReleaseSpec != nil && t.ReleaseSpec.TargetNamespace != "" {
-			ns = t.ReleaseSpec.TargetNamespace
-		}
-		if !seen[ns] {
-			seen[ns] = true
-			out = append(out, ns)
-		}
-	}
-	return out
-}
-
-// subjectAccessReview issues one SubjectAccessReview and reports whether the
-// subject is allowed. Any API error (including Forbidden on the review
-// itself) is returned so the caller can decide to skip the preflight.
-func subjectAccessReview(ctx context.Context, clientset kubernetes.Interface, user, group, resource, verb, namespace string) (bool, error) {
-	review := &authorizationv1.SubjectAccessReview{
-		Spec: authorizationv1.SubjectAccessReviewSpec{
-			User: user,
-			ResourceAttributes: &authorizationv1.ResourceAttributes{
-				Group:     group,
-				Resource:  resource,
-				Verb:      verb,
-				Namespace: namespace,
-			},
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            name,
+			Namespace:       ns,
+			OwnerReferences: []metav1.OwnerReference{jobOwnerReference(owner)},
 		},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{"kubeconfig": kubeconfig},
 	}
-	res, err := clientset.AuthorizationV1().SubjectAccessReviews().Create(ctx, review, metav1.CreateOptions{})
-	if err != nil {
-		return false, err
+	_, err := clientset.CoreV1().Secrets(ns).Create(ctx, secret, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		err = clientset.CoreV1().Secrets(ns).Delete(ctx, name, metav1.DeleteOptions{})
+		if err != nil {
+			return describeForbidden(err, ns, "secrets", "delete")
+		}
+		_, err = clientset.CoreV1().Secrets(ns).Create(ctx, secret, metav1.CreateOptions{})
 	}
-	return res.Status.Allowed, nil
+	return describeForbidden(err, ns, "secrets", "create")
+}
+
+// taskJobDeleteOptions removes a task Job together with everything it owns.
+// Without an explicit policy the API server keeps the Job's pods (and any
+// dependent that carried the Job as owner, such as the kubeconfig Secret)
+// after the Job itself is gone, which leaves orphaned pods and credentials
+// in the target namespace. Background propagation deletes the dependents
+// after the owner, so nothing outlives the task.
+func taskJobDeleteOptions() metav1.DeleteOptions {
+	policy := metav1.DeletePropagationBackground
+	return metav1.DeleteOptions{PropagationPolicy: &policy}
+}
+
+// jobOwnerReference marks the task Job as the owner of a dependent object so
+// the dependent is garbage-collected when the Job is deleted.
+func jobOwnerReference(job *batchv1.Job) metav1.OwnerReference {
+	controller := true
+	return metav1.OwnerReference{
+		APIVersion: "batch/v1",
+		Kind:       "Job",
+		Name:       job.Name,
+		UID:        job.UID,
+		Controller: &controller,
+	}
 }

@@ -43,6 +43,8 @@ coverage/
 
 # ===== 打包输出（build/hub/build.sh 生成） =====
 output/
+# 重建前对 output/ 的本地归档（镜像 tar 与交付包，体积大，不进仓库）
+/.build-archive/
 
 # ===== 系统 / 编辑器 =====
 .DS_Store

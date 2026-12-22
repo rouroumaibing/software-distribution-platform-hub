@@ -193,13 +193,6 @@ type Config struct {
 	// mtime is older than this. Zero uses the service default (24h).
 	ArtifactOrphanGrace time.Duration
 
-	// JobServiceAccount (env SDP_JOB_SERVICE_ACCOUNT) is the ServiceAccount
-	// name injected into every dispatched PipelineRunSpec; the exec container
-	// uses it as the ServiceAccountName of the task Jobs it creates in the
-	// target cluster. The SA and its deploy Role/RoleBinding must already
-	// exist there — nothing in the platform creates them. Empty disables
-	// injection (task Jobs run as the target namespace's default SA).
-	JobServiceAccount string
 	// ArtifactGCBatch bounds how many expired rows one GC pass touches. Zero
 	// falls back to service.DefaultArtifactGCBatch. The bound matters because
 	// each row costs one blocking object-store call.
@@ -458,10 +451,6 @@ func Load() *Config {
 		SMTPPassword: getenv("SMTP_PASSWORD", ""),
 
 		AlertWebhookToken: getenv("HUB_ALERT_WEBHOOK_TOKEN", ""),
-
-		// 目标集群 task Job 的 SA 名（注入 PipelineRunSpec）；该 SA 及其 RBAC
-		// 须在目标集群预先存在，平台不再自动创建。置空则用目标 ns 的 default SA。
-		JobServiceAccount: getenv("SDP_JOB_SERVICE_ACCOUNT", "sdp-deploy"),
 
 		// Package version matrix (§9.10): defaults to "dev" when the CM is not
 		// mounted (local `go run`, or a deploy that hasn't rendered it). The
