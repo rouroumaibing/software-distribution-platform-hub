@@ -10,7 +10,6 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -18,6 +17,7 @@ import (
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/repository"
 )
 
 // --- 窄 stub：与 approval_policy_test.go 的 stub 同接口、各自独立，避免耦合 ---
@@ -150,16 +150,16 @@ func TestSeedApprovalsInheritsSub(t *testing.T) {
 
 func TestListAllAssigneeValidation(t *testing.T) {
 	svc := &PipelineRunService{repo: newFakePipelineRunStore()}
-	if _, _, err := svc.ListAll(common.Pagination{}, "", uuid.Nil, nil, nil, "", "everyone", "u"); err == nil {
+	if _, _, err := svc.ListAll(common.Pagination{}, repository.RunFilter{Assignee: "everyone", Subject: "u"}); err == nil {
 		t.Fatal("assignee 非 me 应报错（handler 层 400，service 层兜底）")
 	}
-	if _, _, err := svc.ListAll(common.Pagination{}, "", uuid.Nil, nil, nil, "", "me", ""); err == nil {
+	if _, _, err := svc.ListAll(common.Pagination{}, repository.RunFilter{Assignee: "me"}); err == nil {
 		t.Fatal("assignee=me 缺登录主体应报错，不得静默返回全量")
 	}
-	if _, _, err := svc.ListAll(common.Pagination{}, "", uuid.Nil, nil, nil, "", "me", "u-123"); err != nil {
+	if _, _, err := svc.ListAll(common.Pagination{}, repository.RunFilter{Assignee: "me", Subject: "u-123"}); err != nil {
 		t.Fatalf("合法组合不应报错: %v", err)
 	}
-	if _, _, err := svc.ListAll(common.Pagination{}, "", uuid.Nil, nil, nil, "", "", ""); err != nil {
+	if _, _, err := svc.ListAll(common.Pagination{}, repository.RunFilter{}); err != nil {
 		t.Fatalf("不传 assignee 应保持既有行为: %v", err)
 	}
 }
@@ -172,8 +172,8 @@ type capturingFindAll struct {
 	gotOrgIDs []uuid.UUID
 }
 
-func (f *capturingFindAll) FindAll(p common.Pagination, phase string, componentID uuid.UUID, orgIDs []uuid.UUID, createdAfter *time.Time, triggeredBy, assignee, subject string) ([]models.PipelineRun, int64, error) {
-	f.gotOrgIDs = orgIDs
+func (f *capturingFindAll) FindAll(p common.Pagination, f2 repository.RunFilter) ([]models.PipelineRun, int64, error) {
+	f.gotOrgIDs = f2.OrgIDs
 	return nil, 0, nil
 }
 
@@ -181,7 +181,7 @@ func TestListAllOrgScope(t *testing.T) {
 	// nil orgIDs = 平台管理员全量：原样透传给 repo。
 	cap := &capturingFindAll{}
 	svc := &PipelineRunService{repo: cap}
-	if _, _, err := svc.ListAll(common.Pagination{}, "", uuid.Nil, nil, nil, "", "", ""); err != nil {
+	if _, _, err := svc.ListAll(common.Pagination{}, repository.RunFilter{}); err != nil {
 		t.Fatalf("nil orgIDs 应透传: %v", err)
 	}
 	if cap.gotOrgIDs != nil {
@@ -192,7 +192,7 @@ func TestListAllOrgScope(t *testing.T) {
 	orgA := uuid.New()
 	cap2 := &capturingFindAll{}
 	svc2 := &PipelineRunService{repo: cap2}
-	if _, _, err := svc2.ListAll(common.Pagination{}, "", uuid.Nil, []uuid.UUID{orgA}, nil, "", "", ""); err != nil {
+	if _, _, err := svc2.ListAll(common.Pagination{}, repository.RunFilter{OrgIDs: []uuid.UUID{orgA}}); err != nil {
 		t.Fatalf("非空 orgIDs 不应报错: %v", err)
 	}
 	if len(cap2.gotOrgIDs) != 1 || cap2.gotOrgIDs[0] != orgA {
@@ -202,7 +202,7 @@ func TestListAllOrgScope(t *testing.T) {
 	// 空集合 = 无组织成员身份：短路空页，不触达 repo（fail closed）。
 	cap3 := &capturingFindAll{}
 	svc3 := &PipelineRunService{repo: cap3}
-	items, total, err := svc3.ListAll(common.Pagination{}, "", uuid.Nil, []uuid.UUID{}, nil, "", "", "")
+	items, total, err := svc3.ListAll(common.Pagination{}, repository.RunFilter{OrgIDs: []uuid.UUID{}})
 	if err != nil || items != nil || total != 0 {
 		t.Fatalf("空 orgIDs 应短路空页, got items=%v total=%d err=%v", items, total, err)
 	}

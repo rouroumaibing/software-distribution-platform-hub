@@ -13,6 +13,7 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/repository"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/service"
 )
 
@@ -176,7 +177,15 @@ func (h *PipelineRunHandler) ListAll(c *gin.Context) {
 		}
 		orgIDs = ids
 	}
-	items, total, err := h.svc.ListAll(p, c.Query("phase"), componentID, orgIDs, createdAfter, c.Query("triggeredBy"), assignee, subject)
+	items, total, err := h.svc.ListAll(p, repository.RunFilter{
+		Phase:        c.Query("phase"),
+		ComponentID:  componentID,
+		OrgIDs:       orgIDs,
+		CreatedAfter: createdAfter,
+		TriggeredBy:  c.Query("triggeredBy"),
+		Assignee:     assignee,
+		Subject:      subject,
+	})
 	if err != nil {
 		common.Fail(c, http.StatusInternalServerError, err)
 		return

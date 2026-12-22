@@ -11,6 +11,7 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	pipelinemodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/repository"
 	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
 
@@ -50,12 +51,9 @@ type PipelineRunStore interface {
 	Update(*models.PipelineRun) error
 	GetByCRNameTarget(crName string, targetID uuid.UUID) (*models.PipelineRun, error)
 	FindByPipelineID(pipelineID uuid.UUID, p common.Pagination) ([]models.PipelineRun, int64, error)
-	// FindAll 的 phase / componentID / createdAfter / triggeredBy 都是可选过滤（零值 = 不过滤）。
-	// createdAfter 支持 N-1 运行时间窗过滤（STATUS §2 #15）。
-	// triggeredBy 支持运行中心触发人筛选（console P2，2026-10-08）。
-	// assignee="me"（subject=token sub）按审批中心同一身份谓词筛"待我审批"（N-2 收口，
-	// plans/ASSIGNEE-ME-PENDING-APPROVAL-2026-12-09.md §4.1）。
-	FindAll(p common.Pagination, phase string, componentID uuid.UUID, orgIDs []uuid.UUID, createdAfter *time.Time, triggeredBy, assignee, subject string) ([]models.PipelineRun, int64, error)
+	// FindAll 的过滤器见 repository.RunFilter（phase / componentID / createdAfter /
+	// triggeredBy 零值 = 不过滤；orgIDs 三态；assignee="me" + subject 走审批谓词）。
+	FindAll(p common.Pagination, f repository.RunFilter) ([]models.PipelineRun, int64, error)
 	// FindTimedOut returns non-terminal runs whose timeout has elapsed as of
 	// now (O-39): timeout_seconds>0 AND COALESCE(start_time, created_at) +
 	// timeout_seconds has passed. Used by SweepRunTimeouts.

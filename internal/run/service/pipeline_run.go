@@ -18,6 +18,7 @@ import (
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	pipelinemodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/repository"
 	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
 
@@ -811,18 +812,18 @@ func (s *PipelineRunService) ListByPipeline(pipelineID uuid.UUID, p common.Pagin
 // orgIDs 是组织可见域（#2 收口）：nil = 平台管理员全量；非 nil 时按
 // pipeline_runs.org_id IN 过滤（反规范化字段有索引），空集 = 无可见运行
 // ——归属解析失败的存量 run（org_id NULL）对普通用户不可见（D6）。
-func (s *PipelineRunService) ListAll(p common.Pagination, phase string, componentID uuid.UUID, orgIDs []uuid.UUID, createdAfter *time.Time, triggeredBy, assignee, subject string) ([]models.PipelineRun, int64, error) {
-	if assignee != "" && assignee != "me" {
+func (s *PipelineRunService) ListAll(p common.Pagination, f repository.RunFilter) ([]models.PipelineRun, int64, error) {
+	if f.Assignee != "" && f.Assignee != "me" {
 		return nil, 0, fmt.Errorf("assignee 只支持 me")
 	}
-	if assignee == "me" && subject == "" {
+	if f.Assignee == "me" && f.Subject == "" {
 		return nil, 0, fmt.Errorf("assignee=me 须携带登录主体")
 	}
 	// 空可见域短路：不打 DB，直接空页。
-	if orgIDs != nil && len(orgIDs) == 0 {
+	if f.OrgIDs != nil && len(f.OrgIDs) == 0 {
 		return nil, 0, nil
 	}
-	return s.repo.FindAll(p, phase, componentID, orgIDs, createdAfter, triggeredBy, assignee, subject)
+	return s.repo.FindAll(p, f)
 }
 
 func (s *PipelineRunService) ListTasks(runID uuid.UUID) ([]models.TaskRun, error) {

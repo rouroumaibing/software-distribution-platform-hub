@@ -18,6 +18,7 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	pipelinemodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/repository"
 	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
 
@@ -70,7 +71,7 @@ func (f *fakePipelineRunStore) FindByPipelineID(pipelineID uuid.UUID, p common.P
 	return nil, 0, nil
 }
 
-func (f *fakePipelineRunStore) FindAll(p common.Pagination, phase string, componentID uuid.UUID, orgIDs []uuid.UUID, createdAfter *time.Time, triggeredBy, assignee, subject string) ([]models.PipelineRun, int64, error) {
+func (f *fakePipelineRunStore) FindAll(p common.Pagination, f2 repository.RunFilter) ([]models.PipelineRun, int64, error) {
 	return nil, 0, nil
 }
 
