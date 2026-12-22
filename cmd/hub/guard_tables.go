@@ -52,6 +52,7 @@ func domainRules() []middleware.DomainRule {
 		{Method: http.MethodPut, Path: "/api/v1/pipelines/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourcePipeline, Param: "id"},
 		{Method: http.MethodDelete, Path: "/api/v1/pipelines/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineDelete, Resource: middleware.ResourcePipeline, Param: "id"},
 		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/stages", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourcePipeline, Param: "id"},
+		{Method: http.MethodPut, Path: "/api/v1/pipelines/:id/stages", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourcePipeline, Param: "id"},
 		{Method: http.MethodPost, Path: "/api/v1/pipelines/:id/versions/:version/rollback", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourcePipeline, Param: "id"},
 		{Method: http.MethodPut, Path: "/api/v1/stages/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourceStage, Param: "id"},
 		{Method: http.MethodDelete, Path: "/api/v1/stages/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineUpdate, Resource: middleware.ResourceStage, Param: "id"},

@@ -62,3 +62,11 @@ type PipelineStage struct {
 }
 
 func (PipelineStage) TableName() string { return "pipeline_stages" }
+
+// StageMove 是 Reorder 请求里的一行：把 stage ID 的 sequence 设为 Sequence，
+// ExecutionMode 非空时一并更新（空 = 不改）。
+type StageMove struct {
+	ID            uuid.UUID `json:"id"`
+	Sequence      int       `json:"sequence"`
+	ExecutionMode string    `json:"executionMode,omitempty"`
+}

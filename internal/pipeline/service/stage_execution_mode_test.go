@@ -121,16 +121,16 @@ func TestStageUpdate_EmptyExecutionModeLeavesItUntouched(t *testing.T) {
 	row.ExecutionMode = models.ExecutionModeSerial
 	store.rows[id] = row
 
-	// 一次纯粹的「重排 sequence」：body 里没有 executionMode。串行模式必须原样保留。
-	if _, err := svc.Update(id, &models.PipelineStage{Name: "构建", Sequence: 3}); err != nil {
-		t.Fatalf("Update (reorder only): unexpected error %v", err)
+	// 一次纯粹的「改名」：body 里没有 executionMode。串行模式必须原样保留。
+	if _, err := svc.Update(id, &models.PipelineStage{Name: "构建 v2"}); err != nil {
+		t.Fatalf("Update (rename only): unexpected error %v", err)
 	}
 	got := store.rows[id]
 	if got.ExecutionMode != models.ExecutionModeSerial {
-		t.Fatalf("reorder wiped executionMode: want serial, got %q", got.ExecutionMode)
+		t.Fatalf("rename wiped executionMode: want serial, got %q", got.ExecutionMode)
 	}
-	if got.Sequence != 3 {
-		t.Fatalf("reorder did not apply: want sequence 3, got %d", got.Sequence)
+	if got.Name != "构建 v2" {
+		t.Fatalf("rename did not apply: want %q, got %q", "构建 v2", got.Name)
 	}
 }
 

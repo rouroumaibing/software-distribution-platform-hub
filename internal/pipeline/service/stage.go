@@ -21,6 +21,13 @@ var (
 	// 调用方会以为自己设置生效了。
 	errBadExecutionMode = common.DomainError(common.KindPipeline, http.StatusBadRequest, 1,
 		"invalid executionMode (want parallel|serial)")
+	// sequence 在同一 pipeline 的活跃行上唯一（partial unique index
+	// idx_stages_pipeline_seq_active）。DB 层的 23505 在此翻译成 409：调用方传了
+	// 已被占用的 sequence 是输入错误，不是服务端故障。
+	errStageSequenceTaken = common.DomainError(common.KindPipeline, http.StatusConflict, 3,
+		"stage sequence already exists in this pipeline")
+	errStageReorderConflict = common.DomainError(common.KindPipeline, http.StatusConflict, 4,
+		"stage reorder conflicts with the current stage set")
 )
 
 // StageStore 是 StageService 需要的 pipeline_stages 持久化面。抽成接口（而非直接
@@ -32,6 +39,11 @@ type StageStore interface {
 	Update(*models.PipelineStage) error
 	Delete(id uuid.UUID) error
 	ListByPipelineID(pipelineID uuid.UUID) ([]models.PipelineStage, error)
+	// Reorder 在**单事务**内把一组 stage 的 sequence 从 from 换成 to：先把全部行挪到
+	// 负数区（活跃行的 sequence 恒为正，负数区不可能与任何中间态相撞），再写目标值。
+	// 两步在同一事务里，提交时活跃行的 sequence 已是终态，partial unique index 只对
+	// 终态做一次检查。任何一步失败整事务回滚，不会留下半成品序号。
+	Reorder(moves []models.StageMove) error
 }
 
 // PipelineParent 是 StageService 需要的 PipelineRepository 切片（做父存在性校验用）。
@@ -135,10 +147,65 @@ func (s *StageService) Create(stage *models.PipelineStage) error {
 	}
 	stage.ExecutionMode = mode
 	if err := s.repo.Create(stage); err != nil {
+		if common.IsUniqueViolation(err) {
+			return errStageSequenceTaken
+		}
 		return err
 	}
 	s.publishVersion(stage.PipelineID)
 	return nil
+}
+
+// Reorder 是阶段顺序的**唯一写入口**。sequence 是位置属性（ordinal）而非身份属性：
+// 单行 PUT 无法表达「把第 3 个移到第 1 个」——它会在中间态撞上唯一索引。调用方交来
+// 的是终态顺序表（每个活跃 stage 恰好出现一次），服务层校验完整性后交 repo 原子落库。
+//
+// 可选字段 executionMode 随同一请求一并更新（与 console 编排页「保存」的语义一致：
+// 一次保存冲刷顺序 + 模式），不传则不改。
+func (s *StageService) Reorder(pipelineID uuid.UUID, moves []models.StageMove) ([]models.PipelineStage, error) {
+	if err := s.ensureLivePipeline(pipelineID); err != nil {
+		return nil, err
+	}
+	live, err := s.repo.ListByPipelineID(pipelineID)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[uuid.UUID]int, len(moves))
+	for i, m := range moves {
+		if m.ID == uuid.Nil {
+			return nil, common.DomainErrorWithReasons(common.KindPipeline, http.StatusBadRequest, 2,
+				"invalid reorder request", "stage id must not be nil")
+		}
+		if _, dup := seen[m.ID]; dup {
+			return nil, common.DomainErrorWithReasons(common.KindPipeline, http.StatusBadRequest, 2,
+				"invalid reorder request", "duplicate stage id: "+m.ID.String())
+		}
+		seen[m.ID] = i
+	}
+	// 完整性：调用方必须交来该 pipeline 的**全部**活跃 stage。漏掉一个 = 那个 stage 的
+	// sequence 没有新值，与某个被写目标的行相撞只是时间问题；在入口处拒绝比让 DB 在
+	// 中间态报 23505 可诊断得多。
+	for _, st := range live {
+		if _, ok := seen[st.ID]; !ok {
+			return nil, common.DomainErrorWithReasons(common.KindPipeline, http.StatusBadRequest, 2,
+				"invalid reorder request", "stage missing from reorder request: "+st.Name)
+		}
+	}
+	for i := range moves {
+		mode := normalizeExecutionMode(moves[i].ExecutionMode)
+		if mode != "" && !models.IsValidExecutionMode(mode) {
+			return nil, errBadExecutionMode
+		}
+		moves[i].ExecutionMode = mode
+	}
+	if err := s.repo.Reorder(moves); err != nil {
+		if common.IsUniqueViolation(err) {
+			return nil, errStageReorderConflict
+		}
+		return nil, err
+	}
+	s.publishVersion(pipelineID)
+	return s.repo.ListByPipelineID(pipelineID)
 }
 
 // PipelineIDOf 返回某阶段所属流水线。任务模板需要它来触发版本发布
@@ -178,25 +245,27 @@ func (s *StageService) ListByPipeline(pipelineID uuid.UUID) ([]models.PipelineSt
 	return s.repo.ListByPipelineID(pipelineID)
 }
 
-// Update renames a stage, moves it in the sequence, and/or flips its
-// executionMode. Only Name / Sequence / ExecutionMode are mutable — PipelineID
-// and audit columns stay untouched, and the task templates grouped under the
-// stage are unaffected.
+// Update renames a stage and/or flips its executionMode. Only Name /
+// ExecutionMode are mutable — PipelineID, Sequence and audit columns stay
+// untouched, and the task templates grouped under the stage are unaffected.
+//
+// **sequence 不在 Update 的可写面上**：顺序由 Reorder 单独承载（见该方法注释）。
+// 单行改 sequence 会把「第 3 个移到第 1 个」拆成两次互相冲突的写，必须经过中间态；
+// 把它留在 Update 上等于保留一个必然撞唯一索引的入口。
 //
 // 刻意不加父存在性校验：Update/Delete 不会制造孤儿，反而是在 pipeline 已软删后
 // 清理残留结构的唯一通道；把入口关死会让孤儿行变成不可删的死数据。
 //
-// ExecutionMode 是**局部更新**语义（与 Name/Sequence 的"整体覆盖"不同）：空串 =
-// 不改。因为 Update 同时承担"改名"与"重排"两个动作，而 console 的每一处结构操作
-// 都只关心其中一个字段 —— 若空串也照写，一次「重排 sequence」的 PUT 就会把阶段
-// 的串行模式静默重置回默认值。非空但非法 → 400（不静默纠正）。
+// ExecutionMode 是**局部更新**语义（与 Name 的"整体覆盖"不同）：空串 =
+// 不改。因为 Update 同时承担"改名"与"切模式"两个动作，而 console 的每一处结构操作
+// 都只关心其中一个字段 —— 若空串也照写，一次「改名」的 PUT 就会把阶段的串行模式
+// 静默重置回默认值。非空但非法 → 400（不静默纠正）。
 func (s *StageService) Update(id uuid.UUID, in *models.PipelineStage) (*models.PipelineStage, error) {
 	existing, err := s.repo.GetByID(id)
 	if err != nil {
 		return nil, err
 	}
 	existing.Name = in.Name
-	existing.Sequence = in.Sequence
 	if mode := normalizeExecutionMode(in.ExecutionMode); mode != "" {
 		if !models.IsValidExecutionMode(mode) {
 			return nil, errBadExecutionMode
