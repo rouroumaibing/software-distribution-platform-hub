@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
@@ -64,9 +63,8 @@ func (h *PATHandler) Create(c *gin.Context) {
 //	@Success	200	{object}	common.Envelope
 //	@Router		/me/tokens/{id} [delete]
 func (h *PATHandler) Revoke(c *gin.Context) {
-	id, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		common.Fail(c, http.StatusBadRequest, err)
+	id, ok := parseID(c)
+	if !ok {
 		return
 	}
 	if err := h.svc.Revoke(patSubject(c), id); err != nil {

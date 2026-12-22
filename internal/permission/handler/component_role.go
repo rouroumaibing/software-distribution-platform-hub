@@ -1,13 +1,9 @@
 package handler
 
 import (
-	"net/http"
-
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/service"
 )
 
@@ -55,64 +51,17 @@ func (h *ComponentRoleHandler) List(c *gin.Context) {
 }
 
 func (h *ComponentRoleHandler) Get(c *gin.Context) {
-	id, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		common.Fail(c, http.StatusBadRequest, err)
-		return
-	}
-	item, serr := h.svc.Get(id)
-	if serr != nil {
-		failPermission(c, serr)
-		return
-	}
-	common.OK(c, item)
+	respondOne(c, h.svc.Get, failPermission)
 }
 
 func (h *ComponentRoleHandler) Create(c *gin.Context) {
-	var in models.ComponentRole
-	if err := c.ShouldBindJSON(&in); err != nil {
-		common.Fail(c, http.StatusBadRequest, err)
-		return
-	}
-	if err := h.svc.Create(&in); err != nil {
-		failPermission(c, err)
-		return
-	}
-	common.Created(c, in)
+	createOne(c, h.svc.Create, failPermission)
 }
 
 func (h *ComponentRoleHandler) Update(c *gin.Context) {
-	id, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		common.Fail(c, http.StatusBadRequest, err)
-		return
-	}
-	var in models.ComponentRole
-	if err := c.ShouldBindJSON(&in); err != nil {
-		common.Fail(c, http.StatusBadRequest, err)
-		return
-	}
-	if err := h.svc.Update(id, &in); err != nil {
-		failPermission(c, err)
-		return
-	}
-	updated, gerr := h.svc.Get(id)
-	if gerr != nil {
-		failPermission(c, gerr)
-		return
-	}
-	common.OK(c, updated)
+	updateOne(c, h.svc.Update, h.svc.Get, failPermission)
 }
 
 func (h *ComponentRoleHandler) Delete(c *gin.Context) {
-	id, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		common.Fail(c, http.StatusBadRequest, err)
-		return
-	}
-	if err := h.svc.Delete(id); err != nil {
-		failPermission(c, err)
-		return
-	}
-	c.Status(http.StatusNoContent)
+	deleteOne(c, h.svc.Delete, failPermission)
 }

@@ -65,14 +65,5 @@ func (h *PlatformRoleBindingHandler) Create(c *gin.Context) {
 }
 
 func (h *PlatformRoleBindingHandler) Delete(c *gin.Context) {
-	id, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		common.Fail(c, http.StatusBadRequest, err)
-		return
-	}
-	if err := h.svc.Delete(id); err != nil {
-		failPermission(c, err)
-		return
-	}
-	c.Status(http.StatusNoContent)
+	deleteOne(c, h.svc.Delete, failPermission)
 }
