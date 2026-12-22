@@ -79,7 +79,7 @@ func (s *EnvConfigService) GetVersion(componentID, environmentID uuid.UUID, vers
 	if err != nil {
 		return nil, err
 	}
-	row, err := s.repo.GetVersion(componentID, environmentID, version)
+	row, err := s.repo.GetVersion(s.repo.Tx(), componentID, environmentID, version)
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +207,7 @@ func (s *EnvConfigService) Save(componentID, environmentID uuid.UUID, overrides,
 			return lerr
 		}
 		if latest > 0 {
-			prev, perr := s.repo.GetVersion(componentID, environmentID, latest)
+			prev, perr := s.repo.GetVersion(tx, componentID, environmentID, latest)
 			if perr != nil {
 				return perr
 			}

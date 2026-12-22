@@ -47,10 +47,12 @@ func (r *EnvConfigRepository) GetByID(id uuid.UUID) (*models.ComponentEnvConfig,
 	return &row, nil
 }
 
-// GetVersion resolves one version of the scope.
-func (r *EnvConfigRepository) GetVersion(componentID, environmentID uuid.UUID, version int) (*models.ComponentEnvConfig, error) {
+// GetVersion resolves one version of the scope. Pass the transaction handle
+// when the caller holds one (Save reads the previous row for dedup while
+// holding the scope's row lock); r.db otherwise.
+func (r *EnvConfigRepository) GetVersion(tx *gorm.DB, componentID, environmentID uuid.UUID, version int) (*models.ComponentEnvConfig, error) {
 	var row models.ComponentEnvConfig
-	err := r.db.Where("component_id = ? AND environment_id = ? AND version = ?", componentID, environmentID, version).
+	err := tx.Where("component_id = ? AND environment_id = ? AND version = ?", componentID, environmentID, version).
 		First(&row).Error
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
