@@ -280,27 +280,3 @@ func (s *PipelineRunService) wakeExecutor() {
 		s.execWake()
 	}
 }
-
-// NewPipelineRunService keeps the original constructor for test fixtures.
-// All optional policies are off; production wiring uses
-// NewPipelineRunServiceWithOptions.
-func NewPipelineRunService(
-	repo PipelineRunStore,
-	taskRepo TaskRunStore,
-	pipelineRepo PipelineDefStore,
-	stageRepo StageStore,
-	taskTemplateRepo TaskTemplateStore,
-	targetSvc TargetStore,
-	dispatchRepo DispatchJobStore,
-	logRepo LogStore,
-	approvalRepo PipelineApprovalStore,
-	componentMeta ComponentMetaStore,
-) *PipelineRunService {
-	s, err := NewPipelineRunServiceWithOptions(repo, taskRepo, pipelineRepo, stageRepo,
-		taskTemplateRepo, targetSvc, dispatchRepo, logRepo, approvalRepo,
-		componentMeta, PipelineRunOptions{})
-	if err != nil {
-		panic(err) // unreachable: zero options enables nothing
-	}
-	return s
-}
