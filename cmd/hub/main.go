@@ -719,6 +719,9 @@ func main() {
 	bindingHandler.RegisterRoutes(platformGroup)
 	permhandler.NewPlatformRoleHandler(platformRoleSvc).RegisterRoutes(platformGroup)
 	permhandler.NewPlatformRoleBindingHandler(platformBindingSvc).RegisterRoutes(platformGroup)
+	// 动作词汇表是角色表单的候选集真源（console#6）。只读、无敏感信息，挂在认证层而非
+	// 平台组：能建角色的人一定能读到词汇表，反向（能读词汇表）不等于能建角色。
+	permhandler.NewActionVocabularyHandler().RegisterRoutes(api)
 	// §5.1 变更窗口 / §6.3 平台设置（平台级 KV）：读挂在平台组同权限；
 	// 变更窗口的**执行**在 runSvc 触发闸门（装配于 wire.go）。
 	platformSettingStore := settingStore // reuse the login-mode setting store
