@@ -22,7 +22,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
-	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1alpha1"
+	sdpv1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/jobbuild"
 )
 
@@ -102,22 +102,22 @@ func runKubernetes(ctx context.Context, m *connMaterial, cb *CallbackClient) (bo
 		}
 	}
 
-	phase := sdpv1alpha1.PipelineRunSucceeded
+	phase := sdpv1.PipelineRunSucceeded
 	msg := "segment complete"
 	if summary.failedAny() {
-		phase = sdpv1alpha1.PipelineRunFailed
+		phase = sdpv1.PipelineRunFailed
 		msg = "segment failed"
 	} else if paused {
-		phase = sdpv1alpha1.PipelineRunRunning
+		phase = sdpv1.PipelineRunRunning
 		msg = "paused at approval gate"
 	}
-	return paused, cb.Send(sdpv1alpha1.MessageStatusUpdate, summary.statusFrame(p, phase, msg))
+	return paused, cb.Send(sdpv1.MessageStatusUpdate, summary.statusFrame(p, phase, msg))
 }
 
 // runTargetTask creates one target-cluster Job from the shared JobBuilder,
 // waits for its verdict, deletes it, and refluxes the task phase. A non-zero
 // Job outcome is a task failure; hub orchestrator owns retries via ResumeFrom.
-func runTargetTask(ctx context.Context, clientset kubernetes.Interface, builder *jobbuild.JobBuilder, p sdpv1alpha1.ApplyPipelineRunPayload, kubeconfig []byte, ns string, task sdpv1alpha1.PipelineTaskSpec, summary *runSummary, cb *CallbackClient) {
+func runTargetTask(ctx context.Context, clientset kubernetes.Interface, builder *jobbuild.JobBuilder, p sdpv1.ApplyPipelineRunPayload, kubeconfig []byte, ns string, task sdpv1.PipelineTaskSpec, summary *runSummary, cb *CallbackClient) {
 	job := builder.Build(syntheticTaskRun(p, ns, task))
 	defer func() {
 		_ = clientset.BatchV1().Jobs(ns).Delete(ctx, job.Name, taskJobDeleteOptions())
@@ -150,7 +150,7 @@ func runTargetTask(ctx context.Context, clientset kubernetes.Interface, builder 
 	// it can carry the Job as owner and be collected with it. The pod waits in
 	// ContainerCreating until the volume source shows up, so the ordering is
 	// safe.
-	if task.Type == sdpv1alpha1.TaskTypeRelease {
+	if task.Type == sdpv1.TaskTypeRelease {
 		if err := ensureKubeconfigSecret(ctx, clientset, ns, jobbuild.KubeconfigSecretName(job.Name), kubeconfig, created); err != nil {
 			summary.failIfPending(task.Name, fmt.Sprintf("create kubeconfig secret: %v", err))
 			reportTaskFrame(p, summary, cb, task.Name)
@@ -199,29 +199,29 @@ func runTargetTask(ctx context.Context, clientset kubernetes.Interface, builder 
 	}
 }
 
-func reportTaskFrame(p sdpv1alpha1.ApplyPipelineRunPayload, summary *runSummary, cb *CallbackClient, task string) {
-	phase := sdpv1alpha1.PipelineRunRunning
+func reportTaskFrame(p sdpv1.ApplyPipelineRunPayload, summary *runSummary, cb *CallbackClient, task string) {
+	phase := sdpv1.PipelineRunRunning
 	if summary.failedAny() {
-		phase = sdpv1alpha1.PipelineRunFailed
+		phase = sdpv1.PipelineRunFailed
 	}
-	if err := cb.Send(sdpv1alpha1.MessageStatusUpdate, summary.statusFrame(p, phase, summary.messageFor(task))); err != nil {
+	if err := cb.Send(sdpv1.MessageStatusUpdate, summary.statusFrame(p, phase, summary.messageFor(task))); err != nil {
 		log.Printf("execmode: task status report for %q failed: %v", task, err)
 	}
 }
 
 // syntheticTaskRun gives JobBuilder the same TaskRun shape the controller used
 // to construct from a CR — without ever writing that CR to the target cluster.
-func syntheticTaskRun(p sdpv1alpha1.ApplyPipelineRunPayload, ns string, task sdpv1alpha1.PipelineTaskSpec) *sdpv1alpha1.TaskRun {
+func syntheticTaskRun(p sdpv1.ApplyPipelineRunPayload, ns string, task sdpv1.PipelineTaskSpec) *sdpv1.TaskRun {
 	repo := task.Repo
 	if repo == nil {
 		repo = p.Spec.Repo
 	}
-	return &sdpv1alpha1.TaskRun{
+	return &sdpv1.TaskRun{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      taskJobName(p, task),
 			Namespace: ns,
 		},
-		Spec: sdpv1alpha1.TaskRunSpec{
+		Spec: sdpv1.TaskRunSpec{
 			PipelineRunRef: p.Name,
 			TaskName:       task.Name,
 			Type:           task.Type,
@@ -252,7 +252,7 @@ func syntheticTaskRun(p sdpv1alpha1.ApplyPipelineRunPayload, ns string, task sdp
 // colliding with the previous segment's Job of the same name while that one
 // is still in graceful deletion; it is empty only when the env is absent
 // (unit fixtures), which keeps the legacy bare form.
-func taskJobName(p sdpv1alpha1.ApplyPipelineRunPayload, task sdpv1alpha1.PipelineTaskSpec) string {
+func taskJobName(p sdpv1.ApplyPipelineRunPayload, task sdpv1.PipelineTaskSpec) string {
 	seed := p.RunID
 	if len(seed) > 8 {
 		seed = seed[:8]

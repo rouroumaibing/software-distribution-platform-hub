@@ -19,7 +19,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
-	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1alpha1"
+	sdpv1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/jobbuild"
 )
 
@@ -27,10 +27,10 @@ import (
 // task Job builder without materialising a TaskRun CR: the generated Job has
 // the user image and no owner reference to a platform CR.
 func TestSyntheticTaskRunBuildsTargetJob(t *testing.T) {
-	payload := sdpv1alpha1.ApplyPipelineRunPayload{
+	payload := sdpv1.ApplyPipelineRunPayload{
 		Name: "pr-1", Namespace: "default", RunID: "run-12345678", RunToken: "tok-1",
-		Spec: sdpv1alpha1.PipelineRunSpec{Tasks: []sdpv1alpha1.PipelineTaskSpec{{
-			Name: "Build App", Type: sdpv1alpha1.TaskTypeBuild, Image: "golang:1.27",
+		Spec: sdpv1.PipelineRunSpec{Tasks: []sdpv1.PipelineTaskSpec{{
+			Name: "Build App", Type: sdpv1.TaskTypeBuild, Image: "golang:1.27",
 			Command: []string{"go"}, Args: []string{"build", "./..."},
 		}}},
 	}
@@ -291,10 +291,10 @@ func TestTaskJobDeleteOptions_UseBackgroundPropagation(t *testing.T) {
 // finishes, so the Job is made Succeeded through a reactor and the call is
 // bounded by a context that is cancelled once the Create has been observed.
 func TestRunTargetTask_OnlyReleaseWritesKubeconfigSecret(t *testing.T) {
-	payload := sdpv1alpha1.ApplyPipelineRunPayload{
+	payload := sdpv1.ApplyPipelineRunPayload{
 		Name: "pr-1", Namespace: "default", RunID: "run-abcdef12", RunToken: "tok-1",
-		Spec: sdpv1alpha1.PipelineRunSpec{Tasks: []sdpv1alpha1.PipelineTaskSpec{{
-			Name: "build", Type: sdpv1alpha1.TaskTypeBuild, Image: "golang:1.27",
+		Spec: sdpv1.PipelineRunSpec{Tasks: []sdpv1.PipelineTaskSpec{{
+			Name: "build", Type: sdpv1.TaskTypeBuild, Image: "golang:1.27",
 			Command: []string{"true"},
 			// Bounds the poll loop: the Job answers Succeeded on the first
 			// poll, and a short deadline keeps the test off wall-clock time.
@@ -302,19 +302,19 @@ func TestRunTargetTask_OnlyReleaseWritesKubeconfigSecret(t *testing.T) {
 		}}},
 	}
 	for _, tc := range []struct {
-		typ      sdpv1alpha1.PipelineTaskType
+		typ      sdpv1.PipelineTaskType
 		wantSecs int
 	}{
-		{sdpv1alpha1.TaskTypeBuild, 0},
-		{sdpv1alpha1.TaskTypeRelease, 1},
+		{sdpv1.TaskTypeBuild, 0},
+		{sdpv1.TaskTypeRelease, 1},
 	} {
 		t.Run(string(tc.typ), func(t *testing.T) {
 			task := payload.Spec.Tasks[0]
 			task.Type = tc.typ
-			if tc.typ == sdpv1alpha1.TaskTypeRelease {
-				task.ReleaseSpec = &sdpv1alpha1.ReleaseSpec{
-					Source:   sdpv1alpha1.ReleaseSourceManifest,
-					Manifest: &sdpv1alpha1.ManifestSource{Content: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n"},
+			if tc.typ == sdpv1.TaskTypeRelease {
+				task.ReleaseSpec = &sdpv1.ReleaseSpec{
+					Source:   sdpv1.ReleaseSourceManifest,
+					Manifest: &sdpv1.ManifestSource{Content: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n"},
 				}
 			}
 
@@ -365,14 +365,14 @@ func TestRunTargetTask_OnlyReleaseWritesKubeconfigSecret(t *testing.T) {
 
 			require.Equal(t, tc.wantSecs, secretCreates, "kubeconfig Secret writes for task type %s", tc.typ)
 			switch tc.typ {
-			case sdpv1alpha1.TaskTypeBuild:
+			case sdpv1.TaskTypeBuild:
 				// No Secret is needed, so the Job runs to its Succeeded verdict.
 				require.Positive(t, jobGets, "the Job must be polled for its verdict")
-				require.Equal(t, sdpv1alpha1.TaskRunSucceeded, summary.state[task.Name])
-			case sdpv1alpha1.TaskTypeRelease:
+				require.Equal(t, sdpv1.TaskRunSucceeded, summary.state[task.Name])
+			case sdpv1.TaskTypeRelease:
 				// The reactor refuses the Secret write on purpose: a Release
 				// task cannot proceed without the kubeconfig and must fail.
-				require.Equal(t, sdpv1alpha1.TaskRunFailed, summary.state[task.Name])
+				require.Equal(t, sdpv1.TaskRunFailed, summary.state[task.Name])
 				require.Contains(t, summary.message[task.Name], "create kubeconfig secret")
 			}
 		})

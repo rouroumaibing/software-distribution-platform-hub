@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1alpha1"
+	sdpv1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 // newTestServer captures callback frames; failures counter drives the retry
@@ -41,9 +41,9 @@ func TestCallback_StatusFrameShape(t *testing.T) {
 
 	cb, err := NewCallbackClient(srv.URL, "run-1", "tok-1", nil)
 	require.NoError(t, err)
-	require.NoError(t, cb.Send(sdpv1alpha1.MessageStatusUpdate, &sdpv1alpha1.StatusUpdatePayload{
+	require.NoError(t, cb.Send(sdpv1.MessageStatusUpdate, &sdpv1.StatusUpdatePayload{
 		PipelineRunName: "pr-1",
-		Phase:           sdpv1alpha1.PipelineRunRunning,
+		Phase:           sdpv1.PipelineRunRunning,
 	}))
 	require.Len(t, got, 1)
 
@@ -51,7 +51,7 @@ func TestCallback_StatusFrameShape(t *testing.T) {
 	require.NoError(t, json.Unmarshal(got[0], &frame))
 	require.Equal(t, "status", frame.Kind)
 	require.NotNil(t, frame.Status)
-	require.Equal(t, sdpv1alpha1.PipelineRunRunning, frame.Status.Phase)
+	require.Equal(t, sdpv1.PipelineRunRunning, frame.Status.Phase)
 }
 
 func TestCallback_LogFrameShape(t *testing.T) {
@@ -60,7 +60,7 @@ func TestCallback_LogFrameShape(t *testing.T) {
 	defer srv.Close()
 
 	cb, _ := NewCallbackClient(srv.URL, "run-1", "tok-1", nil)
-	require.NoError(t, cb.SendLogChunk(sdpv1alpha1.LogChunkPayload{TaskName: "build", Chunk: "hi"}))
+	require.NoError(t, cb.SendLogChunk(sdpv1.LogChunkPayload{TaskName: "build", Chunk: "hi"}))
 	require.Len(t, got, 1)
 
 	var frame callbackFrame
@@ -96,7 +96,7 @@ func TestCallback_RetriesOn5xx(t *testing.T) {
 	cb, _ := NewCallbackClient(srv.URL, "run-1", "tok-1", nil)
 	// Shrink retry backoff for the test.
 	cb.attempts = 4
-	require.NoError(t, cb.Send(sdpv1alpha1.MessageStatusUpdate, &sdpv1alpha1.StatusUpdatePayload{Phase: sdpv1alpha1.PipelineRunSucceeded}))
+	require.NoError(t, cb.Send(sdpv1.MessageStatusUpdate, &sdpv1.StatusUpdatePayload{Phase: sdpv1.PipelineRunSucceeded}))
 	require.Len(t, got, 1)
 	require.Zero(t, failures.Load())
 }
@@ -112,7 +112,7 @@ func TestCallback_4xxNotRetried(t *testing.T) {
 	defer srv.Close()
 
 	cb, _ := NewCallbackClient(srv.URL, "run-1", "tok-1", nil)
-	err := cb.Send(sdpv1alpha1.MessageStatusUpdate, &sdpv1alpha1.StatusUpdatePayload{})
+	err := cb.Send(sdpv1.MessageStatusUpdate, &sdpv1.StatusUpdatePayload{})
 	require.ErrorContains(t, err, "non-retryable")
 	require.Equal(t, int64(1), hits.Load()) // exactly one attempt
 }
@@ -123,7 +123,7 @@ func TestCallback_UnknownFrameTypeDropped(t *testing.T) {
 	defer srv.Close()
 
 	cb, _ := NewCallbackClient(srv.URL, "run-1", "tok-1", nil)
-	require.NoError(t, cb.Send(sdpv1alpha1.MessageAgentOp, map[string]string{"x": "y"}))
+	require.NoError(t, cb.Send(sdpv1.MessageAgentOp, map[string]string{"x": "y"}))
 	require.Empty(t, got)
 }
 
@@ -133,6 +133,6 @@ func TestCallback_TrailingSlashBase(t *testing.T) {
 	defer srv.Close()
 
 	cb, _ := NewCallbackClient(srv.URL+"/", "run-1", "tok-1", nil) // double slash from caller
-	require.NoError(t, cb.Send(sdpv1alpha1.MessageStatusUpdate, &sdpv1alpha1.StatusUpdatePayload{}))
+	require.NoError(t, cb.Send(sdpv1.MessageStatusUpdate, &sdpv1.StatusUpdatePayload{}))
 	require.Len(t, got, 1)
 }

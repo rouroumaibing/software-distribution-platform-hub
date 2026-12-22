@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1alpha1"
+	sdpv1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 // ConnDir is where the hub's executor mounts the task-scoped Secret
@@ -24,7 +24,7 @@ type SSHHost struct {
 // connMaterial is everything the Secret hands the container: the dispatch
 // payload plus the target connection material selected by the hub at launch.
 type connMaterial struct {
-	Payload     sdpv1alpha1.ApplyPipelineRunPayload
+	Payload     sdpv1.ApplyPipelineRunPayload
 	CAPEM       []byte    // ca.crt (platform CA, callback trust anchor)
 	Kubeconfig  []byte    // kubernetes targets only
 	SSHHosts    []SSHHost // vm targets only

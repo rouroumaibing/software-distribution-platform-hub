@@ -2,7 +2,7 @@
 // logic, ported from the runner's pkg/canary into the hub as part of the
 // hub-as-sole-control-plane refactor (PLANS #41, HUB-CONTROL-PLANE §3.2).
 //
-// The runner's copy took *sdpv1alpha1.Rollout (a K8s CR) as input. Here the
+// The runner's copy took *sdpv1.Rollout (a K8s CR) as input. Here the
 // CR is gone: State is a plain in-memory carrier built from hub-owned types
 // (runnerapi.RolloutSpec / RolloutPhase), so the decision engine depends on
 // nothing but type definitions. A hub-side tick poller feeds it the live

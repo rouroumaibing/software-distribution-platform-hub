@@ -7,7 +7,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
-	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1alpha1"
+	sdpv1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 // Release values assembly (environment > template, one -f file).
@@ -32,7 +32,7 @@ const helmValuesFile = "/tmp/sdp-values.yaml"
 // mergeReleaseValues folds the flat Values tier into a nested document,
 // overlays HelmValues on top, and returns the result as YAML. An empty result
 // (no values at all) yields an empty string so the caller omits -f entirely.
-func mergeReleaseValues(spec *sdpv1alpha1.ReleaseSpec) (string, error) {
+func mergeReleaseValues(spec *sdpv1.ReleaseSpec) (string, error) {
 	if spec == nil {
 		return "", nil
 	}

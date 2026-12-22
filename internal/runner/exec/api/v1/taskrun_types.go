@@ -1,4 +1,4 @@
-package v1alpha1
+package v1
 
 import (
 	corev1 "k8s.io/api/core/v1"
@@ -129,31 +129,10 @@ type TaskRunStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
-// +kubebuilder:object:root=true
-// +kubebuilder:subresource:status
-// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
-// +kubebuilder:printcolumn:name="Task",type=string,JSONPath=`.spec.taskName`
-// +kubebuilder:printcolumn:name="Retries",type=integer,JSONPath=`.status.retryCount`
-// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-
 // TaskRun is the Schema for the taskruns API.
 type TaskRun struct {
-	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
 	Spec   TaskRunSpec   `json:"spec,omitempty"`
 	Status TaskRunStatus `json:"status,omitempty"`
-}
-
-// +kubebuilder:object:root=true
-
-// TaskRunList contains a list of TaskRun.
-type TaskRunList struct {
-	metav1.TypeMeta `json:",inline"`
-	metav1.ListMeta `json:"metadata,omitempty"`
-	Items           []TaskRun `json:"items"`
-}
-
-func init() {
-	SchemeBuilder.Register(&TaskRun{}, &TaskRunList{})
 }

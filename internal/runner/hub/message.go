@@ -3,7 +3,7 @@ package runner
 import "encoding/json"
 
 // MessageType distinguishes the small set of message shapes exchanged over
-// the Hub-Spoke long connection. It lives in the shared api/v1alpha1
+// the Hub-Spoke long connection. It lives in the shared api/v1
 // package (not in either binary's internal connector) so the Hub and the
 // Runner agree on exactly one wire format.
 type MessageType string

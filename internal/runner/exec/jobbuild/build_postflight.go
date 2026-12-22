@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1alpha1"
+	sdpv1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 // Build postflight (release-package-contract.md §3 / §4).
@@ -129,7 +129,7 @@ func shellQuoteJoin(command []string, args []string) string {
 // buildTaskMainCommand returns the container command of a Build task's main
 // container: the user's script wrapped with the postflight. Args are folded
 // into the wrapped shell string, so the returned args are always nil.
-func buildTaskMainCommand(tr *sdpv1alpha1.TaskRun) (command []string, args []string) {
+func buildTaskMainCommand(tr *sdpv1.TaskRun) (command []string, args []string) {
 	command = tr.Spec.Command
 	args = tr.Spec.Args
 	if tr.Spec.ScriptPath != "" {
@@ -141,8 +141,8 @@ func buildTaskMainCommand(tr *sdpv1alpha1.TaskRun) (command []string, args []str
 
 // isBuildTask reports whether the TaskRun is a Build task (the only type
 // that carries the postflight).
-func isBuildTask(tr *sdpv1alpha1.TaskRun) bool {
-	return tr.Spec.Type == sdpv1alpha1.TaskTypeBuild
+func isBuildTask(tr *sdpv1.TaskRun) bool {
+	return tr.Spec.Type == sdpv1.TaskTypeBuild
 }
 
 // buildPostflightEnvNames lists the env the postflight depends on; the

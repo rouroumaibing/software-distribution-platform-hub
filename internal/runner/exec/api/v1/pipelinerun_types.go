@@ -1,4 +1,4 @@
-package v1alpha1
+package v1
 
 import (
 	"encoding/json"
@@ -358,13 +358,6 @@ type PipelineRunStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
-// +kubebuilder:object:root=true
-// +kubebuilder:subresource:status
-// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
-// +kubebuilder:printcolumn:name="Tenant",type=string,JSONPath=`.spec.tenantID`
-// +kubebuilder:printcolumn:name="Environment",type=string,JSONPath=`.spec.environmentID`
-// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-
 // PipelineRun is the Schema for the pipelineruns API.
 type PipelineRun struct {
 	metav1.TypeMeta   `json:",inline"`
@@ -372,19 +365,6 @@ type PipelineRun struct {
 
 	Spec   PipelineRunSpec   `json:"spec,omitempty"`
 	Status PipelineRunStatus `json:"status,omitempty"`
-}
-
-// +kubebuilder:object:root=true
-
-// PipelineRunList contains a list of PipelineRun.
-type PipelineRunList struct {
-	metav1.TypeMeta `json:",inline"`
-	metav1.ListMeta `json:"metadata,omitempty"`
-	Items           []PipelineRun `json:"items"`
-}
-
-func init() {
-	SchemeBuilder.Register(&PipelineRun{}, &PipelineRunList{})
 }
 
 // ReleaseSourceType selects how a Release task applies its software unit.

@@ -1,10 +1,10 @@
-package v1alpha1
+package v1
 
 import "encoding/json"
 
 // MessageType distinguishes the message shapes exchanged between the hub and
 // an exec Job over the HTTPS callback channel. It lives in the shared
-// api/v1alpha1 package (not in either binary's internal connector) so both
+// api/v1 package (not in either binary's internal connector) so both
 // sides agree on exactly one wire format.
 type MessageType string
 

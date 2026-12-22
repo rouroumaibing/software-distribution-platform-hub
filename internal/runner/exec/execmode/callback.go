@@ -18,7 +18,7 @@ import (
 	"net/http"
 	"time"
 
-	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1alpha1"
+	sdpv1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 // callbackFrame mirrors the hub's executor.CallbackHandler envelope (hub
@@ -35,10 +35,10 @@ type SegmentDoneFrame struct {
 }
 
 type callbackFrame struct {
-	Kind    string                           `json:"kind"` // "status" | "log" | "segment"
-	Status  *sdpv1alpha1.StatusUpdatePayload `json:"status,omitempty"`
-	Log     *sdpv1alpha1.LogChunkPayload     `json:"log,omitempty"`
-	Segment *SegmentDoneFrame                `json:"segment,omitempty"`
+	Kind    string                     `json:"kind"` // "status" | "log" | "segment"
+	Status  *sdpv1.StatusUpdatePayload `json:"status,omitempty"`
+	Log     *sdpv1.LogChunkPayload     `json:"log,omitempty"`
+	Segment *SegmentDoneFrame          `json:"segment,omitempty"`
 }
 
 // CallbackClient reports run progress to the hub over HTTPS. It implements
@@ -80,26 +80,26 @@ func NewCallbackClient(base, runID, token string, caPEM []byte) (*CallbackClient
 // Send delivers one protocol frame. MessageStatusUpdate and MessageLogChunk
 // map onto the callback envelope; any other type has no exec-mode meaning and
 // is dropped with a log line (the exec container runs no agent-op surface).
-func (c *CallbackClient) Send(t sdpv1alpha1.MessageType, payload any) error {
+func (c *CallbackClient) Send(t sdpv1.MessageType, payload any) error {
 	if c == nil {
 		// nil client = frames intentionally discarded (unit tests, fire-drills)
 		return nil
 	}
 	frame := callbackFrame{}
 	switch t {
-	case sdpv1alpha1.MessageStatusUpdate:
-		st, ok := payload.(*sdpv1alpha1.StatusUpdatePayload)
+	case sdpv1.MessageStatusUpdate:
+		st, ok := payload.(*sdpv1.StatusUpdatePayload)
 		if !ok {
 			return fmt.Errorf("execmode: unexpected status payload type %T", payload)
 		}
 		frame.Kind, frame.Status = "status", st
-	case sdpv1alpha1.MessageLogChunk:
-		ch, ok := payload.(*sdpv1alpha1.LogChunkPayload)
+	case sdpv1.MessageLogChunk:
+		ch, ok := payload.(*sdpv1.LogChunkPayload)
 		if !ok {
 			return fmt.Errorf("execmode: unexpected log payload type %T", payload)
 		}
 		frame.Kind, frame.Log = "log", ch
-	case sdpv1alpha1.MessageSegmentDone:
+	case sdpv1.MessageSegmentDone:
 		seg, ok := payload.(*SegmentDoneFrame)
 		if !ok {
 			return fmt.Errorf("execmode: unexpected segment payload type %T", payload)
@@ -114,13 +114,13 @@ func (c *CallbackClient) Send(t sdpv1alpha1.MessageType, payload any) error {
 
 // SendLogChunk satisfies logstream.Sender so TaskRun log tailing plugs in
 // unchanged (controller.connLogSender wraps Send anyway; kept for direct use).
-func (c *CallbackClient) SendLogChunk(p sdpv1alpha1.LogChunkPayload) error {
-	return c.Send(sdpv1alpha1.MessageLogChunk, &p)
+func (c *CallbackClient) SendLogChunk(p sdpv1.LogChunkPayload) error {
+	return c.Send(sdpv1.MessageLogChunk, &p)
 }
 
 // SendSegment reports the end of one hub-enqueued segment.
 func (c *CallbackClient) SendSegment(p SegmentDoneFrame) error {
-	return c.Send(sdpv1alpha1.MessageSegmentDone, &p)
+	return c.Send(sdpv1.MessageSegmentDone, &p)
 }
 
 func (c *CallbackClient) postFrame(frame callbackFrame) error {

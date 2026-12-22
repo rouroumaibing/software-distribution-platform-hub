@@ -9,7 +9,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
-	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1alpha1"
+	sdpv1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 // ---------- mergeReleaseValues: pure merge semantics ----------
@@ -41,7 +41,7 @@ func dig(t *testing.T, doc map[string]any, path ...string) any {
 }
 
 func TestMergeReleaseValues_EnvironmentWinsAndKeepsStructure(t *testing.T) {
-	spec := &sdpv1alpha1.ReleaseSpec{
+	spec := &sdpv1.ReleaseSpec{
 		// template tier: flat dotted paths, helm --set style
 		Values: map[string]string{"image.tag": "1.0", "replicas": "2", "ingress.enabled": "true"},
 		// environment tier: nested, with a list and a typed number
@@ -64,7 +64,7 @@ func TestMergeReleaseValues_EnvironmentWinsAndKeepsStructure(t *testing.T) {
 }
 
 func TestMergeReleaseValues_TemplateDottedPathsBecomeNested(t *testing.T) {
-	doc := unmarshalValues(t, mustMerge(t, &sdpv1alpha1.ReleaseSpec{
+	doc := unmarshalValues(t, mustMerge(t, &sdpv1.ReleaseSpec{
 		Values: map[string]string{"a.b.c": "x", "a.b.d": "y", "top": "z"},
 	}))
 	// Nested layout, not dotted keys.
@@ -86,7 +86,7 @@ func TestMergeReleaseValues_TemplateDottedPathsBecomeNested(t *testing.T) {
 
 func TestMergeReleaseValues_NullRemovesKey(t *testing.T) {
 	// Template sets a key; environment removes it with an explicit null.
-	doc := unmarshalValues(t, mustMerge(t, &sdpv1alpha1.ReleaseSpec{
+	doc := unmarshalValues(t, mustMerge(t, &sdpv1.ReleaseSpec{
 		Values:     map[string]string{"ingress.enabled": "true", "keep": "me"},
 		HelmValues: []byte(`{"ingress":{"enabled":null}}`),
 	}))
@@ -109,7 +109,7 @@ func TestMergeReleaseValues_ScalarCoercionLikeHelmSet(t *testing.T) {
 		"ver":      "1.0.0",      // multi-dot → string
 	}
 	in := map[string]string{"replicas": "3", "ratio": "0.5", "debug": "false", "name": "v1.0", "ver": "1.0.0"}
-	doc := unmarshalValues(t, mustMerge(t, &sdpv1alpha1.ReleaseSpec{Values: in}))
+	doc := unmarshalValues(t, mustMerge(t, &sdpv1.ReleaseSpec{Values: in}))
 	for k, want := range cases {
 		if got := doc[k]; got != want {
 			t.Errorf("%s: want %#v, got %#v", k, want, got)
@@ -117,7 +117,7 @@ func TestMergeReleaseValues_ScalarCoercionLikeHelmSet(t *testing.T) {
 	}
 }
 
-func mustMerge(t *testing.T, spec *sdpv1alpha1.ReleaseSpec) string {
+func mustMerge(t *testing.T, spec *sdpv1.ReleaseSpec) string {
 	t.Helper()
 	out, err := mergeReleaseValues(spec)
 	if err != nil {
@@ -130,22 +130,22 @@ func TestMergeReleaseValues_EmptyAndInvalid(t *testing.T) {
 	if out, err := mergeReleaseValues(nil); err != nil || out != "" {
 		t.Errorf("nil spec → empty, got %q %v", out, err)
 	}
-	if out, err := mergeReleaseValues(&sdpv1alpha1.ReleaseSpec{}); err != nil || out != "" {
+	if out, err := mergeReleaseValues(&sdpv1.ReleaseSpec{}); err != nil || out != "" {
 		t.Errorf("no values → empty (caller omits -f), got %q %v", out, err)
 	}
-	if _, err := mergeReleaseValues(&sdpv1alpha1.ReleaseSpec{HelmValues: []byte(`{not json`)}); err == nil {
+	if _, err := mergeReleaseValues(&sdpv1.ReleaseSpec{HelmValues: []byte(`{not json`)}); err == nil {
 		t.Errorf("invalid HelmValues JSON must fail, not silently deploy without overrides")
 	}
 }
 
 // ---------- releaseContainer: command shape ----------
 
-func chartReleaseTask(values map[string]string, helm []byte) *sdpv1alpha1.TaskRun {
-	return &sdpv1alpha1.TaskRun{Spec: sdpv1alpha1.TaskRunSpec{
-		Type: sdpv1alpha1.TaskTypeRelease, TaskName: "deploy",
-		ReleaseSpec: &sdpv1alpha1.ReleaseSpec{
-			Source: sdpv1alpha1.ReleaseSourceChart,
-			Chart:  &sdpv1alpha1.ChartSource{Name: "demo", RepoURL: "https://charts.example.com", Version: "1.0.0"},
+func chartReleaseTask(values map[string]string, helm []byte) *sdpv1.TaskRun {
+	return &sdpv1.TaskRun{Spec: sdpv1.TaskRunSpec{
+		Type: sdpv1.TaskTypeRelease, TaskName: "deploy",
+		ReleaseSpec: &sdpv1.ReleaseSpec{
+			Source: sdpv1.ReleaseSourceChart,
+			Chart:  &sdpv1.ChartSource{Name: "demo", RepoURL: "https://charts.example.com", Version: "1.0.0"},
 			Values: values, HelmValues: helm,
 		},
 	}}

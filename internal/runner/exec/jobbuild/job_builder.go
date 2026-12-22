@@ -22,7 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1alpha1"
+	sdpv1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 const workspaceMountPath = "/workspace"
@@ -196,7 +196,7 @@ const (
 // controllerutil.SetControllerReference(tr, job, scheme) themselves so
 // garbage collection is wired up — this package only knows about Jobs,
 // not about the TaskRun controller's ownership bookkeeping.
-func (b *JobBuilder) Build(tr *sdpv1alpha1.TaskRun) *batchv1.Job {
+func (b *JobBuilder) Build(tr *sdpv1.TaskRun) *batchv1.Job {
 	var initContainers []corev1.Container
 
 	if tr.Spec.Repo != nil {
@@ -211,7 +211,7 @@ func (b *JobBuilder) Build(tr *sdpv1alpha1.TaskRun) *batchv1.Job {
 	// (non-canary) Release applies its chart/manifest via a Job, exactly
 	// like a Build task — only the container command differs.
 	var main corev1.Container
-	if tr.Spec.Type == sdpv1alpha1.TaskTypeRelease && tr.Spec.RolloutSpec == nil {
+	if tr.Spec.Type == sdpv1.TaskTypeRelease && tr.Spec.RolloutSpec == nil {
 		main = b.releaseContainer(tr)
 	} else {
 		main = b.mainContainer(tr)
@@ -288,9 +288,9 @@ func (b *JobBuilder) Build(tr *sdpv1alpha1.TaskRun) *batchv1.Job {
 // volumes lists the Job-level volumes: the workspace EmptyDir always, plus
 // the kubeconfig Secret for Release tasks (helm / kubectl need the target
 // credential; Build and Test tasks do not).
-func (b *JobBuilder) volumes(tr *sdpv1alpha1.TaskRun, name string) []corev1.Volume {
+func (b *JobBuilder) volumes(tr *sdpv1.TaskRun, name string) []corev1.Volume {
 	vols := []corev1.Volume{{Name: "workspace", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
-	if tr.Spec.Type == sdpv1alpha1.TaskTypeRelease {
+	if tr.Spec.Type == sdpv1.TaskTypeRelease {
 		vols = append(vols, kubeconfigVolume(name))
 	}
 	return vols
@@ -300,7 +300,7 @@ func (b *JobBuilder) volumes(tr *sdpv1alpha1.TaskRun, name string) []corev1.Volu
 // plain taskrun-<TaskRun> name; each retry appends the RetryCount so the
 // rebuilt Job never collides with the previous attempt's Job still going
 // through Terminating.
-func jobName(tr *sdpv1alpha1.TaskRun) string {
+func jobName(tr *sdpv1.TaskRun) string {
 	if tr.Status.RetryCount > 0 {
 		return fmt.Sprintf("taskrun-%s-r%d", tr.Name, tr.Status.RetryCount)
 	}
@@ -311,7 +311,7 @@ func jobName(tr *sdpv1alpha1.TaskRun) string {
 // volume. Private repos: SecretRef names a Secret already present in the
 // target namespace, mounted read-only and referenced via GIT_ASKPASS —
 // the runner never receives raw credentials from the hub over the wire.
-func (b *JobBuilder) checkoutContainer(repo *sdpv1alpha1.RepoSource) corev1.Container {
+func (b *JobBuilder) checkoutContainer(repo *sdpv1.RepoSource) corev1.Container {
 	c := corev1.Container{
 		Name:  "checkout",
 		Image: b.GitImage,
@@ -375,7 +375,7 @@ done
 // consumeContainer downloads every artifact key in Consumes from the object
 // store into the workspace, so the main container can read them as plain
 // local files (G-6: was an echo placeholder).
-func (b *JobBuilder) consumeContainer(tr *sdpv1alpha1.TaskRun) corev1.Container {
+func (b *JobBuilder) consumeContainer(tr *sdpv1.TaskRun) corev1.Container {
 	env := []corev1.EnvVar{
 		{Name: "ARTIFACT_KEYS", Value: joinComma(tr.Spec.Consumes)},
 		{Name: "SDP_ARTIFACT_DIR", Value: workspaceMountPath},
@@ -407,7 +407,7 @@ func (b *JobBuilder) consumeContainer(tr *sdpv1alpha1.TaskRun) corev1.Container 
 // Only shell-safe names are injected; reserved names are skipped so a param
 // can never clobber PATH/HOME or inject loader settings. The hub-side ${KEY}
 // substitution covers arbitrary names.
-func paramsToEnv(params []sdpv1alpha1.Param) []corev1.EnvVar {
+func paramsToEnv(params []sdpv1.Param) []corev1.EnvVar {
 	var env []corev1.EnvVar
 	for _, p := range params {
 		if p.Name == "" || !envNameRe.MatchString(p.Name) || reservedEnv[p.Name] {
@@ -422,7 +422,7 @@ func paramsToEnv(params []sdpv1alpha1.Param) []corev1.EnvVar {
 // with the standard SDP_* env vars injected so build.sh/run.sh/test.sh can
 // read pipeline context without the platform having to template them into
 // the command line.
-func (b *JobBuilder) mainContainer(tr *sdpv1alpha1.TaskRun) corev1.Container {
+func (b *JobBuilder) mainContainer(tr *sdpv1.TaskRun) corev1.Container {
 	var command, args []string
 	if isBuildTask(tr) {
 		// Build tasks run the user script wrapped with the package-contract
@@ -477,7 +477,7 @@ func (b *JobBuilder) mainContainer(tr *sdpv1alpha1.TaskRun) corev1.Container {
 // runner never templates the chart itself — it only forwards the values.
 // `${KEY}` placeholders were already expanded hub-side (G-5); run params are
 // additionally injected as env for shell-level references.
-func (b *JobBuilder) releaseContainer(tr *sdpv1alpha1.TaskRun) corev1.Container {
+func (b *JobBuilder) releaseContainer(tr *sdpv1.TaskRun) corev1.Container {
 	spec := tr.Spec.ReleaseSpec
 	if spec == nil {
 		// Defensive: a Release task must carry a ReleaseSpec. Surface it as a
@@ -502,7 +502,7 @@ func (b *JobBuilder) releaseContainer(tr *sdpv1alpha1.TaskRun) corev1.Container 
 	releaseName := sanitizeReleaseName(tr.Spec.TaskName)
 
 	switch spec.Source {
-	case sdpv1alpha1.ReleaseSourceManifest:
+	case sdpv1.ReleaseSourceManifest:
 		content := ""
 		if spec.Manifest != nil {
 			content = spec.Manifest.Content

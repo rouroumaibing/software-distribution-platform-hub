@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1alpha1"
+	sdpv1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 // vmExec runs a pipeline DAG against a vm target: per task it generates a
@@ -83,7 +83,7 @@ func (v *vmExec) run(ctx context.Context) (bool, error) {
 			paused = gatePaused
 			break
 		}
-		serial := len(batch) > 1 && batch[0].ExecutionMode == sdpv1alpha1.ExecutionModeSerial
+		serial := len(batch) > 1 && batch[0].ExecutionMode == sdpv1.ExecutionModeSerial
 		var wg sync.WaitGroup
 		for _, task := range batch {
 			if summary.failedUpstream(task.DependsOn) {
@@ -95,7 +95,7 @@ func (v *vmExec) run(ctx context.Context) (bool, error) {
 				continue
 			}
 			wg.Add(1)
-			go func(task sdpv1alpha1.PipelineTaskSpec) {
+			go func(task sdpv1.PipelineTaskSpec) {
 				defer wg.Done()
 				v.execTask(ctx, task)
 			}(task)
@@ -105,22 +105,22 @@ func (v *vmExec) run(ctx context.Context) (bool, error) {
 		}
 	}
 
-	phase := sdpv1alpha1.PipelineRunSucceeded
+	phase := sdpv1.PipelineRunSucceeded
 	msg := "run complete"
 	if v.summary.failedAny() {
-		phase = sdpv1alpha1.PipelineRunFailed
+		phase = sdpv1.PipelineRunFailed
 		msg = "segment failed"
 	} else if paused {
-		phase = sdpv1alpha1.PipelineRunRunning
+		phase = sdpv1.PipelineRunRunning
 		msg = "paused at approval gate"
 	}
-	return paused, v.cb.Send(sdpv1alpha1.MessageStatusUpdate, v.summary.statusFrame(p, phase, msg))
+	return paused, v.cb.Send(sdpv1.MessageStatusUpdate, v.summary.statusFrame(p, phase, msg))
 }
 
 // execTask runs one task's script over ssh and records the verdict. A
 // non-zero exit (or execution error) marks the task failed — the exit code
 // travels in the message so the hub's lastError carries it (design §6 gate 2).
-func (v *vmExec) execTask(ctx context.Context, task sdpv1alpha1.PipelineTaskSpec) {
+func (v *vmExec) execTask(ctx context.Context, task sdpv1.PipelineTaskSpec) {
 	host := v.material.SSHHosts[0]
 	summary := v.summary
 	script, err := v.buildScript(task)
@@ -165,8 +165,8 @@ func (v *vmExec) execTask(ctx context.Context, task sdpv1alpha1.PipelineTaskSpec
 // the task workdir first); Command/Args run directly. Approval gates are
 // hub-owned and have no vm form — failing explicitly if one ever reaches the
 // script builder (nextReady normally pauses the segment before this point).
-func (v *vmExec) buildScript(task sdpv1alpha1.PipelineTaskSpec) (string, error) {
-	if task.Type == sdpv1alpha1.TaskTypeApproval {
+func (v *vmExec) buildScript(task sdpv1.PipelineTaskSpec) (string, error) {
+	if task.Type == sdpv1.TaskTypeApproval {
 		return "", fmt.Errorf("approval tasks have no vm execution form (hub-owned gate); pipeline %q uses an Approval stage on a vm target",
 			v.material.Payload.Name)
 	}
@@ -209,17 +209,17 @@ func (v *vmExec) buildScript(task sdpv1alpha1.PipelineTaskSpec) (string, error) 
 	return "", fmt.Errorf("task %q carries neither command nor scriptPath — nothing to execute on the vm target", task.Name)
 }
 
-func (v *vmExec) report(frame *sdpv1alpha1.StatusUpdatePayload) {
-	if err := v.cb.Send(sdpv1alpha1.MessageStatusUpdate, frame); err != nil {
+func (v *vmExec) report(frame *sdpv1.StatusUpdatePayload) {
+	if err := v.cb.Send(sdpv1.MessageStatusUpdate, frame); err != nil {
 		log.Printf("execmode: vm report failed (continuing): %v", err)
 	}
 }
 
-func (v *vmExec) phaseFor(summary *runSummary) sdpv1alpha1.PipelineRunPhase {
+func (v *vmExec) phaseFor(summary *runSummary) sdpv1.PipelineRunPhase {
 	if summary.failedAny() {
-		return sdpv1alpha1.PipelineRunFailed
+		return sdpv1.PipelineRunFailed
 	}
-	return sdpv1alpha1.PipelineRunRunning
+	return sdpv1.PipelineRunRunning
 }
 
 // streamToChunks splits one output stream into log chunk frames (same soft
@@ -246,8 +246,8 @@ func streamToChunks(wg *sync.WaitGroup, r io.Reader, stream, task string, m *con
 	}
 }
 
-func chunkFrame(m *connMaterial, task, stream string, b []byte) sdpv1alpha1.LogChunkPayload {
-	return sdpv1alpha1.LogChunkPayload{
+func chunkFrame(m *connMaterial, task, stream string, b []byte) sdpv1.LogChunkPayload {
+	return sdpv1.LogChunkPayload{
 		TargetID:        m.Payload.RunID, // hub overwrites identity from the token's run
 		PipelineRunName: m.Payload.Name,
 		TaskName:        task,
@@ -264,7 +264,7 @@ func shellQuote(s string) string {
 
 type runSummary struct {
 	mu      sync.Mutex
-	state   map[string]sdpv1alpha1.TaskRunPhase
+	state   map[string]sdpv1.TaskRunPhase
 	message map[string]string
 	// dispatchJobID is the segment identity (SDP_DISPATCH_JOB_ID). Stamped on
 	// every status frame so the hub can discard frames from a superseded
@@ -275,21 +275,21 @@ type runSummary struct {
 // newTaskSummary seeds every task Pending except names in resumeFrom, which
 // the hub has already marked Succeeded in an earlier segment. Those tasks are
 // reported back as Succeeded but never executed again.
-func newTaskSummary(tasks []sdpv1alpha1.PipelineTaskSpec, resumeFrom ...string) *runSummary {
+func newTaskSummary(tasks []sdpv1.PipelineTaskSpec, resumeFrom ...string) *runSummary {
 	done := map[string]bool{}
 	for _, name := range resumeFrom {
 		done[name] = true
 	}
 	s := &runSummary{
-		state:         map[string]sdpv1alpha1.TaskRunPhase{},
+		state:         map[string]sdpv1.TaskRunPhase{},
 		message:       map[string]string{},
 		dispatchJobID: os.Getenv("SDP_DISPATCH_JOB_ID"),
 	}
 	for _, t := range tasks {
 		if done[t.Name] {
-			s.state[t.Name] = sdpv1alpha1.TaskRunSucceeded
+			s.state[t.Name] = sdpv1.TaskRunSucceeded
 		} else {
-			s.state[t.Name] = sdpv1alpha1.TaskRunPending
+			s.state[t.Name] = sdpv1.TaskRunPending
 		}
 	}
 	return s
@@ -298,7 +298,7 @@ func newTaskSummary(tasks []sdpv1alpha1.PipelineTaskSpec, resumeFrom ...string) 
 func (s *runSummary) succeed(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.state[name] = sdpv1alpha1.TaskRunSucceeded
+	s.state[name] = sdpv1.TaskRunSucceeded
 }
 
 // markRunning moves a task from Pending to Running so the next status frame
@@ -307,16 +307,16 @@ func (s *runSummary) succeed(name string) {
 func (s *runSummary) markRunning(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state[name] == sdpv1alpha1.TaskRunPending {
-		s.state[name] = sdpv1alpha1.TaskRunRunning
+	if s.state[name] == sdpv1.TaskRunPending {
+		s.state[name] = sdpv1.TaskRunRunning
 	}
 }
 
 func (s *runSummary) failIfPending(name, msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state[name] == sdpv1alpha1.TaskRunPending || s.state[name] == sdpv1alpha1.TaskRunRunning {
-		s.state[name] = sdpv1alpha1.TaskRunFailed
+	if s.state[name] == sdpv1.TaskRunPending || s.state[name] == sdpv1.TaskRunRunning {
+		s.state[name] = sdpv1.TaskRunFailed
 		s.message[name] = msg
 	}
 }
@@ -325,7 +325,7 @@ func (s *runSummary) failedUpstream(deps []string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range deps {
-		if s.state[d] == sdpv1alpha1.TaskRunFailed {
+		if s.state[d] == sdpv1.TaskRunFailed {
 			return true
 		}
 	}
@@ -336,7 +336,7 @@ func (s *runSummary) failedAny() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, ph := range s.state {
-		if ph == sdpv1alpha1.TaskRunFailed {
+		if ph == sdpv1.TaskRunFailed {
 			return true
 		}
 	}
@@ -354,36 +354,36 @@ func (s *runSummary) messageFor(name string) string {
 // tasks are never executed by a segment: when one becomes the frontier the
 // segment pauses (hub owns the gate). An error signals a pending task whose
 // upstream has already failed (dead branch).
-func nextReady(tasks []sdpv1alpha1.PipelineTaskSpec, s *runSummary) ([]sdpv1alpha1.PipelineTaskSpec, bool, error) {
+func nextReady(tasks []sdpv1.PipelineTaskSpec, s *runSummary) ([]sdpv1.PipelineTaskSpec, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var ready []sdpv1alpha1.PipelineTaskSpec
+	var ready []sdpv1.PipelineTaskSpec
 	var deadEnd error
 	paused := false
 	for _, t := range tasks {
 		ph := s.state[t.Name]
-		if ph != sdpv1alpha1.TaskRunPending {
+		if ph != sdpv1.TaskRunPending {
 			continue
 		}
 		blocked := false
 		for _, d := range t.DependsOn {
 			switch s.state[d] {
-			case sdpv1alpha1.TaskRunFailed:
+			case sdpv1.TaskRunFailed:
 				deadEnd = fmt.Errorf("task %q depends on failed %q", t.Name, d)
 				blocked = true
-			case sdpv1alpha1.TaskRunPending, sdpv1alpha1.TaskRunRunning:
+			case sdpv1.TaskRunPending, sdpv1.TaskRunRunning:
 				blocked = true
 			}
 		}
 		if blocked {
 			continue
 		}
-		if t.Type == sdpv1alpha1.TaskTypeApproval {
+		if t.Type == sdpv1.TaskTypeApproval {
 			paused = true
 			continue
 		}
 		if deadEnd == nil {
-			s.state[t.Name] = sdpv1alpha1.TaskRunRunning
+			s.state[t.Name] = sdpv1.TaskRunRunning
 			ready = append(ready, t)
 		}
 	}
@@ -393,18 +393,18 @@ func nextReady(tasks []sdpv1alpha1.PipelineTaskSpec, s *runSummary) ([]sdpv1alph
 	return ready, paused, nil
 }
 
-func (s *runSummary) statusFrame(p sdpv1alpha1.ApplyPipelineRunPayload, phase sdpv1alpha1.PipelineRunPhase, msg string) *sdpv1alpha1.StatusUpdatePayload {
+func (s *runSummary) statusFrame(p sdpv1.ApplyPipelineRunPayload, phase sdpv1.PipelineRunPhase, msg string) *sdpv1.StatusUpdatePayload {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tasks := make([]sdpv1alpha1.TaskRunStatusSummary, 0, len(p.Spec.Tasks))
+	tasks := make([]sdpv1.TaskRunStatusSummary, 0, len(p.Spec.Tasks))
 	for _, t := range p.Spec.Tasks {
-		tasks = append(tasks, sdpv1alpha1.TaskRunStatusSummary{
+		tasks = append(tasks, sdpv1.TaskRunStatusSummary{
 			Name:    t.Name,
 			Phase:   s.state[t.Name],
 			Message: s.message[t.Name],
 		})
 	}
-	return &sdpv1alpha1.StatusUpdatePayload{
+	return &sdpv1.StatusUpdatePayload{
 		TargetID:             p.RunID, // hub overwrites identity from the token's run
 		PipelineRunName:      p.Name,
 		PipelineRunNamespace: p.Namespace,

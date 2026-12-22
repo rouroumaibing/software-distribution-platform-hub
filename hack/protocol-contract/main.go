@@ -1,9 +1,9 @@
 // Command protocol-contract checks that the hub-side runner snapshot is
 // a faithful projection of the in-repo exec wire types
-// (internal/runner/exec/api/v1alpha1, migrated from the runner repo in
+// (internal/runner/exec/api/v1, migrated from the runner repo in
 // issue #38).
 //
-// Source of truth: runner api/v1alpha1. The hub replica intentionally carries
+// Source of truth: runner api/v1. The hub replica intentionally carries
 // only wire-facing types; types present only in the runner (CRDs, status
 // wrappers, etc.) are ignored. For every type that exists on both sides this
 // tool compares struct fields (name, Go type, JSON tag) and string-enum
@@ -39,7 +39,7 @@ import (
 	"strings"
 )
 
-// runnerOnlyFields: present in runner api/v1alpha1 but intentionally absent
+// runnerOnlyFields: present in runner api/v1 but intentionally absent
 // from the hub snapshot. The runner fills these from other wire payload
 // values, so the hub never needs to serialize them.
 var runnerOnlyFields = map[string]map[string]string{
@@ -54,7 +54,7 @@ var runnerOnlyFields = map[string]map[string]string{
 }
 
 // hubOnlyConstants: present in the hub snapshot but intentionally absent from
-// runner api/v1alpha1. Hub-internal states that never cross the wire.
+// runner api/v1. Hub-internal states that never cross the wire.
 var hubOnlyConstants = map[string]map[string]string{
 	"PipelineRunPhase": {
 		"PendingQueue": "O-41 concurrency queue state; promoted to Pending before delivery, runner never sees it",
@@ -199,9 +199,9 @@ func sortedKeys[V any](m map[string]V) []string {
 }
 
 func main() {
-	// issue #38: 协议真源已迁入本仓（internal/runner/exec/api/v1alpha1，exec 闭包迁移），
+	// issue #38: 协议真源已迁入本仓（internal/runner/exec/api/v1，exec 闭包迁移），
 	// 对账由跨仓降级为仓内 —— 不再有 pin / checkout 时序窗口。
-	runnerDir := flag.String("truth", "internal/runner/exec/api/v1alpha1", "in-repo wire-type source dir")
+	runnerDir := flag.String("truth", "internal/runner/exec/api/v1", "in-repo wire-type source dir")
 	flag.Parse()
 
 	hubDir := "internal/runner/hub"
@@ -225,7 +225,7 @@ func main() {
 		h := hubTypes[name]
 		r, ok := runnerTypes[name]
 		if !ok {
-			problems = append(problems, fmt.Sprintf("%s: missing in runner api/v1alpha1", name))
+			problems = append(problems, fmt.Sprintf("%s: missing in runner api/v1", name))
 			continue
 		}
 		if h.Kind != r.Kind {
@@ -287,8 +287,8 @@ func main() {
 		for _, p := range problems {
 			fmt.Fprintln(os.Stderr, "  -", p)
 		}
-		fmt.Fprintln(os.Stderr, "exec api/v1alpha1 is the source of truth; mirror changes into internal/runner/hub")
+		fmt.Fprintln(os.Stderr, "exec api/v1 is the source of truth; mirror changes into internal/runner/hub")
 		os.Exit(1)
 	}
-	fmt.Printf("protocol contract PASS (%d wire types match runner api/v1alpha1)\n", len(hubTypes))
+	fmt.Printf("protocol contract PASS (%d wire types match runner api/v1)\n", len(hubTypes))
 }

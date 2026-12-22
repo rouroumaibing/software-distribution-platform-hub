@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1alpha1"
+	sdpv1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
@@ -24,11 +24,11 @@ func TestMainContainerInjectsRunIDAndBaseURL(t *testing.T) {
 	b := NewJobBuilder()
 	b.HubBaseURL = "https://hub.sdp-workflow.svc:8080"
 
-	tr := &sdpv1alpha1.TaskRun{
-		Spec: sdpv1alpha1.TaskRunSpec{
+	tr := &sdpv1.TaskRun{
+		Spec: sdpv1.TaskRunSpec{
 			PipelineRunRef: "pr-1",
 			TaskName:       "build",
-			Type:           sdpv1alpha1.TaskTypeBuild,
+			Type:           sdpv1.TaskTypeBuild,
 			Image:          "builder:1",
 			HubRunID:       "0198a7b6-cd12-7456-9abc-def012345678",
 		},
@@ -49,11 +49,11 @@ func TestMainContainerInjectsRunIDAndBaseURL(t *testing.T) {
 // consume 两个容器；hub 未装配（空 HubRunToken）时不注入空值。
 func TestRunTokenInjectedIntoJobContainers(t *testing.T) {
 	b := NewJobBuilder()
-	tr := &sdpv1alpha1.TaskRun{
-		Spec: sdpv1alpha1.TaskRunSpec{
+	tr := &sdpv1.TaskRun{
+		Spec: sdpv1.TaskRunSpec{
 			PipelineRunRef: "pr-1",
 			TaskName:       "build",
-			Type:           sdpv1alpha1.TaskTypeBuild,
+			Type:           sdpv1.TaskTypeBuild,
 			Image:          "builder:1",
 			HubRunID:       "run-id",
 			HubRunToken:    "sdp_run_eyJhbGciOiJIUzI1NiJ9.f.sig",
@@ -91,8 +91,8 @@ func TestRunTokenInjectedIntoJobContainers(t *testing.T) {
 
 	// hub 未装配 token：main 与 consume 都不得出现空 SDP_RUN_TOKEN。
 	bare := NewJobBuilder()
-	bareEnv := envOf(bare.Build(&sdpv1alpha1.TaskRun{Spec: sdpv1alpha1.TaskRunSpec{
-		PipelineRunRef: "pr-1", TaskName: "build", Type: sdpv1alpha1.TaskTypeBuild,
+	bareEnv := envOf(bare.Build(&sdpv1.TaskRun{Spec: sdpv1.TaskRunSpec{
+		PipelineRunRef: "pr-1", TaskName: "build", Type: sdpv1.TaskTypeBuild,
 		Image: "builder:1", HubRunID: "run-id",
 		Consumes: []string{"artifacts/ab/app.tar.gz"},
 	}}).Spec.Template.Spec.Containers[0])
@@ -106,11 +106,11 @@ func TestRunTokenInjectedIntoJobContainers(t *testing.T) {
 // 响应级弃用信号（W）与 census 退出码门兜住。
 func TestHubTokenRetiredFromJobContainers(t *testing.T) {
 	b := NewJobBuilder()
-	tr := &sdpv1alpha1.TaskRun{
-		Spec: sdpv1alpha1.TaskRunSpec{
+	tr := &sdpv1.TaskRun{
+		Spec: sdpv1.TaskRunSpec{
 			PipelineRunRef: "pr-1",
 			TaskName:       "build",
-			Type:           sdpv1alpha1.TaskTypeBuild,
+			Type:           sdpv1.TaskTypeBuild,
 			Image:          "builder:1",
 			HubRunID:       "run-id",
 			Consumes:       []string{"artifacts/ab/app.tar.gz"},
@@ -130,11 +130,11 @@ func TestHubTokenRetiredFromJobContainers(t *testing.T) {
 // 不绑定当前 run 的归属解析）。
 func TestConsumeContainerKeepsStorageURLDownload(t *testing.T) {
 	b := NewJobBuilder()
-	tr := &sdpv1alpha1.TaskRun{
-		Spec: sdpv1alpha1.TaskRunSpec{
+	tr := &sdpv1.TaskRun{
+		Spec: sdpv1.TaskRunSpec{
 			PipelineRunRef: "pr-1",
 			TaskName:       "package",
-			Type:           sdpv1alpha1.TaskTypeBuild,
+			Type:           sdpv1.TaskTypeBuild,
 			Image:          "builder:1",
 			HubRunID:       "run-id",
 			Consumes:       []string{"artifacts/ab/app.tar.gz"},
@@ -159,11 +159,11 @@ func TestConsumeContainerKeepsStorageURLDownload(t *testing.T) {
 func TestNonPrivilegedTaskHardenedByDefault(t *testing.T) {
 	b := NewJobBuilder()
 	b.DefaultTaskResources = executorDefaultsForTest()
-	tr := &sdpv1alpha1.TaskRun{
-		Spec: sdpv1alpha1.TaskRunSpec{
+	tr := &sdpv1.TaskRun{
+		Spec: sdpv1.TaskRunSpec{
 			PipelineRunRef: "pr-1",
 			TaskName:       "build",
-			Type:           sdpv1alpha1.TaskTypeBuild,
+			Type:           sdpv1.TaskTypeBuild,
 			Image:          "builder:1",
 		},
 	}
@@ -210,11 +210,11 @@ func TestNonPrivilegedTaskHardenedByDefault(t *testing.T) {
 // 加固默认值不得叠加成矛盾规格。
 func TestPrivilegedTaskKeepsPrivilegedContext(t *testing.T) {
 	b := NewJobBuilder()
-	tr := &sdpv1alpha1.TaskRun{
-		Spec: sdpv1alpha1.TaskRunSpec{
+	tr := &sdpv1.TaskRun{
+		Spec: sdpv1.TaskRunSpec{
 			PipelineRunRef: "pr-1",
 			TaskName:       "build-image",
-			Type:           sdpv1alpha1.TaskTypeBuild,
+			Type:           sdpv1.TaskTypeBuild,
 			Image:          "dind:1",
 			Privileged:     true,
 		},
@@ -233,11 +233,11 @@ func TestPrivilegedTaskKeepsPrivilegedContext(t *testing.T) {
 func TestHardeningOffPreservesLegacyBehavior(t *testing.T) {
 	b := NewJobBuilder()
 	b.HardenTaskContainers = false
-	tr := &sdpv1alpha1.TaskRun{
-		Spec: sdpv1alpha1.TaskRunSpec{
+	tr := &sdpv1.TaskRun{
+		Spec: sdpv1.TaskRunSpec{
 			PipelineRunRef: "pr-1",
 			TaskName:       "build",
-			Type:           sdpv1alpha1.TaskTypeBuild,
+			Type:           sdpv1.TaskTypeBuild,
 			Image:          "builder:1",
 		},
 	}
@@ -251,11 +251,11 @@ func TestHardeningOffPreservesLegacyBehavior(t *testing.T) {
 func TestSpecResourcesWinOverDefaults(t *testing.T) {
 	b := NewJobBuilder()
 	b.DefaultTaskResources = executorDefaultsForTest()
-	tr := &sdpv1alpha1.TaskRun{
-		Spec: sdpv1alpha1.TaskRunSpec{
+	tr := &sdpv1.TaskRun{
+		Spec: sdpv1.TaskRunSpec{
 			PipelineRunRef: "pr-1",
 			TaskName:       "build",
-			Type:           sdpv1alpha1.TaskTypeBuild,
+			Type:           sdpv1.TaskTypeBuild,
 			Image:          "builder:1",
 			Resources: corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{

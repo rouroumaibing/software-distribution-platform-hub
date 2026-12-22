@@ -5,7 +5,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1alpha1"
+	sdpv1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 func kubeconfigEnv(c corev1.Container) (string, bool) {
@@ -70,11 +70,11 @@ func TestReleaseJob_MountsKubeconfigAndSetsNoServiceAccount(t *testing.T) {
 // The manifest branch runs kubectl; it needs the same kubeconfig mount.
 func TestReleaseJob_ManifestBranchMountsKubeconfig(t *testing.T) {
 	b := NewJobBuilder()
-	tr := &sdpv1alpha1.TaskRun{Spec: sdpv1alpha1.TaskRunSpec{
-		Type:        sdpv1alpha1.TaskTypeRelease,
+	tr := &sdpv1.TaskRun{Spec: sdpv1.TaskRunSpec{
+		Type:        sdpv1.TaskTypeRelease,
 		TaskName:    "apply",
 		Namespace:   "shop",
-		ReleaseSpec: &sdpv1alpha1.ReleaseSpec{Source: sdpv1alpha1.ReleaseSourceManifest},
+		ReleaseSpec: &sdpv1.ReleaseSpec{Source: sdpv1.ReleaseSourceManifest},
 	}}
 	c := b.releaseContainer(tr)
 	if v, ok := kubeconfigEnv(c); !ok || v == "" {
@@ -89,8 +89,8 @@ func TestReleaseJob_ManifestBranchMountsKubeconfig(t *testing.T) {
 // there would widen its exposure for nothing.
 func TestNonReleaseJob_HasNoKubeconfig(t *testing.T) {
 	b := NewJobBuilder()
-	tr := &sdpv1alpha1.TaskRun{Spec: sdpv1alpha1.TaskRunSpec{
-		Type:      sdpv1alpha1.TaskTypeBuild,
+	tr := &sdpv1.TaskRun{Spec: sdpv1.TaskRunSpec{
+		Type:      sdpv1.TaskTypeBuild,
 		TaskName:  "build",
 		Namespace: "shop",
 		Image:     "golang:1.27",

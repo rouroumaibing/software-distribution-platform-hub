@@ -3,7 +3,7 @@
 ## 事实源与契约（硬性）
 
 - hub 编译自包含：本仓 `go.mod` 无 replace。wire 协议类型经 `internal/runner/hub/` 快照引入，**该目录是派生副本，不是第二真源**。
-- 协议真源 = 本仓 `internal/runner/exec/api/v1alpha1`（exec 闭包，issue #38 迁入）；快照一致性规则见 `internal/runner/hub/doc.go` 与 docs 仓 `shared/ADR-dispatch-durable-queue.md` §10。改协议先改真源，再原样镜像 JSON tag / 常量值到 `internal/runner/hub/`；兼容策略只增不改，枚举字符串值持久化在 DB 中不可变。
+- 协议真源 = 本仓 `internal/runner/exec/api/v1`（exec 闭包，issue #38 迁入）；快照一致性规则见 `internal/runner/hub/doc.go` 与 docs 仓 `shared/ADR-dispatch-durable-queue.md` §10。改协议先改真源，再原样镜像 JSON tag / 常量值到 `internal/runner/hub/`；兼容策略只增不改，枚举字符串值持久化在 DB 中不可变。
 - 快照与真源的对账由 `go run ./hack/protocol-contract` 执行（仓内检查，无 pin/checkout）。
 - `swagger/{docs.go,swagger.json,swagger.yaml}` 由源码注解生成且已入库（`cmd/hub/main.go` 空白导入，编译必需）。改 handler 注解后必须跑 `make swagger-sync` 并提交生成物；不要手改生成物。
 - swagger 注解的类型引用只能用短包名（如 `service.X`），别名或完整 path 解析不到，类型名须跨 service 包唯一。

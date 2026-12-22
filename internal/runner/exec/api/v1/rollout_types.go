@@ -1,4 +1,4 @@
-package v1alpha1
+package v1
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -172,13 +172,6 @@ type RolloutStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
-// +kubebuilder:object:root=true
-// +kubebuilder:subresource:status
-// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
-// +kubebuilder:printcolumn:name="Weight",type=integer,JSONPath=`.status.currentWeight`
-// +kubebuilder:printcolumn:name="Workload",type=string,JSONPath=`.spec.workloadRef`
-// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-
 // Rollout is the Schema for the rollouts API.
 type Rollout struct {
 	metav1.TypeMeta   `json:",inline"`
@@ -186,19 +179,6 @@ type Rollout struct {
 
 	Spec   RolloutSpec   `json:"spec,omitempty"`
 	Status RolloutStatus `json:"status,omitempty"`
-}
-
-// +kubebuilder:object:root=true
-
-// RolloutList contains a list of Rollout.
-type RolloutList struct {
-	metav1.TypeMeta `json:",inline"`
-	metav1.ListMeta `json:"metadata,omitempty"`
-	Items           []Rollout `json:"items"`
-}
-
-func init() {
-	SchemeBuilder.Register(&Rollout{}, &RolloutList{})
 }
 
 // Rollout control annotations are the legacy encoding of operator intents.

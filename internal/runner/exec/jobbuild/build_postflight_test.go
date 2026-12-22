@@ -10,14 +10,14 @@ import (
 	"strings"
 	"testing"
 
-	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1alpha1"
+	sdpv1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 // ---------- Go 层：包装边界 ----------
 
 func TestBuildTask_CommandIsWrappedWithPostflight(t *testing.T) {
-	tr := &sdpv1alpha1.TaskRun{Spec: sdpv1alpha1.TaskRunSpec{
-		Type: sdpv1alpha1.TaskTypeBuild, ScriptPath: "build/nginx/build.sh", ScriptArgs: []string{"v1.2.3"},
+	tr := &sdpv1.TaskRun{Spec: sdpv1.TaskRunSpec{
+		Type: sdpv1.TaskTypeBuild, ScriptPath: "build/nginx/build.sh", ScriptArgs: []string{"v1.2.3"},
 	}}
 	b := NewJobBuilder()
 	b.HubBaseURL = "https://hub"
@@ -48,8 +48,8 @@ func TestBuildTask_CommandIsWrappedWithPostflight(t *testing.T) {
 }
 
 func TestNonBuildTask_CommandIsNotWrapped(t *testing.T) {
-	tr := &sdpv1alpha1.TaskRun{Spec: sdpv1alpha1.TaskRunSpec{
-		Type: sdpv1alpha1.TaskTypeTest, ScriptPath: "test.sh",
+	tr := &sdpv1.TaskRun{Spec: sdpv1.TaskRunSpec{
+		Type: sdpv1.TaskTypeTest, ScriptPath: "test.sh",
 	}}
 	main := NewJobBuilder().mainContainer(tr)
 	if len(main.Command) != 2 || main.Command[0] != "sh" || main.Command[1] != "test.sh" {
@@ -66,8 +66,8 @@ func TestShellQuoteJoin_SingleQuotesEverything(t *testing.T) {
 }
 
 func TestBuildTask_PostflightEnvPresent(t *testing.T) {
-	tr := &sdpv1alpha1.TaskRun{Spec: sdpv1alpha1.TaskRunSpec{
-		Type: sdpv1alpha1.TaskTypeBuild, Image: "x", HubRunID: "r1", HubRunToken: "t1",
+	tr := &sdpv1.TaskRun{Spec: sdpv1.TaskRunSpec{
+		Type: sdpv1.TaskTypeBuild, Image: "x", HubRunID: "r1", HubRunToken: "t1",
 	}}
 	b := NewJobBuilder()
 	b.HubBaseURL = "https://hub"

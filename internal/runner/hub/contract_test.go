@@ -13,7 +13,7 @@ import (
 // roundTrip decodes a runner-produced JSON sample into a hub-side runner
 // type and re-encodes it, asserting the wire form is byte-equivalent (modulo
 // whitespace). This proves the hub copy is a faithful projection of runner's
-// api/v1alpha1: any missing field, extra field, or divergent JSON tag breaks
+// api/v1: any missing field, extra field, or divergent JSON tag breaks
 // the equality check. DisallowUnknownFields makes the decode fail loudly if
 // runner ever adds a field the hub copy lacks.
 func roundTrip(t *testing.T, file string, v any) {

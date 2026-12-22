@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1alpha1"
+	sdpv1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 // fakeSSHRunner records script executions per task and returns canned codes.
@@ -46,13 +46,13 @@ func scriptTaskName(script string) string {
 	return ""
 }
 
-func vmFixture(tasks []sdpv1alpha1.PipelineTaskSpec, resumeFrom ...string) (*vmExec, *fakeSSHRunner) {
+func vmFixture(tasks []sdpv1.PipelineTaskSpec, resumeFrom ...string) (*vmExec, *fakeSSHRunner) {
 	m := &connMaterial{
-		Payload: sdpv1alpha1.ApplyPipelineRunPayload{
+		Payload: sdpv1.ApplyPipelineRunPayload{
 			Name:       "pr-1",
 			RunID:      "run-1",
 			ResumeFrom: resumeFrom,
-			Spec:       sdpv1alpha1.PipelineRunSpec{Tasks: tasks},
+			Spec:       sdpv1.PipelineRunSpec{Tasks: tasks},
 		},
 		SSHHosts: []SSHHost{{Host: "10.0.0.5", Port: 22, User: "root"}},
 	}
@@ -69,97 +69,97 @@ func lastScript(v *vmExec, task string) string {
 }
 
 func TestVM_ExitCodeZeroSucceeds(t *testing.T) {
-	v, fake := vmFixture([]sdpv1alpha1.PipelineTaskSpec{
-		{Name: "build", Type: sdpv1alpha1.TaskTypeBuild, Command: []string{"make", "all"}},
+	v, fake := vmFixture([]sdpv1.PipelineTaskSpec{
+		{Name: "build", Type: sdpv1.TaskTypeBuild, Command: []string{"make", "all"}},
 	})
 	_, err := v.run(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, []string{"build"}, fake.calls)
-	require.Equal(t, sdpv1alpha1.TaskRunSucceeded, summaryPhase(v, "build"))
+	require.Equal(t, sdpv1.TaskRunSucceeded, summaryPhase(v, "build"))
 }
 
 func TestVM_NonZeroExitFailsWithCode(t *testing.T) {
-	v, fake := vmFixture([]sdpv1alpha1.PipelineTaskSpec{
-		{Name: "test", Type: sdpv1alpha1.TaskTypeTest, Command: []string{"make", "test"}},
+	v, fake := vmFixture([]sdpv1.PipelineTaskSpec{
+		{Name: "test", Type: sdpv1.TaskTypeTest, Command: []string{"make", "test"}},
 	})
 	fake.codes["test"] = 2 // design §6 gate 2: exit 2 -> failed, code in message
 	_, err := v.run(context.Background())
 	require.NoError(t, err)
 	ph, msg := summaryPhaseMessage(v, "test")
-	require.Equal(t, sdpv1alpha1.TaskRunFailed, ph)
+	require.Equal(t, sdpv1.TaskRunFailed, ph)
 	require.Contains(t, msg, "2")
 }
 
 func TestVM_DependencyOrderAndFailureSkip(t *testing.T) {
-	v, fake := vmFixture([]sdpv1alpha1.PipelineTaskSpec{
-		{Name: "build", Type: sdpv1alpha1.TaskTypeBuild, Command: []string{"make"}},
-		{Name: "deploy", Type: sdpv1alpha1.TaskTypeRelease, DependsOn: []string{"build"}, Command: []string{"deploy"}},
-		{Name: "smoke", Type: sdpv1alpha1.TaskTypeTest, DependsOn: []string{"deploy"}, Command: []string{"smoke"}},
+	v, fake := vmFixture([]sdpv1.PipelineTaskSpec{
+		{Name: "build", Type: sdpv1.TaskTypeBuild, Command: []string{"make"}},
+		{Name: "deploy", Type: sdpv1.TaskTypeRelease, DependsOn: []string{"build"}, Command: []string{"deploy"}},
+		{Name: "smoke", Type: sdpv1.TaskTypeTest, DependsOn: []string{"deploy"}, Command: []string{"smoke"}},
 	})
 	fake.codes["build"] = 1 // build fails -> deploy/smoke must never reach ssh
 	_, err := v.run(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, []string{"build"}, fake.calls)
-	require.Equal(t, sdpv1alpha1.TaskRunFailed, summaryPhase(v, "deploy"))
-	require.Equal(t, sdpv1alpha1.TaskRunFailed, summaryPhase(v, "smoke"))
+	require.Equal(t, sdpv1.TaskRunFailed, summaryPhase(v, "deploy"))
+	require.Equal(t, sdpv1.TaskRunFailed, summaryPhase(v, "smoke"))
 }
 
 // markRunning reports a task as in flight once its Job exists. It must not
 // resurrect a task that already reached a terminal phase (a rerun's stale
 // Pending is the only state it moves).
 func TestRunSummary_MarkRunningMovesOnlyPending(t *testing.T) {
-	s := newTaskSummary([]sdpv1alpha1.PipelineTaskSpec{{Name: "a"}, {Name: "b"}, {Name: "c"}})
+	s := newTaskSummary([]sdpv1.PipelineTaskSpec{{Name: "a"}, {Name: "b"}, {Name: "c"}})
 	s.failIfPending("b", "boom")
 	s.succeed("c")
 	s.markRunning("a")
 	s.markRunning("b")
 	s.markRunning("c")
-	require.Equal(t, sdpv1alpha1.TaskRunRunning, s.state["a"])
-	require.Equal(t, sdpv1alpha1.TaskRunFailed, s.state["b"])
-	require.Equal(t, sdpv1alpha1.TaskRunSucceeded, s.state["c"])
+	require.Equal(t, sdpv1.TaskRunRunning, s.state["a"])
+	require.Equal(t, sdpv1.TaskRunFailed, s.state["b"])
+	require.Equal(t, sdpv1.TaskRunSucceeded, s.state["c"])
 }
 
 func TestVM_ApprovalGatePausesSegment(t *testing.T) {
-	v, fake := vmFixture([]sdpv1alpha1.PipelineTaskSpec{
-		{Name: "gate", Type: sdpv1alpha1.TaskTypeApproval, Command: []string{"noop"}},
+	v, fake := vmFixture([]sdpv1.PipelineTaskSpec{
+		{Name: "gate", Type: sdpv1.TaskTypeApproval, Command: []string{"noop"}},
 	})
 	paused, err := v.run(context.Background())
 	require.NoError(t, err)
 	require.True(t, paused, "approval gate pauses the segment for hub-side decision")
 	ph, _ := summaryPhaseMessage(v, "gate")
-	require.Equal(t, sdpv1alpha1.TaskRunPending, ph)
+	require.Equal(t, sdpv1.TaskRunPending, ph)
 	require.Empty(t, fake.calls) // never reached ssh
 }
 
 func TestVM_ResumeFromSkipsCompletedTasks(t *testing.T) {
-	v, fake := vmFixture([]sdpv1alpha1.PipelineTaskSpec{
-		{Name: "build", Type: sdpv1alpha1.TaskTypeBuild, Command: []string{"build"}},
-		{Name: "test", Type: sdpv1alpha1.TaskTypeTest, DependsOn: []string{"build"}, Command: []string{"test"}},
+	v, fake := vmFixture([]sdpv1.PipelineTaskSpec{
+		{Name: "build", Type: sdpv1.TaskTypeBuild, Command: []string{"build"}},
+		{Name: "test", Type: sdpv1.TaskTypeTest, DependsOn: []string{"build"}, Command: []string{"test"}},
 	}, "build")
 	paused, err := v.run(context.Background())
 	require.NoError(t, err)
 	require.False(t, paused)
 	require.Equal(t, []string{"test"}, fake.calls, "completed task must not be re-executed")
-	require.Equal(t, sdpv1alpha1.TaskRunSucceeded, summaryPhase(v, "build"))
+	require.Equal(t, sdpv1.TaskRunSucceeded, summaryPhase(v, "build"))
 }
 
 func TestVM_ScriptPathWithoutRepoRejected(t *testing.T) {
-	v, fake := vmFixture([]sdpv1alpha1.PipelineTaskSpec{
-		{Name: "s", Type: sdpv1alpha1.TaskTypeBuild, ScriptPath: "build.sh"},
+	v, fake := vmFixture([]sdpv1.PipelineTaskSpec{
+		{Name: "s", Type: sdpv1.TaskTypeBuild, ScriptPath: "build.sh"},
 	})
 	_, err := v.run(context.Background())
 	require.NoError(t, err)
 	ph, msg := summaryPhaseMessage(v, "s")
-	require.Equal(t, sdpv1alpha1.TaskRunFailed, ph)
+	require.Equal(t, sdpv1.TaskRunFailed, ph)
 	require.Contains(t, msg, "repo source")
 	require.Empty(t, fake.calls)
 }
 
 func TestVM_ScriptPathWithRepoClonesThenRuns(t *testing.T) {
-	v, fake := vmFixture([]sdpv1alpha1.PipelineTaskSpec{
+	v, fake := vmFixture([]sdpv1.PipelineTaskSpec{
 		{
-			Name: "build", Type: sdpv1alpha1.TaskTypeBuild,
-			Repo:       &sdpv1alpha1.RepoSource{URL: "https://git.example.com/o/r.git", Ref: "abc123"},
+			Name: "build", Type: sdpv1.TaskTypeBuild,
+			Repo:       &sdpv1.RepoSource{URL: "https://git.example.com/o/r.git", Ref: "abc123"},
 			ScriptPath: "ci/build.sh", ScriptArgs: []string{"beta"},
 		},
 	})
@@ -174,9 +174,9 @@ func TestVM_ScriptPathWithRepoClonesThenRuns(t *testing.T) {
 }
 
 func TestVM_SerialStageRunsOneAtATime(t *testing.T) {
-	v, fake := vmFixture([]sdpv1alpha1.PipelineTaskSpec{
-		{Name: "a", Type: sdpv1alpha1.TaskTypeBuild, ExecutionMode: sdpv1alpha1.ExecutionModeSerial, Command: []string{"a"}},
-		{Name: "b", Type: sdpv1alpha1.TaskTypeBuild, ExecutionMode: sdpv1alpha1.ExecutionModeSerial, Command: []string{"b"}},
+	v, fake := vmFixture([]sdpv1.PipelineTaskSpec{
+		{Name: "a", Type: sdpv1.TaskTypeBuild, ExecutionMode: sdpv1.ExecutionModeSerial, Command: []string{"a"}},
+		{Name: "b", Type: sdpv1.TaskTypeBuild, ExecutionMode: sdpv1.ExecutionModeSerial, Command: []string{"b"}},
 	})
 	_, err := v.run(context.Background())
 	require.NoError(t, err)
@@ -187,13 +187,13 @@ func TestVM_SerialStageRunsOneAtATime(t *testing.T) {
 
 // --- summary accessors ------------------------------------------------------
 
-func summaryPhase(v *vmExec, task string) sdpv1alpha1.TaskRunPhase {
+func summaryPhase(v *vmExec, task string) sdpv1.TaskRunPhase {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.summary.state[task]
 }
 
-func summaryPhaseMessage(v *vmExec, task string) (sdpv1alpha1.TaskRunPhase, string) {
+func summaryPhaseMessage(v *vmExec, task string) (sdpv1.TaskRunPhase, string) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.summary.state[task], v.summary.message[task]

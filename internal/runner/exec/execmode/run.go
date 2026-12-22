@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	sdpv1alpha1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1alpha1"
+	sdpv1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 // envKind discriminates the execution branch the hub chose at launch.
@@ -73,14 +73,14 @@ func Run(bi BuildInfo) int {
 		execErr = fmt.Errorf("execmode: unknown SDP_ENV_TYPE %q (want %s|%s)", kind, envKindKubernetes, envKindVM)
 	}
 
-	phase := sdpv1alpha1.PipelineRunSucceeded
+	phase := sdpv1.PipelineRunSucceeded
 	msg := fmt.Sprintf("exec container finished in %s", time.Since(started).Round(time.Second))
 	if paused {
-		phase = sdpv1alpha1.PipelineRunRunning
+		phase = sdpv1.PipelineRunRunning
 		msg = "segment paused at approval gate"
 	}
 	if execErr != nil {
-		phase = sdpv1alpha1.PipelineRunFailed
+		phase = sdpv1.PipelineRunFailed
 		msg = execErr.Error()
 		log.Printf("execmode: run %s failed: %v", runID, execErr)
 	} else {
@@ -88,7 +88,7 @@ func Run(bi BuildInfo) int {
 	}
 	// Terminal report is unconditional: even on error the hub must absorb a
 	// final state (its CAS keeps Failed absorbing; reap/timeout owns resched).
-	term := &sdpv1alpha1.StatusUpdatePayload{
+	term := &sdpv1.StatusUpdatePayload{
 		TargetID:             runID, // hub overwrites identity from the token's run
 		PipelineRunName:      m.Payload.Name,
 		PipelineRunNamespace: m.Payload.Namespace,
@@ -97,7 +97,7 @@ func Run(bi BuildInfo) int {
 		DispatchJobID:        dispatchJobID,
 		RunnerVersion:        bi.Version,
 	}
-	if err := cb.Send(sdpv1alpha1.MessageStatusUpdate, term); err != nil {
+	if err := cb.Send(sdpv1.MessageStatusUpdate, term); err != nil {
 		log.Printf("execmode: terminal report failed: %v", err)
 		if execErr == nil {
 			// A successful run whose terminal frame never landed would leave
