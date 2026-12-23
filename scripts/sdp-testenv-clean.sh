@@ -3,7 +3,8 @@
 #
 # 三个清理面，可单独或组合执行；harbor 本身（helm release / ns / PVC）一律不碰：
 #   releases  卸载 sdp 平台 helm release（console / runner / hub，顺序同 pytest 清理）
-#   pvc       删除已卸载 release 遗留的 PVC（数据不可逆，默认只列不删）
+#   pvc       删除 ns 下固定名单的 TLS/CA secret，以及除 PG 数据卷保护名单外的全部 PVC
+#             （与 pytest clean_sdp 同一模型；数据不可逆，默认只列不删）
 #   images    清理 harbor 项目内的旧镜像：每个 repository 保留最新 KEEP 个 tag，
 #             其余删除（含其 artifact；harbor 垃圾回收由 harbor 自身的 GC 任务负责）
 #
@@ -50,6 +51,17 @@ BACKUP_DIR="${BACKUP_DIR:-}"
 # 先应用后数据，hub 最后（连带 keycloak 子 chart）。
 SDP_RELEASES=("console" "runner" "hub")
 
+# 清理范围与 pytest clean_sdp（TestCase/ssh/test_ssh_deploy_sdp.py）同一模型：
+#   secrets = 固定名单；pvc = ns 下全部，减去 PG 数据卷保护名单（黑名单，不用 label 白名单：
+#   hub chart 的 artifacts PVC 带 helm.sh/resource-policy=keep，卸载后必然遗留，且无统一 label）。
+SDP_CLEANUP_SECRETS=("console-ingress-tls" "console-tls" "hub-tls" "hub-keycloak-tls" "sdp-ca")
+PROTECTED_PVC_NAMES=("postgres-data")
+PROTECTED_PVC_PREFIXES=("data-postgres")
+
+# pvc 面是黑名单模型（ns 下全部 PVC 减去 PG 保护名单），对非平台 ns 会清空周边服务的数据卷。
+# 因此 --namespace 指向以下 ns 时直接拒绝执行（fail-closed），不依赖操作者小心。
+DENY_NAMESPACES=("harbor" "kube-system" "default" "envoy-gateway-system" "istio-system" "monitoring")
+
 # ===== 日志 =====
 log()  { echo "[${SCRIPT_NAME}] $*"; }
 warn() { echo "[${SCRIPT_NAME}][WARN] $*" >&2; }
@@ -78,6 +90,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 has_scope() { [[ ",${SCOPE}," == *",${1},"* ]]; }
+
+for dn in "${DENY_NAMESPACES[@]}"; do
+    if [[ "${NAMESPACE}" == "${dn}" ]] && has_scope pvc; then
+        die "拒绝：--namespace ${NAMESPACE} 在保护名单内（周边服务 ns），pvc 面会清空其数据卷。平台清理只应指向 sdp 平台 ns（默认 sdp-workflow）。"
+    fi
+done
 
 # ===== 前置检查 =====
 command -v kubectl >/dev/null 2>&1 || die "缺少 kubectl"
@@ -131,30 +149,58 @@ clean_releases() {
     log "提示：harbor 不在清理范围（release=harbor, ns=${HARBOR_SECRET_NS}），保持不动"
 }
 
-# ===== 清理面 2：PVC =====
-clean_pvc() {
-    log "===== pvc: 列出 ${NAMESPACE} 下由 sdp 平台创建的 PVC ====="
-    local pvcs
-    pvcs="$(kubectl get pvc -n "${NAMESPACE}" -o json 2>/dev/null \
-        | jq -r '.items[] | select(.metadata.labels != null) | select(
-            (.metadata.labels | tostring) | test("app.kubernetes.io/instance|sdp|console|hub|runner"))
-          | .metadata.name' || true)"
-    if [[ -z "${pvcs}" ]]; then
-        log "pvc: 无匹配 PVC，无需删除"
+# ===== 清理面 2：secrets + PVC =====
+pvc_is_protected() {
+    local name="$1"
+    for p in "${PROTECTED_PVC_NAMES[@]}"; do [[ "${name}" == "${p}" ]] && return 0; done
+    for p in "${PROTECTED_PVC_PREFIXES[@]}"; do [[ "${name}" == "${p}"* ]] && return 0; done
+    return 1
+}
+
+clean_secrets() {
+    log "===== secrets: 删除 ${NAMESPACE} 下的 TLS/CA secret（固定名单）====="
+    local existing doomed=()
+    existing="$(kubectl get secrets -n "${NAMESPACE}" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null || true)"
+    for sec in "${SDP_CLEANUP_SECRETS[@]}"; do
+        [[ " ${existing} " == *" ${sec} "* ]] && doomed+=("${sec}")
+    done
+    if [[ ${#doomed[@]} -eq 0 ]]; then
+        log "secrets: 名单内无存在项，无需删除"
         return
     fi
-    echo "${pvcs}" > "${BACKUP_DIR}/pvc-names.txt"
-    kubectl get pvc -n "${NAMESPACE}" -o yaml > "${BACKUP_DIR}/pvc-all.yaml" \
-        || warn "备份 PVC 清单失败，继续"
-    log "将删除以下 PVC（数据不可逆）："
-    echo "${pvcs}" | sed 's/^/    /'
+    printf '%s\n' "${doomed[@]}" > "${BACKUP_DIR}/secrets-deleted.txt"
+    log "将删除 ${#doomed[@]} 个 secret: ${doomed[*]}"
     if [[ "${APPLY}" -eq 1 ]]; then
-        # 不带 --all：只删前面列出的名字，防止 label 误匹配扩大范围
-        while IFS= read -r pvc; do
-            kubectl delete pvc "${pvc}" -n "${NAMESPACE}" --wait=false
-        done <<< "${pvcs}"
+        kubectl delete secret "${doomed[@]}" -n "${NAMESPACE}" --ignore-not-found --wait=false
     else
-        log "[dry-run] 将删除上述 $(echo "${pvcs}" | wc -l | tr -d ' ') 个 PVC"
+        log "[dry-run] 将删除上述 secret"
+    fi
+}
+
+clean_pvc() {
+    log "===== pvc: 删除 ${NAMESPACE} 下除 PG 保护名单外的全部 PVC ====="
+    local names protected=() doomed=()
+    names="$(kubectl get pvc -n "${NAMESPACE}" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null || true)"
+    if [[ -z "${names}" ]]; then
+        log "pvc: ns 下无 PVC，无需删除"
+        return
+    fi
+    for pvc in ${names}; do
+        if pvc_is_protected "${pvc}"; then protected+=("${pvc}"); else doomed+=("${pvc}"); fi
+    done
+    kubectl get pvc -n "${NAMESPACE}" -o yaml > "${BACKUP_DIR}/pvc-all.yaml" || warn "备份 PVC 清单失败，继续"
+    log "保护（不删）: ${protected[*]:-无}"
+    if [[ ${#doomed[@]} -eq 0 ]]; then
+        log "pvc: 无可删 PVC，无需删除"
+        return
+    fi
+    printf '%s\n' "${doomed[@]}" > "${BACKUP_DIR}/pvc-deleted.txt"
+    log "将删除以下 PVC（数据不可逆）："
+    printf '    %s\n' "${doomed[@]}"
+    if [[ "${APPLY}" -eq 1 ]]; then
+        kubectl delete pvc "${doomed[@]}" -n "${NAMESPACE}" --ignore-not-found --wait=false
+    else
+        log "[dry-run] 将删除上述 ${#doomed[@]} 个 PVC"
     fi
 }
 
@@ -252,6 +298,7 @@ PYEOF
 
 # ===== 主流程 =====
 has_scope releases && clean_releases
+has_scope pvc      && clean_secrets
 has_scope pvc      && clean_pvc
 has_scope images   && clean_images
 
