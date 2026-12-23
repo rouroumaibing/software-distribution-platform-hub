@@ -3,6 +3,7 @@ package rollout
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,9 +28,13 @@ const (
 //
 //	observe → canary.Evaluate → apply weight/rollback → update status → snapshot.
 //
-// It is deliberately single-threaded per instance; the poller owns one
-// Controller per rollout and serializes Advance + Control on its goroutine.
+// Advance and Control both run under mu: the poller ticks on its own
+// goroutine while Control arrives from an HTTP handler, so the mutable
+// state needs its own guard rather than relying on the caller's discipline.
+// The snapshot / onDone callbacks run while mu is held and must not call
+// back into this Controller.
 type Controller struct {
+	mu        sync.Mutex
 	namespace string
 	spec      runnerapi.RolloutSpec
 	state     canary.State
@@ -93,6 +98,8 @@ func NewController(namespace string, spec runnerapi.RolloutSpec, client TargetCl
 // Advance performs one observation→decision→apply cycle. It returns the
 // requeue interval the engine asks for (0 for terminal phases).
 func (c *Controller) Advance(ctx context.Context) (time.Duration, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.done {
 		return 0, nil
 	}
@@ -113,11 +120,15 @@ func (c *Controller) Advance(ctx context.Context) (time.Duration, error) {
 // Control applies an operator command. pause/promote/rollback override the
 // engine's next step by rewriting the mutable status before the next tick.
 func (c *Controller) Control(ctx context.Context, action ControlAction) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.done {
 		return fmt.Errorf("rollout already finished")
 	}
 	switch action {
 	case ControlRollback:
+		// Rollback overrides an operator hold: it is a safety action.
+		c.state.Status.OperatorPaused = false
 		d := canary.RollbackDecision(&c.state, c.currentTotal())
 		c.applyDecisionState(d)
 		if err := c.client.ApplyWeight(ctx, c.namespace, c.spec.WorkloadRef, d.CanaryReplicas, d.StableReplicas, d.CurrentWeight, &c.specView); err != nil {
@@ -126,18 +137,28 @@ func (c *Controller) Control(ctx context.Context, action ControlAction) error {
 		c.emitSnapshot(d)
 		c.checkTerminal(d)
 	case ControlPause:
+		// A pause only makes sense while the walk can still move forward. In
+		// RollingBack the engine must converge to RolledBack; in a terminal
+		// phase there is nothing to hold.
+		if c.state.Status.Phase == runnerapi.RolloutRollingBack {
+			return fmt.Errorf("rollout is rolling back; pause is not applicable")
+		}
+		c.state.Status.OperatorPaused = true
 		c.state.Status.Phase = runnerapi.RolloutPaused
 		// Pause holds at the current step; do not advance the step index.
 		c.emitSnapshot(canary.Decision{
 			Phase:            c.state.Status.Phase,
 			CurrentStepIndex: c.state.Status.CurrentStepIndex,
 			CurrentWeight:    c.state.Status.CurrentWeight,
+			CanaryReplicas:   effectiveHold(c.state.Status.CurrentWeight, c.currentTotal()),
+			StableReplicas:   c.currentTotal() - effectiveHold(c.state.Status.CurrentWeight, c.currentTotal()),
 			Message:          "paused by operator",
 		})
 	case ControlPromote:
-		// Advance to the next step immediately by clearing a pause clock and
-		// moving past the current step; the next tick evaluates health at the
-		// new weight. If already at the last step, jump to full weight.
+		// Release the hold and move past the current step; the next tick
+		// evaluates health at the new weight. If already at the last step,
+		// jump to full weight.
+		c.state.Status.OperatorPaused = false
 		c.state.Status.PauseStartTime = nil
 		c.state.Status.PauseStepIndex = 0
 		if c.state.Status.CurrentStepIndex < int32(len(c.spec.Steps)) {
@@ -148,6 +169,15 @@ func (c *Controller) Control(ctx context.Context, action ControlAction) error {
 		return fmt.Errorf("unknown rollout control %q", action)
 	}
 	return nil
+}
+
+// effectiveHold mirrors canary.effectiveCanaryReplicas for the pause snapshot
+// so the emitted replica split matches what the engine would hold at.
+func effectiveHold(weight, total int32) int32 {
+	if weight > 0 && total > 0 && (weight*total)/100 == 0 {
+		return 1
+	}
+	return (weight * total) / 100
 }
 
 // currentTotal returns the effective replica total for rollback sizing.
@@ -205,13 +235,12 @@ func (c *Controller) checkTerminal(d canary.Decision) {
 // following tick (canaryDesired=0 && canaryReady=0) settles to RolledBack.
 // Conflating the two would mark the release task done before traffic is fully
 // reverted.
+//
+// This is the single definition for the rollout lifecycle; the repository's
+// completion_time stamping and the release-task mapping both go through
+// runnerapi.IsRolloutTerminal / RolloutOutcome so the sets cannot drift (#83).
 func isTerminal(p runnerapi.RolloutPhase) bool {
-	switch p {
-	case runnerapi.RolloutHealthy, runnerapi.RolloutDegraded,
-		runnerapi.RolloutFailed, runnerapi.RolloutRolledBack:
-		return true
-	}
-	return false
+	return runnerapi.IsRolloutTerminal(p)
 }
 
 // PauseClock exposes the timed-pause fields for the poller to persist across

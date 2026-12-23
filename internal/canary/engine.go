@@ -40,6 +40,12 @@ type Status struct {
 	// while holder is on a Duration-carrying pause step.
 	PauseStartTime *metav1.Time
 	PauseStepIndex int32
+	// OperatorPaused is the operator's hold switch, kept apart from Phase on
+	// purpose: Phase is the engine's view of progress and is also set to
+	// Paused by a pause STEP, so overloading it for operator intent made the
+	// next tick resume on its own (#91). While true, Evaluate never advances
+	// the step walk; only Control(promote) clears it.
+	OperatorPaused bool
 }
 
 // Decision is the result of Evaluate. The hub poller applies it: persist
@@ -74,7 +80,11 @@ func Evaluate(s *State, canaryReady, canaryDesired, totalReplicas int32, healthy
 	status := s.Status
 
 	// Mid-rollback hold: pin at 0% until the canary scales down, so a failing
-	// canary cannot flap between rollback and scale-up.
+	// canary cannot flap between rollback and scale-up. Checked BEFORE the
+	// operator pause: a rollback is a safety action and must keep converging
+	// to RolledBack even if an operator had paused earlier (Control refuses a
+	// new pause during RollingBack, but a pause set before the engine decided
+	// to roll back must not freeze the revert).
 	if status.Phase == runnerapi.RolloutRollingBack {
 		if canaryDesired <= 0 && canaryReady <= 0 {
 			return Decision{
@@ -96,6 +106,22 @@ func Evaluate(s *State, canaryReady, canaryDesired, totalReplicas int32, healthy
 			ConsecutiveFailures: status.ConsecutiveFailures,
 			RequeueAfter:        healthInterval(spec),
 			Message:             "rolling back to 0% canary",
+		}
+	}
+
+	// Operator hold: keep the current weight and step; nothing below may move
+	// the walk forward. The hold is expressed as Phase=Paused for the wire
+	// projection, but the flag — not the phase — is what keeps it in place.
+	if status.OperatorPaused {
+		return Decision{
+			Phase:               runnerapi.RolloutPaused,
+			CurrentStepIndex:    status.CurrentStepIndex,
+			CurrentWeight:       status.CurrentWeight,
+			CanaryReplicas:      effectiveCanaryReplicas(status.CurrentWeight, totalReplicas),
+			StableReplicas:      totalReplicas - effectiveCanaryReplicas(status.CurrentWeight, totalReplicas),
+			ConsecutiveFailures: status.ConsecutiveFailures,
+			RequeueAfter:        healthInterval(spec),
+			Message:             "paused by operator",
 		}
 	}
 
