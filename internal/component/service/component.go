@@ -12,6 +12,7 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/component/models"
 	permmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/models"
 	permbrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/repository"
+	runmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 	"gorm.io/gorm"
 )
 
@@ -23,9 +24,6 @@ type ActiveRunCounter interface {
 	// 收进级联删除同一事务（关闭 §1.3 并发插入绕过窗口）。
 	CountActiveByComponentTx(tx *gorm.DB, componentID uuid.UUID, phases []string) (int64, error)
 }
-
-// activePhases are run phases that block deletion (functional safety).
-var activePhases = []string{"Pending", "Running", "WaitingApproval"}
 
 // ComponentStore is the persistence surface ComponentService needs. An
 // interface (like StageService's StageStore and the run package's stores) so
@@ -174,7 +172,7 @@ func (s *ComponentService) Update(id uuid.UUID, c *models.Component) error {
 // 例外路径，收进同一事务后该硬规则没有可绕过口子，且 run repo 支持 tx 绑定、改动局部。
 func (s *ComponentService) Delete(id uuid.UUID) error {
 	if s.runCounter != nil {
-		n, err := s.runCounter.CountActiveByComponent(id, activePhases)
+		n, err := s.runCounter.CountActiveByComponent(id, runmodels.ActiveRunPhaseStrings())
 		if err != nil {
 			return err
 		}
@@ -186,7 +184,7 @@ func (s *ComponentService) Delete(id uuid.UUID) error {
 	}
 	if s.cascader != nil {
 		return s.cascader.DeleteComponentSubtree(id, func(tx *gorm.DB) error {
-			n, err := s.runCounter.CountActiveByComponentTx(tx, id, activePhases)
+			n, err := s.runCounter.CountActiveByComponentTx(tx, id, runmodels.ActiveRunPhaseStrings())
 			if err != nil {
 				return err
 			}

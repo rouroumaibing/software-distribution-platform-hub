@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -111,12 +112,9 @@ func (s *PipelineRunService) CancelRun(ctx context.Context, runID uuid.UUID, ope
 		}
 	}
 
-	switch run.Phase {
-	case runnerapi.PipelineRunPending,
-		runnerapi.PipelineRunRunning,
-		runnerapi.PipelineRunWaitingApproval:
-		// cancellable
-	default:
+	// Only an active run (models.ActiveRunPhases) is cancellable; PendingQueue
+	// was handled above and every other phase is terminal.
+	if !slices.Contains(models.ActiveRunPhases(), run.Phase) {
 		return ErrRunTerminal
 	}
 
@@ -144,7 +142,7 @@ func (s *PipelineRunService) CancelRun(ctx context.Context, runID uuid.UUID, ope
 	if cas, ok := s.repo.(phaseCASStore); ok {
 		now := time.Now()
 		rows, uerr := cas.TransitionPhase(run.ID,
-			[]string{string(runnerapi.PipelineRunPending), string(runnerapi.PipelineRunRunning), string(runnerapi.PipelineRunWaitingApproval)},
+			models.ActiveRunPhaseStrings(),
 			runnerapi.PipelineRunCancelled, "cancelled by "+operator, &now)
 		if uerr != nil {
 			return fmt.Errorf("cancel: transition run %s: %w", runID, uerr)

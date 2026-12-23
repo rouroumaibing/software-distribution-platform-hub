@@ -14,13 +14,10 @@ import (
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
-// activeRunPhases 是 O-41 的容量口径：占用同 pipeline 并发配额的非终态阶段。
-// PendingQueue 自身不计——排队 run 不占坑，否则前序 run 终态后仍无空位可唤醒。
-var activeRunPhases = []string{
-	string(runnerapi.PipelineRunPending),
-	string(runnerapi.PipelineRunRunning),
-	string(runnerapi.PipelineRunWaitingApproval),
-}
+// activeRunPhases 是 O-41 的容量口径（models.ActiveRunPhases）：占用同 pipeline
+// 并发配额的非终态阶段。PendingQueue 自身不计——排队 run 不占坑，否则前序
+// run 终态后仍无空位可唤醒。定义收口在 models，此处只做包内别名。
+var activeRunPhases = models.ActiveRunPhaseStrings()
 
 // DefaultRunConcurrencyLimit 是 O-41 排队口径的同 pipeline 最大活跃 run 数
 // （上限 N），由 PipelineRunOptions.RunConcurrencyLimit 覆盖；<=0 视为未配置，
@@ -106,7 +103,7 @@ func (s *PipelineRunService) dispatchStateForRun(runID uuid.UUID) models.Dispatc
 // too (the O-39 timeout counts from COALESCE(start_time, created_at)), so the
 // write must accept the same rows the snapshot returned.
 func activeRunPhasesPlusQueued() []string {
-	return append([]string{string(models.PipelineRunPendingQueue)}, activeRunPhases...)
+	return models.NonTerminalRunPhaseStrings()
 }
 
 // SweepQueued promotes PendingQueue runs (O-41) as capacity frees: per

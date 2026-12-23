@@ -9,6 +9,7 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/cascade"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/catalog/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
+	runmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 	"gorm.io/gorm"
 )
 
@@ -35,9 +36,6 @@ type ServiceTreeLookup interface {
 	// before write (D-02, aligned with B-15's parent-liveness guard).
 	TreeExists(treeID uuid.UUID) (bool, error)
 }
-
-// activePhases are run phases that block deletion (functional safety).
-var activePhases = []string{"Pending", "Running", "WaitingApproval"}
 
 // ServiceStore is the persistence surface Catalog needs. An interface
 // (same pattern as StageService's StageStore / ComponentService's
@@ -144,7 +142,7 @@ func (s *Catalog) Update(id uuid.UUID, svc *models.Service) error {
 // 级联事务内 guard 复检，并发新起的 run 会被 guard 看到、整事务回滚。
 func (s *Catalog) Delete(id uuid.UUID) error {
 	if s.runCounter != nil {
-		n, err := s.runCounter.CountActiveByService(id, activePhases)
+		n, err := s.runCounter.CountActiveByService(id, runmodels.ActiveRunPhaseStrings())
 		if err != nil {
 			return err
 		}
@@ -156,7 +154,7 @@ func (s *Catalog) Delete(id uuid.UUID) error {
 	}
 	if s.cascader != nil {
 		return s.cascader.DeleteServiceSubtree(id, func(tx *gorm.DB) error {
-			n, err := s.runCounter.CountActiveByServiceTx(tx, id, activePhases)
+			n, err := s.runCounter.CountActiveByServiceTx(tx, id, runmodels.ActiveRunPhaseStrings())
 			if err != nil {
 				return err
 			}

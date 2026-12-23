@@ -173,12 +173,7 @@ func (s *PipelineRunService) setRunPhase(run *models.PipelineRun, phase runnerap
 	if isTerminalPhase(run.Phase) {
 		return nil
 	}
-	from := []string{
-		string(runnerapi.PipelineRunPending),
-		string(models.PipelineRunPendingQueue),
-		string(runnerapi.PipelineRunRunning),
-		string(runnerapi.PipelineRunWaitingApproval),
-	}
+	from := models.NonTerminalRunPhaseStrings()
 	if cas, ok := s.repo.(phaseCASStore); ok {
 		var completion *time.Time
 		if isTerminalPhase(phase) {

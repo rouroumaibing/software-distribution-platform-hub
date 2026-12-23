@@ -8,13 +8,8 @@ import (
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
+	runmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 )
-
-// activePhases are run phases that must block a delete (functional safety,
-// DELETE-CONTRACT §2.1 / §6.4 #6): deleting while a run is in flight would
-// orphan an in-progress publish. Historical runs (Succeeded/Failed/Cancelled)
-// are allowed and simply retain their audit trail.
-var activePhases = []string{"Pending", "Running", "WaitingApproval"}
 
 // PipelineRunExistence reports whether a pipeline still has run history, so
 // Delete can refuse to drop a definition whose runs must outlive it.
@@ -172,7 +167,7 @@ func (s *PipelineService) Update(id uuid.UUID, p *models.Pipeline) error {
 // rejection carries a structured reasons list so the console can render exactly
 // what is still in progress.
 func (s *PipelineService) Delete(id uuid.UUID) error {
-	n, err := s.runRepo.CountActiveByPipeline(id, activePhases)
+	n, err := s.runRepo.CountActiveByPipeline(id, runmodels.ActiveRunPhaseStrings())
 	if err != nil {
 		return err
 	}
