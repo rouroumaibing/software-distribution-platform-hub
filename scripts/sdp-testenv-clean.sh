@@ -215,6 +215,47 @@ harbor_curl() {
     [[ "${code}" =~ ^2 ]]
 }
 
+# harbor_get_all <path-without-page> <out-file>
+# 按 page_size=100 逐页拉取直到返回空数组，合并为一个 JSON 数组写入 out-file。
+# 不依赖 X-Total-Count 响应头（代理可能剥掉）；空数组是 harbor 的「已到末页」信号。
+# 没有它时只拿第一页 100 条，备份不完整、删除决策也基于残缺清单（#90）。
+harbor_get_all() {
+    local base_path="$1" out="$2" page=1 page_file="${BACKUP_DIR}/harbor-page.json"
+    : > "${out}.pages"
+    while :; do
+        local sep='?'
+        [[ "${base_path}" == *'?'* ]] && sep='&'
+        harbor_curl GET "${base_path}${sep}page=${page}&page_size=100" || return 1
+        # 空数组 = 末页；非数组（错误信封）直接失败而不是静默截断。
+        # harbor 对未授权请求的某些列表端点返回 200 + []，所以第一页就必须
+        # 能区分「真的为空」与「没权限」：由调用方前置的 harbor_curl 探活兜底。
+        if ! python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if isinstance(d,list) and len(d)>0 else 1)' "${BACKUP_DIR}/harbor-resp.json"; then
+            python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d==[] else 2)' "${BACKUP_DIR}/harbor-resp.json" \
+                || die "harbor 分页响应不是数组（第 ${page} 页），检查 ${BACKUP_DIR}/harbor-resp.json"
+            break
+        fi
+        mv "${BACKUP_DIR}/harbor-resp.json" "${page_file}.${page}"
+        echo "${page_file}.${page}" >> "${out}.pages"
+        page=$((page + 1))
+    done
+    if [[ ! -s "${out}.pages" ]]; then
+        echo "[]" > "${out}"
+        return 0
+    fi
+    python3 - "${out}" "$(wc -l < "${out}.pages" | tr -d ' ')" "${out}.pages" <<'PYEOF'
+import json, sys
+out, n, lst = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+merged = []
+for line in open(lst):
+    merged.extend(json.load(open(line.strip())))
+json.dump(merged, open(out, "w"))
+print(f"harbor: fetched {len(merged)} items across {n} page(s)", file=sys.stderr)
+PYEOF
+    local f
+    while read -r f; do rm -f "${f}"; done < "${out}.pages"
+    rm -f "${out}.pages"
+}
+
 harbor_password_from_cluster() {
     if [[ -n "${HARBOR_PASSWORD}" ]]; then
         return 0
@@ -232,14 +273,12 @@ clean_images() {
         die "无法访问 harbor 项目 ${HARBOR_PROJECT}（地址 ${HARBOR_ADDR}，用户 ${HARBOR_USER}），检查地址/口令/网络"
     fi
 
-    # 拉全量 repository 与 artifact 列表落盘，作为备份与决策输入
+    # 拉全量 repository 与 artifact 列表落盘，作为备份与决策输入（逐页直到空页）
     local repos_file="${BACKUP_DIR}/harbor-repositories.json"
     local arts_file="${BACKUP_DIR}/harbor-artifacts.json"
-    harbor_curl GET "/projects/${HARBOR_PROJECT}/repositories?page_size=100" \
-        && mv "${BACKUP_DIR}/harbor-resp.json" "${repos_file}" \
+    harbor_get_all "/projects/${HARBOR_PROJECT}/repositories" "${repos_file}" \
         || die "拉取 repository 列表失败"
-    harbor_curl GET "/projects/${HARBOR_PROJECT}/artifacts?page_size=100&with_tag=true&sort=-push_time" \
-        && mv "${BACKUP_DIR}/harbor-resp.json" "${arts_file}" \
+    harbor_get_all "/projects/${HARBOR_PROJECT}/artifacts?with_tag=true&sort=-push_time" "${arts_file}" \
         || die "拉取 artifact 列表失败"
 
     # 产出待删清单：按 repository 分组，push_time 最新的 KEEP_TAGS 个保留，其余删除。
