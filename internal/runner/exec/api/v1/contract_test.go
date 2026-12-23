@@ -39,22 +39,6 @@ func TestContractApplyPipelineRunPayload(t *testing.T) {
 	roundTrip(t, "apply_pipeline_run_payload.json", &ApplyPipelineRunPayload{})
 }
 
-func TestContractApproveTaskPayload(t *testing.T) {
-	roundTrip(t, "approve_task_payload.json", &ApproveTaskPayload{})
-}
-
-func TestContractRolloutControlPayload(t *testing.T) {
-	roundTrip(t, "rollout_control_payload.json", &RolloutControlPayload{})
-}
-
-func TestContractRerunTaskPayload(t *testing.T) {
-	roundTrip(t, "rerun_task_payload.json", &RerunTaskPayload{})
-}
-
-func TestContractCancelPipelineRunPayload(t *testing.T) {
-	roundTrip(t, "cancel_pipeline_run_payload.json", &CancelPipelineRunPayload{})
-}
-
 func TestContractStatusUpdatePayload(t *testing.T) {
 	roundTrip(t, "status_update_payload.json", &StatusUpdatePayload{})
 }
@@ -65,10 +49,6 @@ func TestContractLogChunkPayload(t *testing.T) {
 
 func TestContractRolloutSpec(t *testing.T) {
 	roundTrip(t, "rollout_spec.json", &RolloutSpec{})
-}
-
-func TestContractMessageApply(t *testing.T) {
-	roundTrip(t, "message_apply.json", &Message{})
 }
 
 func TestContractMessageStatus(t *testing.T) {

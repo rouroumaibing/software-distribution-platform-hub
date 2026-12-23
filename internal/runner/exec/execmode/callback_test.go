@@ -123,7 +123,7 @@ func TestCallback_UnknownFrameTypeDropped(t *testing.T) {
 	defer srv.Close()
 
 	cb, _ := NewCallbackClient(srv.URL, "run-1", "tok-1", nil)
-	require.NoError(t, cb.Send(sdpv1.MessageAgentOp, map[string]string{"x": "y"}))
+	require.NoError(t, cb.Send(sdpv1.MessageType("agent_op"), map[string]string{"x": "y"}))
 	require.Empty(t, got)
 }
 

@@ -131,15 +131,4 @@ type RolloutSpec struct {
 	// once HealthCheck.FailureThreshold consecutive checks fail.
 	// +kubebuilder:default=true
 	AutoRollback bool `json:"autoRollback,omitempty"`
-
-	// DesiredAction is the operator's control intent on the Rollout CR.
-	// Empty means no pending intent (automatic step walk). Pause is a
-	// persistent desired state held until a later Promote/Rollback; Promote
-	// advances one step; Rollback reverts to 0% canary and terminates.
-	// +kubebuilder:validation:Enum="";pause;promote;rollback
-	DesiredAction RolloutAction `json:"desiredAction,omitempty"`
-
-	// DesiredActionOperator records who issued DesiredAction, for the status
-	// message / audit. It is set and cleared with DesiredAction.
-	DesiredActionOperator string `json:"desiredActionOperator,omitempty"`
 }

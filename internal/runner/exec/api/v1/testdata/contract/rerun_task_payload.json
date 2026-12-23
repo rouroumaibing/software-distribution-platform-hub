@@ -1,5 +1,0 @@
-{
-  "pipelineRunName": "pr-123",
-  "taskName": "build",
-  "operator": "bob"
-}

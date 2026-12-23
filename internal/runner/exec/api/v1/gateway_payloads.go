@@ -42,8 +42,10 @@ type LogChunkPayload struct {
 	Chunk           string `json:"chunk"`
 }
 
-// ApplyPipelineRunPayload is the Hub -> Runner envelope carried by
-// MessageApplyPipelineRun. Name/Namespace identify the PipelineRun CR the
+// ApplyPipelineRunPayload is the Hub -> exec Job input. The hub stores it on
+// the dispatch_jobs row and mounts it into the Job Secret as payload.json,
+// which the exec binary reads at startup (execmode loadConn). Name/Namespace
+// identify the PipelineRun CR the
 // Runner must create in its own cluster; they MUST match the Hub's
 // pipeline_runs row (CRName / CRNamespace) so the status updates the Runner
 // streams back route to the correct run on the Hub side. Spec is the fully
@@ -73,7 +75,8 @@ type ApplyPipelineRunPayload struct {
 	ResumeFrom []string `json:"resumeFrom,omitempty"`
 }
 
-// RolloutAction is the operator command carried by RolloutControlPayload.
+// RolloutAction is the operator command the hub applies to a rollout
+// through its own state machine (run/service RolloutCoordinator).
 type RolloutAction string
 
 const (
@@ -81,116 +84,3 @@ const (
 	RolloutActionPromote  RolloutAction = "promote"  // resume / advance past the current step
 	RolloutActionRollback RolloutAction = "rollback" // revert to 0% canary weight and abort
 )
-
-// RolloutControlPayload is the Hub -> Runner envelope carried by
-// MessageRolloutControl. It relays an operator's progressive-delivery
-// command for a Release-type task's Rollout CR, identified by the owning
-// PipelineRun CR name and the task name. The dispatch handler patches the
-// matching Rollout with a control annotation; the RolloutReconciler observes
-// it, applies the command to Status (scale/step changes), and clears the
-// annotation — keeping all Rollout writes inside the reconciler.
-type RolloutControlPayload struct {
-	PipelineRunName string        `json:"pipelineRunName"`
-	TaskName        string        `json:"taskName"`
-	Action          RolloutAction `json:"action"`
-	// Operator is the hub-resolved identity of who issued the command;
-	// recorded in the Rollout's status message for audit.
-	Operator string `json:"operator,omitempty"`
-}
-
-// ApproveTaskPayload is the Hub -> Runner envelope carried by
-// MessageApproveTask. It relays an approver's decision for a paused
-// Approval-type task, identified by the owning PipelineRun CR name and the
-// task name. The Runner patches the corresponding TaskRun.Approval status,
-// which the PipelineRun controller observes to advance (or fail) the DAG.
-type ApproveTaskPayload struct {
-	PipelineRunName string `json:"pipelineRunName"`
-	TaskName        string `json:"taskName"`
-	// Approver is the hub-resolved identity (email/user id) of the person
-	// who made this decision; recorded in TaskRun.Status.Approval.ApprovedBy.
-	Approver string `json:"approver"`
-	// Rejected, when true, fails the PipelineRun immediately.
-	Rejected bool `json:"rejected,omitempty"`
-}
-
-// RerunTaskPayload is the Hub -> Runner envelope carried by
-// MessageRerunTask. It asks the Runner to reset a single task (and,
-// transitively, every downstream task that depends on it) so the DAG picks
-// it up again — without re-dispatching the entire PipelineRun. The Runner's
-// RerunHandler finds the TaskRun by the pipeline-run/task labels, clears its
-// terminal state, and deletes the underlying Job/Rollout so it is rebuilt.
-type RerunTaskPayload struct {
-	PipelineRunName string `json:"pipelineRunName"`
-	TaskName        string `json:"taskName"`
-	// Operator is the hub-resolved identity issuing the rerun (audit only).
-	Operator string `json:"operator,omitempty"`
-	// RunToken is a freshly minted per-run token for this rerun generation
-	// (D6). The hub mints it at rerun acceptance; the runner writes it back
-	// to pr.Spec.HubRunToken so rebuilt TaskRuns inherit the new identity
-	// instead of the first generation's dead/expiring token. No old-token
-	// fallback: the hub fails a rerun whose token cannot be minted, and the
-	// runner stamps whatever it is given (an empty token clears the spec).
-	RunToken string `json:"runToken,omitempty"`
-}
-
-// CancelPipelineRunPayload is the Hub -> Runner envelope carried by
-// MessageCancelPipelineRun. It asks the Runner to stop the named PipelineRun.
-//
-// The Runner's dispatch handler does NOT write status itself — it stamps the
-// AnnCancelRequested annotation and lets the PipelineRun reconciler apply the
-// cancel, so the reconciler stays the only writer of PipelineRun status
-// (writing it from the handler would race the reconcile loop).
-type CancelPipelineRunPayload struct {
-	PipelineRunName string `json:"pipelineRunName"`
-	// Namespace is the cluster namespace holding the PipelineRun CR. The Hub
-	// knows it from its pipeline_runs row (CRNamespace), so the Runner needs
-	// no cluster-wide lookup to resolve the CR.
-	Namespace string `json:"namespace"`
-	// Operator is the hub-resolved identity issuing the cancel (audit only).
-	Operator string `json:"operator,omitempty"`
-}
-
-// Cancel-request annotations: stamped by the Runner's dispatch.CancelHandler,
-// consumed and cleared by PipelineRunReconciler. They live here beside the
-// payload so both sides agree on exactly one pair of keys.
-const (
-	// AnnCancelRequested marks that an operator asked to cancel the run; its
-	// presence (value "true") is what the reconciler keys on.
-	AnnCancelRequested = "sdp.io/cancel-requested"
-	// AnnCancelOperator records who asked, for the status message / audit.
-	AnnCancelOperator = "sdp.io/cancel-operator"
-)
-
-// Command-intent annotations. Dispatch handlers only stamp these; the
-// reconcilers consume them and are the sole writers of Status.
-const (
-	// AnnApprovalDecision holds a JSON list of approval decisions as
-	// {approver, rejected} pairs.
-	AnnApprovalDecision = "sdp.io/approval-decision"
-	// AnnRerunRequested marks a rerun command on a TaskRun and on its owning
-	// PipelineRun (the latter revives a Failed run so the DAG can reschedule).
-	AnnRerunRequested = "sdp.io/rerun-requested"
-	AnnRerunOperator  = "sdp.io/rerun-operator"
-)
-
-// CredentialRotatePayload is the Hub -> Runner envelope carried by
-// MessageCredentialRotate. Credential is the plaintext replacement for the
-// runner's per-target gateway credential — same trust model as
-// ApplyPipelineRunPayload.RunToken: the frame rides a TLS-authenticated WS
-// session, and the hub has already swapped the value into the targets row
-// (previous value parked in credential_prev as the grace column).
-type CredentialRotatePayload struct {
-	Credential string `json:"credential"`
-	// Fingerprint is the sha256 hex prefix (16 chars) of Credential. The
-	// Runner echoes it back in CredentialAckPayload; the hub clears the
-	// grace column only when the echo matches the value it sent last.
-	Fingerprint string `json:"fingerprint"`
-}
-
-// CredentialAckPayload is the Runner -> Hub envelope carried by
-// MessageCredentialAck: confirmation that the newest rotated credential was
-// persisted to the runner's credential file. Fingerprint must match the
-// hub's last-sent rotation for that target; a mismatched ack is ignored.
-type CredentialAckPayload struct {
-	Fingerprint string `json:"fingerprint"`
-}
