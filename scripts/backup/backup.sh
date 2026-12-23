@@ -23,7 +23,7 @@
 #
 # 退出码：0 成功；1 前置检查失败；2 备份内容抓取失败；3 远端推送失败。
 
-set -e
+set -eu
 
 TYPE="all"
 REMOTE="none"
@@ -39,11 +39,11 @@ usage() {
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --type)         TYPE="$2"; shift 2 ;;
-        --remote)       REMOTE="$2"; shift 2 ;;
-        --remote-dest)  REMOTE_DEST="$2"; shift 2 ;;
-        --keep)         KEEP="$2"; shift 2 ;;
-        --namespace)    NAMESPACE="$2"; shift 2 ;;
+        --type)         TYPE="${2:?--type 缺值}"; shift 2 ;;
+        --remote)       REMOTE="${2:?--remote 缺值}"; shift 2 ;;
+        --remote-dest)  REMOTE_DEST="${2:?--remote-dest 缺值}"; shift 2 ;;
+        --keep)         KEEP="${2:?--keep 缺值}"; shift 2 ;;
+        --namespace)    NAMESPACE="${2:?--namespace 缺值}"; shift 2 ;;
         --dry-run)      DRY_RUN=1; shift ;;
         -h|--help)      usage ;;
         *) echo "未知参数: $1" >&2; usage ;;
