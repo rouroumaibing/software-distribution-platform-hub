@@ -74,11 +74,12 @@ func (s *PipelineRunService) approvalTimeoutFor(run *models.PipelineRun, taskRun
 	if err != nil {
 		return taskName, 0, err
 	}
+	templatesByStage, err := s.taskTemplateRepo.ListByPipelineID(run.PipelineID)
+	if err != nil {
+		return taskName, 0, err
+	}
 	for _, st := range stages {
-		templates, terr := s.taskTemplateRepo.ListByStageID(st.ID)
-		if terr != nil {
-			return taskName, 0, terr
-		}
+		templates := templatesByStage[st.ID]
 		for _, tpl := range templates {
 			if tpl.Name != taskName {
 				continue

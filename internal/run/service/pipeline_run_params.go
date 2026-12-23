@@ -213,11 +213,12 @@ func (s *PipelineRunService) producesForTask(pipelineID uuid.UUID, taskName stri
 	if err != nil {
 		return nil, err
 	}
+	templatesByStage, err := s.taskTemplateRepo.ListByPipelineID(pipelineID)
+	if err != nil {
+		return nil, err
+	}
 	for _, stage := range stages {
-		templates, err := s.taskTemplateRepo.ListByStageID(stage.ID)
-		if err != nil {
-			return nil, err
-		}
+		templates := templatesByStage[stage.ID]
 		for _, tpl := range templates {
 			if tpl.Name == taskName {
 				var keys []string
@@ -289,12 +290,13 @@ func (s *PipelineRunService) declaredKeysForPipeline(pipelineID uuid.UUID) ([]st
 	if err != nil {
 		return nil, err
 	}
+	templatesByStage, err := s.taskTemplateRepo.ListByPipelineID(pipelineID)
+	if err != nil {
+		return nil, err
+	}
 	var keys []string
 	for _, stage := range stages {
-		templates, err := s.taskTemplateRepo.ListByStageID(stage.ID)
-		if err != nil {
-			return nil, err
-		}
+		templates := templatesByStage[stage.ID]
 		for _, tpl := range templates {
 			keys = append(keys, templateKeys(tpl.Produces)...)
 			keys = append(keys, templateKeys(tpl.Consumes)...)

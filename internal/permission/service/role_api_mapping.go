@@ -16,6 +16,9 @@ import (
 // *RoleAPIMappingService satisfies it.
 type RoleActionLookup interface {
 	ActionsForRole(kind string, roleID uuid.UUID) ([]string, error)
+	// ActionsForRoles is the batch form: one query for every role in ids,
+	// keyed by role id. Roles with no mapping are absent from the map.
+	ActionsForRoles(kind string, ids []uuid.UUID) (map[uuid.UUID][]string, error)
 }
 
 // RoleAPIMappingService is the authoritative, reviewable registry of which API
@@ -48,6 +51,23 @@ func (s *RoleAPIMappingService) ActionsForRole(kind string, roleID uuid.UUID) ([
 	out := make([]string, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, r.Action)
+	}
+	return out, nil
+}
+
+// ActionsForRoles resolves the mapped actions of many roles in one query.
+func (s *RoleAPIMappingService) ActionsForRoles(kind string, ids []uuid.UUID) (map[uuid.UUID][]string, error) {
+	grouped, err := s.repo.ListByRoles(kind, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID][]string, len(grouped))
+	for roleID, rows := range grouped {
+		acts := make([]string, 0, len(rows))
+		for _, r := range rows {
+			acts = append(acts, r.Action)
+		}
+		out[roleID] = acts
 	}
 	return out, nil
 }

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
@@ -57,11 +58,21 @@ func (h *UserInfoHandler) Get(c *gin.Context) {
 		common.Fail(c, http.StatusInternalServerError, err)
 		return
 	}
+	// One batched role lookup instead of a SELECT per binding (#88).
+	roleIDs := make([]uuid.UUID, 0, len(bindings))
+	for _, b := range bindings {
+		roleIDs = append(roleIDs, b.PlatformRoleID)
+	}
+	roleByID, err := h.platformRoleRepo.ListByIDs(roleIDs)
+	if err != nil {
+		common.Fail(c, http.StatusInternalServerError, err)
+		return
+	}
 	var roles []string
 	seen := map[string]struct{}{}
 	for _, b := range bindings {
-		pr, perr := h.platformRoleRepo.GetByID(b.PlatformRoleID)
-		if perr != nil {
+		pr, ok := roleByID[b.PlatformRoleID]
+		if !ok {
 			continue
 		}
 		if _, dup := seen[pr.Name]; dup {

@@ -83,8 +83,12 @@ func (s *execApprovalStore) ReleaseAutoClaim(id uuid.UUID, autoApprover string) 
 
 type execTimeoutStageStore struct{}
 
+// execTimeoutStageID is shared by the stage store and the template store so
+// the batched template view can be keyed by it.
+var execTimeoutStageID = uuid.New()
+
 func (execTimeoutStageStore) ListByPipelineID(uuid.UUID) ([]pipelinemodels.PipelineStage, error) {
-	return []pipelinemodels.PipelineStage{{ID: uuid.New(), Name: "gate"}}, nil
+	return []pipelinemodels.PipelineStage{{ID: execTimeoutStageID, Name: "gate"}}, nil
 }
 
 type execTimeoutTemplateStore struct{ timeout int }
@@ -97,6 +101,11 @@ func (s execTimeoutTemplateStore) ListByStageID(uuid.UUID) ([]pipelinemodels.Pip
 	return []pipelinemodels.PipelineTaskTemplate{{
 		Name: "gate", Type: runnerapi.TaskTypeApproval, ApprovalConfig: datatypes.JSON(cfg),
 	}}, nil
+}
+
+func (s execTimeoutTemplateStore) ListByPipelineID(uuid.UUID) (map[uuid.UUID][]pipelinemodels.PipelineTaskTemplate, error) {
+	rows, _ := s.ListByStageID(uuid.Nil)
+	return map[uuid.UUID][]pipelinemodels.PipelineTaskTemplate{execTimeoutStageID: rows}, nil
 }
 
 // TestApprovalTimeoutExecFailsRunLocally is the exec-channel regression for

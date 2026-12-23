@@ -94,20 +94,6 @@ func unmarshalActions(raw []byte) []string {
 	return acts
 }
 
-// mappedActions returns the actions registered for a role in the mapping table
-// (nil-safe: a nil lookup means "not wired", so the call site degrades to the
-// JSON column alone rather than erroring).
-func (s *BindingService) mappedActions(kind string, roleID uuid.UUID) []string {
-	if s.roleActions == nil {
-		return nil
-	}
-	acts, err := s.roleActions.ActionsForRole(kind, roleID)
-	if err != nil {
-		return nil
-	}
-	return acts
-}
-
 // ResolveComponentActions returns the effective set of component-scoped
 // actions the subject (Keycloak `sub` + Keycloak groups) holds on a component,
 // merging every matching ComponentRoleBinding (§7 subject model), the
@@ -133,15 +119,25 @@ func (s *BindingService) ResolveComponentActions(componentID uuid.UUID, subject 
 	if err != nil {
 		return nil, err
 	}
+	// Resolve every referenced role in two batched queries instead of two
+	// SELECTs per binding (#88): the role rows carry the legacy actions
+	// JSON, the mapping registry carries the reviewable API actions.
+	roleIDs := make([]uuid.UUID, 0, len(bindings))
 	for _, b := range bindings {
 		if b.ComponentRoleID != nil {
-			cr, cerr := s.componentRoleRepo.GetByID(*b.ComponentRoleID)
-			if cerr != nil {
-				continue
-			}
-			add(unmarshalActions(cr.Actions))
-			add(s.mappedActions("component", *b.ComponentRoleID))
+			roleIDs = append(roleIDs, *b.ComponentRoleID)
 		}
+	}
+	roles, _ := s.componentRoleRepo.ListByIDs(roleIDs)
+	mapped, _ := s.roleActions.ActionsForRoles("component", roleIDs)
+	for _, b := range bindings {
+		if b.ComponentRoleID == nil {
+			continue
+		}
+		if cr, ok := roles[*b.ComponentRoleID]; ok {
+			add(unmarshalActions(cr.Actions))
+		}
+		add(mapped[*b.ComponentRoleID])
 	}
 
 	// Owner override (§7.4): the component owner (subject or group) gets the
@@ -210,17 +206,23 @@ func (s *BindingService) HasPlatformPermission(orgID *uuid.UUID, subject string,
 	if err != nil {
 		return false, err
 	}
+	// Batched role + mapping lookup (#88): two queries total, then an in-memory
+	// scan over the bindings.
+	roleIDs := make([]uuid.UUID, 0, len(bindings))
 	for _, b := range bindings {
-		pr, perr := s.platformRoleRepo.GetByID(b.PlatformRoleID)
-		if perr != nil {
-			continue
-		}
-		for _, a := range unmarshalActions(pr.Actions) {
-			if models.MatchAction(a, permission) {
-				return true, nil
+		roleIDs = append(roleIDs, b.PlatformRoleID)
+	}
+	roles, _ := s.platformRoleRepo.ListByIDs(roleIDs)
+	mapped, _ := s.roleActions.ActionsForRoles("platform", roleIDs)
+	for _, b := range bindings {
+		if pr, ok := roles[b.PlatformRoleID]; ok {
+			for _, a := range unmarshalActions(pr.Actions) {
+				if models.MatchAction(a, permission) {
+					return true, nil
+				}
 			}
 		}
-		for _, a := range s.mappedActions("platform", b.PlatformRoleID) {
+		for _, a := range mapped[b.PlatformRoleID] {
 			if models.MatchAction(a, permission) {
 				return true, nil
 			}

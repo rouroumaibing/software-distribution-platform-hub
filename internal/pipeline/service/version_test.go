@@ -72,6 +72,10 @@ func (f *fakeTaskStore) ListByStageID(stageID uuid.UUID) ([]models.PipelineTaskT
 	return f.rows[stageID], nil
 }
 
+func (f *fakeTaskStore) ListByPipelineID(uuid.UUID) (map[uuid.UUID][]models.PipelineTaskTemplate, error) {
+	return f.rows, nil
+}
+
 func (f *fakeTaskStore) DeleteByStageID(stageID uuid.UUID) error {
 	delete(f.rows, stageID)
 	return nil

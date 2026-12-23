@@ -29,6 +29,26 @@ func (r *ComponentRoleRepository) GetByID(id uuid.UUID) (*models.ComponentRole, 
 	return &item, err
 }
 
+// ListByIDs fetches many component roles in one query. It is the batch
+// form of GetByID for the authorization hot path, which previously issued
+// one SELECT per binding. Reads outside a transaction (callers are the
+// binding resolver and the /me endpoint); a nil or empty id list returns
+// an empty map without touching the database.
+func (r *ComponentRoleRepository) ListByIDs(ids []uuid.UUID) (map[uuid.UUID]models.ComponentRole, error) {
+	out := make(map[uuid.UUID]models.ComponentRole, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var items []models.ComponentRole
+	if err := r.DB.Find(&items, "id IN ?", ids).Error; err != nil {
+		return nil, err
+	}
+	for _, it := range items {
+		out[it.ID] = it
+	}
+	return out, nil
+}
+
 // GetByName is the org-agnostic lookup used to resolve a built-in role
 // (e.g. "component-admin") during owner bootstrap. Deliberately unscoped:
 // built-ins carry org_id IS NULL, and the callers want "the" role by that

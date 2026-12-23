@@ -98,6 +98,7 @@ type StageStore interface {
 // TaskTemplateStore lists a stage's task templates.
 type TaskTemplateStore interface {
 	ListByStageID(stageID uuid.UUID) ([]pipelinemodels.PipelineTaskTemplate, error)
+	ListByPipelineID(pipelineID uuid.UUID) (map[uuid.UUID][]pipelinemodels.PipelineTaskTemplate, error)
 	// ListAll backs the P1 global key-scope bridge (runner-auth.md §4).
 	ListAll() ([]pipelinemodels.PipelineTaskTemplate, error)
 }

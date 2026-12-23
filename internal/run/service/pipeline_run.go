@@ -907,12 +907,14 @@ func (s *PipelineRunService) buildSpec(pipelineID uuid.UUID, req *models.Trigger
 		}
 	}
 
+	// One batched template fetch for every stage (#88) instead of a query per stage.
+	templatesByStage, err := s.taskTemplateRepo.ListByPipelineID(pipelineID)
+	if err != nil {
+		return nil, err
+	}
 	var prevStageTaskNames []string
 	for _, stage := range stages {
-		templates, err := s.taskTemplateRepo.ListByStageID(stage.ID)
-		if err != nil {
-			return nil, err
-		}
+		templates := templatesByStage[stage.ID]
 		var stageTaskNames []string
 		for _, tpl := range templates {
 			task, err := templateToTaskSpec(&tpl, subst)

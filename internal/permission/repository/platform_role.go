@@ -27,6 +27,24 @@ func (r *PlatformRoleRepository) GetByID(id uuid.UUID) (*models.PlatformRole, er
 	return &item, err
 }
 
+// ListByIDs fetches many platform roles in one query (batch form of
+// GetByID). Used by HasPlatformPermission and the /me endpoint, which
+// used to call GetByID once per binding. Read outside a transaction.
+func (r *PlatformRoleRepository) ListByIDs(ids []uuid.UUID) (map[uuid.UUID]models.PlatformRole, error) {
+	out := make(map[uuid.UUID]models.PlatformRole, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var items []models.PlatformRole
+	if err := r.DB.Find(&items, "id IN ?", ids).Error; err != nil {
+		return nil, err
+	}
+	for _, it := range items {
+		out[it.ID] = it
+	}
+	return out, nil
+}
+
 func (r *PlatformRoleRepository) GetByName(name string) (*models.PlatformRole, error) {
 	var item models.PlatformRole
 	err := r.DB.Where("name = ?", name).First(&item).Error

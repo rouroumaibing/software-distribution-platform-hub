@@ -62,6 +62,7 @@ type VersionStageStore interface {
 type VersionTaskStore interface {
 	Create(*models.PipelineTaskTemplate) error
 	ListByStageID(uuid.UUID) ([]models.PipelineTaskTemplate, error)
+	ListByPipelineID(uuid.UUID) (map[uuid.UUID][]models.PipelineTaskTemplate, error)
 	DeleteByStageID(uuid.UUID) error
 }
 
@@ -161,13 +162,10 @@ func (s *PipelineVersionService) currentSnapshot(pipelineID uuid.UUID) (models.S
 	if err != nil {
 		return models.Snapshot{}, err
 	}
-	byStage := make(map[uuid.UUID][]models.PipelineTaskTemplate, len(stages))
-	for _, st := range stages {
-		tasks, terr := s.tasks.ListByStageID(st.ID)
-		if terr != nil {
-			return models.Snapshot{}, terr
-		}
-		byStage[st.ID] = tasks
+	// One batched fetch for all stages (#88); BuildSnapshot reads by stage id.
+	byStage, err := s.tasks.ListByPipelineID(pipelineID)
+	if err != nil {
+		return models.Snapshot{}, err
 	}
 	return models.BuildSnapshot(p, stages, byStage), nil
 }

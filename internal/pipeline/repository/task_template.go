@@ -22,6 +22,26 @@ func (r *TaskTemplateRepository) ListByStageID(stageID uuid.UUID) ([]models.Pipe
 	return tasks, err
 }
 
+// ListByPipelineID returns every task template of a pipeline's stages,
+// grouped by stage id and ordered by display_order within each stage. It is
+// the batch form of calling ListByStageID once per stage (#88): one query
+// through a stage-id subquery instead of N.
+func (r *TaskTemplateRepository) ListByPipelineID(pipelineID uuid.UUID) (map[uuid.UUID][]models.PipelineTaskTemplate, error) {
+	var tasks []models.PipelineTaskTemplate
+	err := r.DB.
+		Where("stage_id IN (?)", r.DB.Model(&models.PipelineStage{}).Select("id").Where("pipeline_id = ?", pipelineID)).
+		Order("display_order asc").
+		Find(&tasks).Error
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID][]models.PipelineTaskTemplate, len(tasks))
+	for _, t := range tasks {
+		out[t.StageID] = append(out[t.StageID], t)
+	}
+	return out, nil
+}
+
 // ListAll returns every task template regardless of stage — the P1 global
 // key-scope bridge (runner-auth.md §4) iterates all declared
 // produces/consumes patterns in one indexed scan. Single-tenant template

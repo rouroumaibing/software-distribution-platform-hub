@@ -201,6 +201,13 @@ func (fakeTaskTemplateStore) ListByStageID(uuid.UUID) ([]pipelinemodels.Pipeline
 	}}, nil
 }
 
+// fakeStageStore yields a stage with the zero ID, so the batched view keys
+// on uuid.Nil.
+func (s fakeTaskTemplateStore) ListByPipelineID(uuid.UUID) (map[uuid.UUID][]pipelinemodels.PipelineTaskTemplate, error) {
+	rows, _ := s.ListByStageID(uuid.Nil)
+	return map[uuid.UUID][]pipelinemodels.PipelineTaskTemplate{uuid.Nil: rows}, nil
+}
+
 type fakeTargetStore struct {
 	status    string
 	heartbeat *time.Time

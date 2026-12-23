@@ -155,7 +155,10 @@ func (s stubStageStore) ListByPipelineID(uuid.UUID) ([]pipelinemodels.PipelineSt
 	return []pipelinemodels.PipelineStage{{ID: s.id, Name: "审批", Sequence: 1}}, nil
 }
 
-type stubTemplateStore struct{ timeout int }
+type stubTemplateStore struct {
+	timeout int
+	stageID uuid.UUID
+}
 
 func (s stubTemplateStore) ListAll() ([]pipelinemodels.PipelineTaskTemplate, error) {
 	return nil, nil
@@ -168,6 +171,11 @@ func (s stubTemplateStore) ListByStageID(uuid.UUID) ([]pipelinemodels.PipelineTa
 		Type:           runnerapi.TaskTypeApproval,
 		ApprovalConfig: cfg,
 	}}, nil
+}
+
+func (s stubTemplateStore) ListByPipelineID(uuid.UUID) (map[uuid.UUID][]pipelinemodels.PipelineTaskTemplate, error) {
+	rows, _ := s.ListByStageID(uuid.Nil)
+	return map[uuid.UUID][]pipelinemodels.PipelineTaskTemplate{s.stageID: rows}, nil
 }
 
 func jsonMarshalApprovalConfig(timeout int64) (datatypes.JSON, error) {
@@ -244,7 +252,7 @@ func timeoutFixture(t *testing.T, timeout int, age time.Duration) (*PipelineRunS
 		taskRepo:         stubTaskRunStore{taskName: "deploy-prod", taskID: taskRunID},
 		pipelineRepo:     fakePipelineDefStore{version: 1},
 		stageRepo:        stubStageStore{id: stageID},
-		taskTemplateRepo: stubTemplateStore{timeout: timeout},
+		taskTemplateRepo: stubTemplateStore{timeout: timeout, stageID: stageID},
 		targetSvc:        fakeTargetStore{status: targetmodels.TargetStatusOnline},
 		dispatchRepo:     dispatch,
 		approvalRepo:     approvals,
@@ -389,6 +397,11 @@ func (gateTemplateStore) ListByStageID(uuid.UUID) ([]pipelinemodels.PipelineTask
 		{Name: "approve", Type: runnerapi.TaskTypeApproval, ScriptArgs: datatypes.JSON("[]"),
 			Produces: datatypes.JSON("[]"), Consumes: datatypes.JSON("[]"), RetryPolicy: datatypes.JSON(`{"maxRetries":0}`)},
 	}, nil
+}
+
+func (gateTemplateStore) ListByPipelineID(uuid.UUID) (map[uuid.UUID][]pipelinemodels.PipelineTaskTemplate, error) {
+	rows, _ := gateTemplateStore{}.ListByStageID(uuid.Nil)
+	return map[uuid.UUID][]pipelinemodels.PipelineTaskTemplate{uuid.Nil: rows}, nil
 }
 
 func TestProductionGuard_RefusesProductionTriggerWithoutApprovalGate(t *testing.T) {
