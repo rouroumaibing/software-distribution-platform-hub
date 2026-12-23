@@ -20,6 +20,7 @@
 #   SDP_NAMESPACE             sdp 平台命名空间（默认 sdp-workflow）
 #   HARBOR_ADDR               harbor 域名（默认 harbor.sdpworkflow.com）
 #   HARBOR_PROJECT            harbor 项目名（默认 sdp）
+#   HARBOR_SCHEME             http | https（默认 https；本机 port-forward 演练用 http）
 #   HARBOR_PASSWORD           harbor admin 口令；缺省从集群 secret harbor-core-envvars
 #                             的 key HARBOR_ADMIN_PASSWORD 读取（与 pytest deploy_harbor 同源）
 #   KEEP_TAGS                 每 repository 保留的 tag 数（默认 5）
@@ -36,6 +37,7 @@ APPLY=0
 KEEP_TAGS="${KEEP_TAGS:-5}"
 NAMESPACE="${SDP_NAMESPACE:-sdp-workflow}"
 HARBOR_ADDR="${HARBOR_ADDR:-harbor.sdpworkflow.com}"
+HARBOR_SCHEME="${HARBOR_SCHEME:-https}"
 HARBOR_PROJECT="${HARBOR_PROJECT:-sdp}"
 HARBOR_PASSWORD="${HARBOR_PASSWORD:-}"
 HARBOR_USER="admin"
@@ -163,7 +165,7 @@ harbor_curl() {
     local code
     code="$(curl -sS -k -o "${BACKUP_DIR}/harbor-resp.json" -w '%{http_code}' \
         -u "${HARBOR_USER}:${HARBOR_PASSWORD}" -X "${method}" \
-        "https://${HARBOR_ADDR}/api/v2.0${path}")" || return 1
+        "${HARBOR_SCHEME}://${HARBOR_ADDR}/api/v2.0${path}")" || return 1
     [[ "${code}" =~ ^2 ]]
 }
 
