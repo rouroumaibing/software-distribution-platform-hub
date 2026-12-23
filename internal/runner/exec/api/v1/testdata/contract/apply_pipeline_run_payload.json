@@ -1,5 +1,7 @@
 {
   "name": "pr-123",
+  "runID": "3f1c9e6a-7b2d-4e8a-9c1f-5d6e7a8b9c0d",
+  "runToken": "rt-contract-sample",
   "namespace": "sdp-workflow",
   "spec": {
     "tasks": [
@@ -50,5 +52,8 @@
     "targetNamespace": "t1-p1-e1",
     "triggeredBy": "alice@example.com"
   },
-  "publishVersion": "v0.0.1"
+  "publishVersion": "v0.0.1",
+  "resumeFrom": [
+    "build"
+  ]
 }
