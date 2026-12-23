@@ -22,6 +22,37 @@ const (
 	RolloutRolledBack RolloutPhase = "RolledBack"
 )
 
+// AllRolloutPhases lists every RolloutPhase in declaration order, for
+// callers that need to iterate the enum (filters, validation) instead of
+// hand-copying the constant list.
+func AllRolloutPhases() []RolloutPhase {
+	return []RolloutPhase{
+		RolloutProgressing, RolloutPaused, RolloutHealthy, RolloutDegraded,
+		RolloutRollingBack, RolloutFailed, RolloutRolledBack,
+	}
+}
+
+// IsRolloutTerminal reports phases after which the step walk never resumes.
+// Healthy / Degraded / Failed / RolledBack are end states; Progressing,
+// Paused and RollingBack are not (RollingBack is the transition that still
+// has to converge to RolledBack). This is the single definition of
+// "finished" — completion_time stamping, the controller's stop set and the
+// release-view filter all derive from it instead of re-listing phases.
+func IsRolloutTerminal(p RolloutPhase) bool {
+	switch p {
+	case RolloutHealthy, RolloutDegraded, RolloutFailed, RolloutRolledBack:
+		return true
+	}
+	return false
+}
+
+// RolloutSucceeded reports terminal phases that count as a successful
+// release task: Healthy (all steps done) and RolledBack (a completed revert
+// is a handled outcome, not a failure). Degraded and Failed map to failure.
+func RolloutSucceeded(p RolloutPhase) bool {
+	return p == RolloutHealthy || p == RolloutRolledBack
+}
+
 // TrafficRoutingType selects how canary traffic is split.
 type TrafficRoutingType string
 

@@ -49,27 +49,43 @@ func (s *ReleaseService) Get(id uuid.UUID) (*models.RolloutRun, error) { return 
 //   - state:         语义键 all/running/paused/succeeded → RolloutPhase
 //     （releases 是全局资源，无组件作用域；"paused" 即 RolloutPhase=Paused）
 func (s *ReleaseService) List(p common.Pagination, pipelineRunID *uuid.UUID, state string, orgIDs []uuid.UUID) ([]models.RolloutRun, int64, error) {
-	phase, err := mapReleaseState(state)
+	phases, err := mapReleaseState(state)
 	if err != nil {
 		return nil, 0, err
 	}
-	return s.repo.List(p, pipelineRunID, phase, orgIDs)
+	return s.repo.List(p, pipelineRunID, phases, orgIDs)
 }
 
-// mapReleaseState 把发布视图的语义筛选键映射为 RolloutRun.Phase 值。空/"all"
-// 表示不过滤。非法键返回错误，由 handler 转 400（不静默放过）。
-func mapReleaseState(state string) (string, error) {
+// mapReleaseState 把发布视图的语义筛选键映射为 RolloutRun.Phase 集合。空/"all"
+// 表示不过滤。"succeeded" 覆盖所有「已结束且结果可接受」的终态（Healthy /
+// RolledBack，口径与 runnerapi.RolloutSucceeded 一致）；Degraded / Failed
+// 归 "failed"。非法键返回错误，由 handler 转 400（不静默放过）。
+func mapReleaseState(state string) ([]string, error) {
 	switch state {
 	case "", "all":
-		return "", nil
-	case "running": // 进行中
-		return string(runnerapi.RolloutProgressing), nil
+		return nil, nil
+	case "running": // 进行中（含回退中的过渡态）
+		return []string{
+			string(runnerapi.RolloutProgressing),
+			string(runnerapi.RolloutRollingBack),
+		}, nil
 	case "paused": // 已暂停
-		return string(runnerapi.RolloutPaused), nil
+		return []string{string(runnerapi.RolloutPaused)}, nil
 	case "succeeded": // 成功
-		return string(runnerapi.RolloutHealthy), nil
+		var ok []string
+		for _, p := range runnerapi.AllRolloutPhases() {
+			if runnerapi.RolloutSucceeded(p) {
+				ok = append(ok, string(p))
+			}
+		}
+		return ok, nil
+	case "failed": // 失败（健康检查过阈值未自动回退 / 部分失败）
+		return []string{
+			string(runnerapi.RolloutDegraded),
+			string(runnerapi.RolloutFailed),
+		}, nil
 	default:
-		return "", fmt.Errorf("invalid release state %q: want one of all|running|paused|succeeded", state)
+		return nil, fmt.Errorf("invalid release state %q: want one of all|running|paused|succeeded|failed", state)
 	}
 }
 

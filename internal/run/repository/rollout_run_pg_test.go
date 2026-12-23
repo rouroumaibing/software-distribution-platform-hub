@@ -94,3 +94,39 @@ func TestUpsertSnapshot_ConcurrentAppendsAreNotLost(t *testing.T) {
 		t.Fatalf("step_history lost frames: got %d entries, want %d", len(hist), writers*each)
 	}
 }
+
+// completion_time is stamped exactly on terminal phases (#83): RollingBack
+// is a transition and must NOT stamp it; RolledBack and Failed are true end
+// states and must. Before the fix the repository set was {Healthy, Degraded,
+// RollingBack}, so a rolled-back release never got a completion_time and a
+// mid-rollback one got it too early.
+func TestUpsertSnapshot_CompletionTimeOnlyOnTerminalPhases(t *testing.T) {
+	gdb := pgRepoDB(t)
+	repo := NewRolloutRunRepository(gdb)
+	cases := []struct {
+		phase    runnerapi.RolloutPhase
+		complete bool
+	}{
+		{runnerapi.RolloutProgressing, false},
+		{runnerapi.RolloutPaused, false},
+		{runnerapi.RolloutRollingBack, false},
+		{runnerapi.RolloutHealthy, true},
+		{runnerapi.RolloutDegraded, true},
+		{runnerapi.RolloutFailed, true},
+		{runnerapi.RolloutRolledBack, true},
+	}
+	for _, tc := range cases {
+		id := uuid.New()
+		ts := runnerapi.RolloutStatusSummary{Phase: tc.phase, WorkloadRef: "deploy/x"}
+		if err := repo.UpsertSnapshot(id, ts, time.Now()); err != nil {
+			t.Fatalf("%s: UpsertSnapshot: %v", tc.phase, err)
+		}
+		var row models.RolloutRun
+		if err := gdb.Where("task_run_id = ?", id).First(&row).Error; err != nil {
+			t.Fatalf("%s: read row: %v", tc.phase, err)
+		}
+		if (row.CompletionTime != nil) != tc.complete {
+			t.Errorf("%s: completion_time set = %v, want %v", tc.phase, row.CompletionTime != nil, tc.complete)
+		}
+	}
+}

@@ -38,18 +38,19 @@ func (r *RolloutRunRepository) GetByID(id uuid.UUID) (*models.RolloutRun, error)
 }
 
 // List returns rollout runs ordered by id desc, with optional filters by owning
-// PipelineRun (resolved through task_runs) and by rollout phase. phase == ""
-// means no phase filter. Pagination matches the rest of the API via
-// common.Pagination. (STATUS §2 #14: 发布视图 state 筛选后端支持)
-func (r *RolloutRunRepository) List(p common.Pagination, pipelineRunID *uuid.UUID, phase string, orgIDs []uuid.UUID) ([]models.RolloutRun, int64, error) {
+// PipelineRun (resolved through task_runs) and by rollout phase set. An empty
+// phases slice means no phase filter; a semantic filter key ("succeeded")
+// maps to more than one phase, hence a slice. Pagination matches the rest of
+// the API via common.Pagination. (STATUS §2 #14: 发布视图 state 筛选后端支持)
+func (r *RolloutRunRepository) List(p common.Pagination, pipelineRunID *uuid.UUID, phases []string, orgIDs []uuid.UUID) ([]models.RolloutRun, int64, error) {
 	var items []models.RolloutRun
 	var total int64
 	q := r.DB.Model(&models.RolloutRun{})
 	if pipelineRunID != nil {
 		q = q.Where("task_run_id IN (SELECT id FROM task_runs WHERE pipeline_run_id = ?)", *pipelineRunID)
 	}
-	if phase != "" {
-		q = q.Where("phase = ?", phase)
+	if len(phases) > 0 {
+		q = q.Where("phase IN ?", phases)
 	}
 	// Org visibility scope: a rollout run reaches its owning run through
 	// task_runs → pipeline_runs. Callers with an empty org set see nothing;
@@ -141,7 +142,7 @@ func (r *RolloutRunRepository) UpsertSnapshot(taskRunID uuid.UUID, ts runnerapi.
 			if ts.WorkloadRef != "" {
 				row.WorkloadRef = ts.WorkloadRef
 			}
-			if isTerminalRolloutPhase(ts.Phase) && row.CompletionTime == nil {
+			if runnerapi.IsRolloutTerminal(ts.Phase) && row.CompletionTime == nil {
 				row.CompletionTime = &at
 			}
 			if err := tx.Save(&row).Error; err != nil {
@@ -175,12 +176,6 @@ func lockTaskRun(tx *gorm.DB, taskRunID uuid.UUID) error {
 	return tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "rollout:"+taskRunID.String()).Error
 }
 
-// isTerminalRolloutPhase reports whether a reflux phase ends the progression
-// (Healthy / Degraded / RollingBack settle; Progressing / Paused do not).
-func isTerminalRolloutPhase(p runnerapi.RolloutPhase) bool {
-	switch p {
-	case runnerapi.RolloutHealthy, runnerapi.RolloutDegraded, runnerapi.RolloutRollingBack:
-		return true
-	}
-	return false
-}
+// completion_time is stamped when the rollout reaches a terminal phase
+// (runnerapi.IsRolloutTerminal). RollingBack is a transition and must not
+// stamp it; RolledBack / Failed are true end states and must (#83).

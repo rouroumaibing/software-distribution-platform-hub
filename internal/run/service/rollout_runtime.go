@@ -88,14 +88,15 @@ func (s *PipelineRunService) FinishRolloutTask(taskRunID uuid.UUID, phase runner
 	delete(s.rolloutStarted, taskRunID)
 	s.rolloutStartedMu.Unlock()
 
+	// Outcome mapping derives from runnerapi.RolloutSucceeded so the task row
+	// and every other terminal-phase consumer agree on what "finished OK"
+	// means (#83). A non-terminal phase here is a programming error upstream;
+	// it still resolves to Succeeded so the orchestrator never wedges.
 	var taskPhase runnerapi.TaskRunPhase
-	switch phase {
-	case runnerapi.RolloutHealthy, runnerapi.RolloutRolledBack:
+	if runnerapi.RolloutSucceeded(phase) {
 		taskPhase = runnerapi.TaskRunSucceeded
-	case runnerapi.RolloutDegraded, runnerapi.RolloutFailed:
+	} else {
 		taskPhase = runnerapi.TaskRunFailed
-	default:
-		taskPhase = runnerapi.TaskRunSucceeded
 	}
 	// Resolve the task row via the tracked run (rerun may have new rows, so
 	// match by the polled taskRunID through a full scan of the run's tasks).
