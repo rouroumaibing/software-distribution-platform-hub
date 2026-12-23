@@ -102,17 +102,9 @@ func (h *ReleaseHandler) List(c *gin.Context) {
 }
 
 func (h *ReleaseHandler) Get(c *gin.Context) {
-	id, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		common.Fail(c, http.StatusBadRequest, err)
-		return
-	}
-	item, err := h.svc.Get(id)
-	if err != nil {
+	common.RespondOne(c, h.svc.Get, func(c *gin.Context, err error) {
 		common.Fail(c, http.StatusNotFound, err)
-		return
-	}
-	common.OK(c, item)
+	})
 }
 
 func (h *ReleaseHandler) Update(c *gin.Context) {
@@ -145,14 +137,7 @@ func (h *ReleaseHandler) Update(c *gin.Context) {
 }
 
 func (h *ReleaseHandler) Delete(c *gin.Context) {
-	id, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		common.Fail(c, http.StatusBadRequest, err)
-		return
-	}
-	if err := h.svc.Delete(id); err != nil {
+	common.DeleteOne(c, h.svc.Delete, func(c *gin.Context, err error) {
 		common.Fail(c, http.StatusInternalServerError, err)
-		return
-	}
-	c.Status(http.StatusNoContent)
+	})
 }

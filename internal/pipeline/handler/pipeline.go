@@ -57,17 +57,9 @@ func (h *PipelineHandler) Create(c *gin.Context) {
 }
 
 func (h *PipelineHandler) Get(c *gin.Context) {
-	id, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		common.Fail(c, http.StatusBadRequest, err)
-		return
-	}
-	item, err := h.svc.Get(id)
-	if err != nil {
+	common.RespondOne(c, h.svc.Get, func(c *gin.Context, err error) {
 		common.Fail(c, http.StatusNotFound, err)
-		return
-	}
-	common.OK(c, item)
+	})
 }
 
 func (h *PipelineHandler) Update(c *gin.Context) {
@@ -89,12 +81,7 @@ func (h *PipelineHandler) Update(c *gin.Context) {
 }
 
 func (h *PipelineHandler) Delete(c *gin.Context) {
-	id, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		common.Fail(c, http.StatusBadRequest, err)
-		return
-	}
-	if err := h.svc.Delete(id); err != nil {
+	common.DeleteOne(c, h.svc.Delete, func(c *gin.Context, err error) {
 		// Propagate the domain error's HTTP status (e.g. 409 when run
 		// history still references the pipeline) instead of collapsing to 500.
 		if ae, ok := err.(*common.APIError); ok {
@@ -102,9 +89,7 @@ func (h *PipelineHandler) Delete(c *gin.Context) {
 			return
 		}
 		common.Fail(c, http.StatusInternalServerError, err)
-		return
-	}
-	c.Status(http.StatusNoContent)
+	})
 }
 
 // List serves the global /pipelines endpoint (cross-component), the backend

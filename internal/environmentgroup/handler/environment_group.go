@@ -51,17 +51,9 @@ func (h *EnvironmentGroupHandler) ListByComponent(c *gin.Context) {
 }
 
 func (h *EnvironmentGroupHandler) Get(c *gin.Context) {
-	id, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		common.Fail(c, http.StatusBadRequest, err)
-		return
-	}
-	item, err := h.svc.Get(id)
-	if err != nil {
+	common.RespondOne(c, h.svc.Get, func(c *gin.Context, err error) {
 		common.AbortWithError(c, err)
-		return
-	}
-	common.OK(c, item)
+	})
 }
 
 func (h *EnvironmentGroupHandler) Create(c *gin.Context) {
@@ -96,14 +88,7 @@ func (h *EnvironmentGroupHandler) Update(c *gin.Context) {
 }
 
 func (h *EnvironmentGroupHandler) Delete(c *gin.Context) {
-	id, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		common.Fail(c, http.StatusBadRequest, err)
-		return
-	}
-	if err := h.svc.Delete(id); err != nil {
+	common.DeleteOne(c, h.svc.Delete, func(c *gin.Context, err error) {
 		common.AbortWithError(c, err)
-		return
-	}
-	c.Status(http.StatusNoContent)
+	})
 }

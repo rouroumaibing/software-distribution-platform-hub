@@ -57,17 +57,9 @@ func (h *ComponentHandler) Create(c *gin.Context) {
 }
 
 func (h *ComponentHandler) Get(c *gin.Context) {
-	id, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		common.Fail(c, http.StatusBadRequest, err)
-		return
-	}
-	item, err := h.svc.Get(id)
-	if err != nil {
+	common.RespondOne(c, h.svc.Get, func(c *gin.Context, err error) {
 		common.Fail(c, http.StatusNotFound, err)
-		return
-	}
-	common.OK(c, item)
+	})
 }
 
 func (h *ComponentHandler) Update(c *gin.Context) {
