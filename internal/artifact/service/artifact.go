@@ -101,18 +101,6 @@ func classifyArtifact(key string) string {
 	}
 }
 
-// KeyDownloadURL mints a short-lived signed GET URL for an arbitrary storage
-// key — no artifact row required. Used by the runner's consume init
-// container (G-6) to fetch upstream task outputs, which live in the object
-// store but are (deliberately) not necessarily registered as browsable
-// artifacts.
-func (s *ArtifactService) KeyDownloadURL(key string) (string, error) {
-	if s.store == nil {
-		return "", storage.ErrNotConfigured
-	}
-	return s.store.PresignDownload(key, s.urlExpiry)
-}
-
 func (s *ArtifactService) Get(id uuid.UUID) (*models.Artifact, error) {
 	a, err := s.repo.GetByID(id)
 	if err != nil {
@@ -213,22 +201,6 @@ func (s *ArtifactService) Delete(id uuid.UUID) error {
 			a.ID, a.ComponentID, a.StorageKey, err)
 	}
 	return nil
-}
-
-// DownloadURL mints a short-lived signed URL against the object store
-// (S3 presigned GET, or a hub-served HMAC link with the local driver).
-func (s *ArtifactService) DownloadURL(id uuid.UUID) (string, error) {
-	if s.store == nil {
-		return "", storage.ErrNotConfigured
-	}
-	a, err := s.repo.GetByID(id)
-	if err != nil {
-		return "", err
-	}
-	if a.CleanupState == models.CleanupStatePendingDeletion {
-		return "", errPendingDeletion()
-	}
-	return s.store.PresignDownload(a.StorageKey, s.urlExpiry)
 }
 
 // UploadURL mints a short-lived signed PUT URL so archive tasks can push a

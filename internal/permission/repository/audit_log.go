@@ -27,14 +27,6 @@ func (r *AuditLogRepository) Append(entry *models.AuditLog) error {
 	return r.DB.Create(entry).Error
 }
 
-// Recent returns the latest n audit rows (newest first), optionally filtered
-// by action prefix. n is clamped to a sane ceiling by the caller.
-func (r *AuditLogRepository) Recent(limit int) ([]models.AuditLog, error) {
-	var rows []models.AuditLog
-	err := r.DB.Order("timestamp DESC").Limit(limit).Find(&rows).Error
-	return rows, err
-}
-
 // AuditQuery is the read-side filter set for GET /audit-logs (STATUS #19 /
 // CONSOLE-UI-GAPS §3.1). Every field is optional — zero values are dropped
 // from the WHERE clause, so an empty query degrades to "latest N rows".

@@ -338,21 +338,6 @@ func (s *EnvConfigService) ListVersions(componentID, environmentID uuid.UUID, li
 	return s.repo.ListVersions(componentID, environmentID, limit)
 }
 
-// LatestOverrides returns the flattened dotted-path overrides of the newest
-// version — the shape the trigger-time ${KEY} substitution consumes. A
-// scope with no document yields nil.
-func (s *EnvConfigService) LatestOverrides(componentID, environmentID uuid.UUID) map[string]string {
-	row, err := s.repo.Latest(componentID, environmentID)
-	if err != nil || row == nil {
-		return nil
-	}
-	ov, err := models.DecodeValues(row.Overrides)
-	if err != nil {
-		return nil
-	}
-	return models.FlattenValues(ov)
-}
-
 // sameValuesDoc reports whether two JSON documents are semantically equal.
 // Both sides are decoded to any (maps → map[string]any, numbers → float64)
 // and compared with reflect.DeepEqual, so whitespace and key order — which

@@ -127,9 +127,7 @@ type Coordinator struct {
 	cacheMu sync.RWMutex
 	cache   masterSnapshot
 
-	mu       sync.Mutex
-	queues   *ShardTaskPump
-	reporter *reportClient
+	mu sync.Mutex
 }
 
 // NewCoordinator builds a coordinator on the shared gorm handle.
@@ -178,7 +176,6 @@ func (c *Coordinator) tick(ctx context.Context) {
 	if err != nil {
 		applog.Infof("coordination: cluster lock acquire failed: %v", err)
 		c.setRole(RoleStandby)
-		c.syncWorkloadAssignment(ctx)
 		return
 	}
 	if clusterHolder != c.opts.ClusterID {
@@ -190,7 +187,6 @@ func (c *Coordinator) tick(ctx context.Context) {
 			}
 		}
 		c.setRole(RoleStandby)
-		c.syncWorkloadAssignment(ctx)
 		return
 	}
 
@@ -200,7 +196,6 @@ func (c *Coordinator) tick(ctx context.Context) {
 	if err != nil {
 		applog.Infof("coordination: instance lock acquire failed: %v", err)
 		c.setRole(RoleWorker)
-		c.syncWorkloadAssignment(ctx)
 		return
 	}
 	c.masterHint.Store(instHolder)
@@ -212,8 +207,7 @@ func (c *Coordinator) tick(ctx context.Context) {
 		applog.Infof("coordination: heartbeat failed: %v", err)
 	}
 
-	// 4. 角色重估 + 职责同步（master 重算映射；任一角色都把当前分片视图
-	// 推给队列管理器，standby 即清空——不领分片不消费）。
+	// 4. 角色重估 + 职责同步（master 重算映射）。
 	role := RoleWorker
 	if held {
 		role = RoleMaster
@@ -222,7 +216,6 @@ func (c *Coordinator) tick(ctx context.Context) {
 	if role == RoleMaster {
 		c.recompute(ctx)
 	}
-	c.syncWorkloadAssignment(ctx)
 	if prev != role {
 		applog.Infof("coordination: became %s (cluster %s holds the cluster lock, instance lock held=%v)",
 			role, c.opts.ClusterID, held)
@@ -331,66 +324,7 @@ func (c *Coordinator) Drain(ctx context.Context) error {
 		firstErr = err
 		applog.Infof("coordination: deregister during drain failed: %v", err)
 	}
-	if qm := c.queueManager(); qm != nil {
-		qm.Stop()
-	}
 	return firstErr
-}
-
-// AttachWorkload wires the sharded background work (§2.6) and starts its
-// queues. Business binding is deliberately not preset: dispatch_jobs re-drain
-// and agent-op sweeps attach here once their shard dimension is decided.
-//
-// Deprecated: this method is not called from the hub main path; only tests use
-// the shard queue framework today.
-func (c *Coordinator) AttachWorkload(ctx context.Context, src ShardSource, consumer TaskConsumer, qopts QueueOptions) {
-	qm := NewShardTaskPump(src, consumer, qopts)
-	qm.Start(ctx)
-	c.mu.Lock()
-	c.queues = qm
-	c.reporter = newReportClient(c.opts.HTTPPort)
-	c.mu.Unlock()
-}
-
-func (c *Coordinator) queueManager() *ShardTaskPump {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.queues
-}
-
-// syncWorkloadAssignment pushes the current shard view into the queue
-// manager (§2.5): as master the assignment comes from the local cache, as
-// worker it comes from a report to the current master (409 → follow the
-// returned holder on the next tick). Without an attached workload this is a
-// no-op.
-func (c *Coordinator) syncWorkloadAssignment(ctx context.Context) {
-	c.mu.Lock()
-	qm, reporter := c.queues, c.reporter
-	c.mu.Unlock()
-	if qm == nil {
-		return
-	}
-	switch c.Role() {
-	case RoleMaster:
-		shards, epoch := c.AssignmentFor(c.opts.PodIP)
-		qm.SetAssignment(shards, epoch)
-	case RoleWorker:
-		if reporter == nil || c.MasterHint() == "" || c.MasterHint() == c.opts.PodIP {
-			return
-		}
-		shards, epoch, err := reporter.Report(ctx, c.MasterHint(), ReportRequest{
-			PodIP:     c.opts.PodIP,
-			ClusterID: c.opts.ClusterID,
-		})
-		if err != nil {
-			// 保持旧分片继续消费；业务占坑语义兜底双消费（§2.6 挂接前提）。
-			applog.Infof("coordination: report to master %s failed: %v", c.MasterHint(), err)
-			return
-		}
-		qm.SetAssignment(shards, epoch)
-	default:
-		qm.SetAssignment(nil, c.currentEpoch())
-	}
 }
 
 func (c *Coordinator) currentEpoch() uint64 {

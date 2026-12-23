@@ -1,7 +1,6 @@
 package models
 
 import (
-	"encoding/json"
 	"time"
 )
 
@@ -41,10 +40,3 @@ func (AlertNotification) TableName() string { return "alert_notifications" }
 
 // Firing reports whether the alert is currently firing.
 func (a AlertNotification) Firing() bool { return a.Status == "firing" }
-
-// LabelsMap decodes the stored label JSON; corrupt rows degrade to empty.
-func (a AlertNotification) LabelsMap() map[string]string {
-	out := map[string]string{}
-	_ = json.Unmarshal([]byte(a.Labels), &out)
-	return out
-}

@@ -2,7 +2,6 @@ package coordination
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -83,20 +82,5 @@ func TestReportBadRequest(t *testing.T) {
 	w := postReport(testGinEngine(c), `{"podIP":"","clusterID":""}`)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", w.Code)
-	}
-}
-
-func TestReportClientFollowsConflictHint(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusConflict)
-		_, _ = w.Write([]byte(`{"master":"10.0.0.9"}`))
-	}))
-	defer srv.Close()
-
-	rc := newReportClient(portFromTestServer(srv))
-	_, _, err := rc.Report(context.Background(), "127.0.0.1", ReportRequest{PodIP: "p1", ClusterID: "a"})
-	var nm *NotMasterError
-	if !errors.As(err, &nm) || nm.Master != "10.0.0.9" {
-		t.Fatalf("err = %v, want NotMasterError with hint 10.0.0.9", err)
 	}
 }

@@ -22,18 +22,6 @@ import (
 
 // --- 窄 stub：与 approval_policy_test.go 的 stub 同接口、各自独立，避免耦合 ---
 
-type identityTaskRepo struct{ taskID uuid.UUID }
-
-func (s identityTaskRepo) ListAttempts(uuid.UUID) ([]models.TaskRunAttempt, error) { return nil, nil }
-func (s identityTaskRepo) ArchiveAttempt(*models.TaskRun, string, string) error    { return nil }
-
-func (identityTaskRepo) Upsert(*models.TaskRun) error                               { return nil }
-func (identityTaskRepo) SaveStatus(uuid.UUID, runnerapi.TaskRunStatusSummary) error { return nil }
-func (s identityTaskRepo) GetByRunAndTaskName(uuid.UUID, string) (*models.TaskRun, error) {
-	return &models.TaskRun{ID: s.taskID}, nil
-}
-func (identityTaskRepo) ListByPipelineRunID(uuid.UUID) ([]models.TaskRun, error) { return nil, nil }
-
 type recordingApprovalStore struct{ created []*models.PipelineApproval }
 
 func (s *recordingApprovalStore) Create(a *models.PipelineApproval) error {
@@ -116,11 +104,9 @@ func TestTriggerIdentityAbsentFallsBackDisplay(t *testing.T) {
 // --- 3) 审批行身份快照从 run 复制 ---
 
 func TestSeedApprovalsInheritsSub(t *testing.T) {
-	rec := &recordingApprovalStore{}
 	componentID, orgID := uuid.New(), uuid.New()
 	svc := &PipelineRunService{
-		approvalRepo:  rec,
-		taskRepo:      identityTaskRepo{taskID: uuid.New()},
+		approvalRepo:  &recordingApprovalStore{},
 		componentMeta: fakeComponentMeta{componentID: componentID, orgID: orgID},
 	}
 	run := &models.PipelineRun{
@@ -133,11 +119,12 @@ func TestSeedApprovalsInheritsSub(t *testing.T) {
 	spec := &runnerapi.PipelineRunSpec{
 		Tasks: []runnerapi.PipelineTaskSpec{{Name: "deploy-prod", Type: runnerapi.TaskTypeApproval}},
 	}
-	svc.seedApprovals(run, spec, componentID, orgID, true)
-	if len(rec.created) != 1 {
-		t.Fatalf("应播种 1 条审批行，得到 %d", len(rec.created))
+	taskRuns := []models.TaskRun{{ID: uuid.New(), TaskName: "deploy-prod"}}
+	rows := svc.buildApprovalRows(run, spec, componentID, orgID, true, taskRuns)
+	if len(rows) != 1 {
+		t.Fatalf("应构造 1 条审批行，得到 %d", len(rows))
 	}
-	pa := rec.created[0]
+	pa := rows[0]
 	if pa.RequestedBySub != "svc:cron:nightly" {
 		t.Fatalf("审批行身份列应从 run 复制，得到 %q", pa.RequestedBySub)
 	}

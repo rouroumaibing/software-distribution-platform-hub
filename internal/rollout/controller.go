@@ -6,8 +6,6 @@ import (
 	"sync"
 	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/canary"
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
@@ -241,10 +239,4 @@ func (c *Controller) checkTerminal(d canary.Decision) {
 // runnerapi.IsRolloutTerminal / RolloutOutcome so the sets cannot drift (#83).
 func isTerminal(p runnerapi.RolloutPhase) bool {
 	return runnerapi.IsRolloutTerminal(p)
-}
-
-// PauseClock exposes the timed-pause fields for the poller to persist across
-// restarts if needed (kept in-memory for now per D4).
-func (c *Controller) PauseClock() (*metav1.Time, int32) {
-	return c.state.Status.PauseStartTime, c.state.Status.PauseStepIndex
 }

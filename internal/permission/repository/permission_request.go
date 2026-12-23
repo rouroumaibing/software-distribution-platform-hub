@@ -29,8 +29,3 @@ func (r *PermissionRequestRepository) ListAll() ([]models.PermissionRequest, err
 	}
 	return items, nil
 }
-
-// ListByRequester returns every request filed by a subject (sub).
-func (r *PermissionRequestRepository) ListByRequester(sub string) ([]models.PermissionRequest, error) {
-	return r.Repository.ListWhere("requester = ?", sub)
-}

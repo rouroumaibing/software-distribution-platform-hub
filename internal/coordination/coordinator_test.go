@@ -302,33 +302,3 @@ func TestOneShotLockExclusiveWithinWindow(t *testing.T) {
 		t.Fatalf("post-expiry takeover: won=%v err=%v", won, err)
 	}
 }
-
-func TestSyncWorkloadAssignmentFollowsRole(t *testing.T) {
-	fl, fw := newFakeLeases(), &fakeWorkers{}
-	fw.setList("p1", "p2")
-	c := newCoordinator(fl, fw, testOpts("a", "p1"))
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	c.AttachWorkload(ctx, &fakeSource{}, &fakeConsumer{}, QueueOptions{ConsumeRate: 100})
-	defer c.queueManager().Stop()
-
-	c.tick(ctx) // master：本地缓存直接给分片
-	qm := c.queueManager()
-	qm.mu.Lock()
-	shards := append([]int(nil), qm.shards...)
-	qm.mu.Unlock()
-	want, _ := c.AssignmentFor("p1")
-	if len(shards) != len(want) {
-		t.Fatalf("qm shards = %v, want %v", shards, want)
-	}
-
-	// standby：分片清空。
-	fl.setHolder(KeyCluster, "b")
-	c.tick(ctx)
-	qm.mu.Lock()
-	shards = append([]int(nil), qm.shards...)
-	qm.mu.Unlock()
-	if len(shards) != 0 {
-		t.Fatalf("standby qm shards = %v, want empty", shards)
-	}
-}

@@ -82,8 +82,3 @@ const (
 	PipelineEnvTypeKubernetes = "kubernetes"
 	PipelineEnvTypeVM         = "vm"
 )
-
-// ValidPipelineEnvType reports whether s is a pipeline environment scope.
-func ValidPipelineEnvType(s string) bool {
-	return s == PipelineEnvTypeKubernetes || s == PipelineEnvTypeVM
-}

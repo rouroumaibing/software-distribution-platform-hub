@@ -59,19 +59,21 @@ func runKubernetes(ctx context.Context, m *connMaterial, cb *CallbackClient) (bo
 	if ns == "" {
 		ns = segmentNS
 	}
-	builder := &jobbuild.JobBuilder{
-		GitImage:      envOr("SDP_JOB_IMAGE_GIT", jobbuild.DefaultGitImage),
-		ArtifactImage: envOr("SDP_JOB_IMAGE_ARTIFACT", jobbuild.DefaultArtifactImage),
-		// helm / kubectl ship inside the exec image, so Release task Jobs reuse
-		// that image by default instead of pulling a separate helm/kubectl image
-		// from the registry. SDP_JOB_IMAGE_* still overrides for registries that
-		// want a dedicated tool image.
-		HelmImage:            envOr("SDP_JOB_IMAGE_HELM", envOr("SDP_EXEC_IMAGE", jobbuild.DefaultHelmImage)),
-		KubectlImage:         envOr("SDP_JOB_IMAGE_KUBECTL", envOr("SDP_EXEC_IMAGE", jobbuild.DefaultKubectlImage)),
-		HubBaseURL:           envOr("SDP_HUB_BASE_URL", "https://hub.sdp-workflow.svc:8080"),
-		HubCABundle:          string(m.CAPEM),
-		HardenTaskContainers: envOr("SDP_TASK_HARDEN", "true") != "false",
-	}
+	// Start from the package defaults so tests (which call NewJobBuilder
+	// directly) exercise the same baseline as production, then apply the
+	// environment overrides.
+	builder := jobbuild.NewJobBuilder()
+	builder.GitImage = envOr("SDP_JOB_IMAGE_GIT", jobbuild.DefaultGitImage)
+	builder.ArtifactImage = envOr("SDP_JOB_IMAGE_ARTIFACT", jobbuild.DefaultArtifactImage)
+	// helm / kubectl ship inside the exec image, so Release task Jobs reuse
+	// that image by default instead of pulling a separate helm/kubectl image
+	// from the registry. SDP_JOB_IMAGE_* still overrides for registries that
+	// want a dedicated tool image.
+	builder.HelmImage = envOr("SDP_JOB_IMAGE_HELM", envOr("SDP_EXEC_IMAGE", jobbuild.DefaultHelmImage))
+	builder.KubectlImage = envOr("SDP_JOB_IMAGE_KUBECTL", envOr("SDP_EXEC_IMAGE", jobbuild.DefaultKubectlImage))
+	builder.HubBaseURL = envOr("SDP_HUB_BASE_URL", "https://hub.sdp-workflow.svc:8080")
+	builder.HubCABundle = string(m.CAPEM)
+	builder.HardenTaskContainers = envOr("SDP_TASK_HARDEN", "true") != "false"
 	if err := ensureNamespace(ctx, clientset, ns); err != nil {
 		return false, describeTargetFailure(err, cfg.Host, ns)
 	}
