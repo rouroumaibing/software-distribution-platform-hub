@@ -10,37 +10,36 @@ type MessageType string
 
 // Wire constants fall in two groups. The live kinds (apply_pipeline_run,
 // status_update, log_chunk, segment_done) have producers and consumers on the
-// exec path. The rest are retired: their producers and consumers were removed
-// with the long-connection agent model (hub issue #38). They stay declared so
-// persisted enum strings keep decoding. Do not build on them.
+// exec path. Every other kind is retired: no producer or consumer exists, and
+// the constant is declared only so the persisted enum string keeps decoding.
+// Do not build on a retired kind.
 const (
 	// Hub -> exec Job
 	MessageApplyPipelineRun MessageType = "apply_pipeline_run"
-	// MessageApproveTask, MessageRerunTask, MessageCancelPipelineRun and
-	// MessageRolloutControl were the five control commands that used to ride
-	// the dispatch queue; control commands are now hub-local state machine
-	// transitions (advance()) and never ride this queue.
+
+	// Retired Hub -> exec Job kinds. Control commands are hub-local state
+	// machine transitions (advance()) and do not ride the dispatch queue;
+	// notify_jobs is a long-connection ping the exec path has no use for;
+	// agent_op / credential_rotate belong to the agent access model
+	// (agent_op ledger, per-target gateway credential rotation).
 	MessageApproveTask       MessageType = "approve_task"
 	MessageRerunTask         MessageType = "rerun_task"
 	MessageCancelPipelineRun MessageType = "cancel_pipeline_run"
 	MessageRolloutControl    MessageType = "rollout_control"
-	// MessageNotifyJobs was the lightweight "work is waiting" ping of the
-	// claim era. The exec path has no long connection to ping.
-	MessageNotifyJobs MessageType = "notify_jobs"
-	// MessageAgentOp and MessageCredential* belonged to the retired agent
-	// access model (agent_op ledger, per-target gateway credential rotation).
-	MessageAgentOp          MessageType = "agent_op"
-	MessageCredentialRotate MessageType = "credential_rotate"
+	MessageNotifyJobs        MessageType = "notify_jobs"
+	MessageAgentOp           MessageType = "agent_op"
+	MessageCredentialRotate  MessageType = "credential_rotate"
 
 	// exec Job -> Hub
 	MessageStatusUpdate MessageType = "status_update"
 	MessageLogChunk     MessageType = "log_chunk"
 	// MessageSegmentDone marks the end of one hub-enqueued execution segment.
 	MessageSegmentDone MessageType = "segment_done"
-	// Retired: liveness of the long connection; the exec path reports
-	// completion via segment_done instead.
-	MessageHeartbeat MessageType = "heartbeat"
-	// Retired with the agent access model.
+
+	// Retired exec Job -> Hub kinds. The exec path reports completion via
+	// segment_done, so there is no long-connection heartbeat; the agent
+	// op/info and credential ack frames belong to the agent access model.
+	MessageHeartbeat     MessageType = "heartbeat"
 	MessageCredentialAck MessageType = "credential_ack"
 	MessageAgentOpStatus MessageType = "agent_op_status"
 	MessageAgentOpLog    MessageType = "agent_op_log"

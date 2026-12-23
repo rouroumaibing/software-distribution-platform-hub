@@ -28,9 +28,9 @@ type State struct {
 	Status Status
 }
 
-// Status mirrors the subset of the runner's RolloutStatus the decision engine
-// reads. Step/weight/failure/pause-clock fields live here rather than in the
-// wire-level RolloutStatusSummary (which carries only the reflux projection).
+// Status is the rollout progress the decision engine reads. Step/weight/
+// failure/pause-clock fields live here rather than in the wire-level
+// RolloutStatusSummary (which carries only the reflux projection).
 type Status struct {
 	Phase               runnerapi.RolloutPhase
 	CurrentStepIndex    int32

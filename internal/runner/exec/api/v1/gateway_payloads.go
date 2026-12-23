@@ -161,98 +161,17 @@ const (
 	AnnCancelOperator = "sdp.io/cancel-operator"
 )
 
-// ApprovalDecisionRecord is one entry of the approval intent carried on a
-// TaskRun annotation. The handler appends to the list; the TaskRun
-// reconciler consumes it into Status.Approval.
-type ApprovalDecisionRecord struct {
-	Approver string `json:"approver"`
-	Rejected bool   `json:"rejected,omitempty"`
-}
-
 // Command-intent annotations. Dispatch handlers only stamp these; the
 // reconcilers consume them and are the sole writers of Status.
 const (
-	// AnnApprovalDecision holds a JSON list of ApprovalDecisionRecord.
+	// AnnApprovalDecision holds a JSON list of approval decisions as
+	// {approver, rejected} pairs.
 	AnnApprovalDecision = "sdp.io/approval-decision"
 	// AnnRerunRequested marks a rerun command on a TaskRun and on its owning
 	// PipelineRun (the latter revives a Failed run so the DAG can reschedule).
 	AnnRerunRequested = "sdp.io/rerun-requested"
 	AnnRerunOperator  = "sdp.io/rerun-operator"
 )
-
-// Agent op lifecycle states reported via MessageAgentOpStatus. They mirror
-// the hub-side agent_ops ledger (hub internal/target/models): the Runner may
-// move an op forward queued→running→succeeded|failed; terminal states are
-// immutable and rejected by the hub's transition guard.
-const (
-	AgentOpStatusRunning   = "running"
-	AgentOpStatusSucceeded = "succeeded"
-	AgentOpStatusFailed    = "failed"
-	AgentOpStreamStdout    = "stdout"
-	AgentOpStreamStderr    = "stderr"
-
-	// AgentOpTypeExec is the primary op dispatched to the Runner (§16.5):
-	// run a command/script in the target cluster as a Job.
-	AgentOpTypeExec = "exec"
-	// AgentOpTypeUpgrade self-upgrades the Runner binary itself
-	// (INSTALL-UPGRADE-EXECUTOR-DESIGN): Detail carries the target version;
-	// the runner replaces its own Deployment image via a kubectl Job and the
-	// hub settles the op from the upgraded runner's agent_info frame.
-	AgentOpTypeUpgrade = "upgrade"
-)
-
-// AgentOpDispatchPayload is the Hub -> Runner envelope carried by
-// MessageAgentOp. OpID identifies the hub-side agent_ops ledger row the
-// Runner's status/log reports must reference. Detail carries the op argument
-// verbatim (the command or script for exec). Kubeconfig is set only for
-// kubeconfig-access environments: the Runner is the direct-connect executor
-// and legitimately needs cluster access the hub itself does not have; the
-// wire is the authenticated gateway connection (§9.5 trust boundary).
-type AgentOpDispatchPayload struct {
-	OpID       string `json:"opID"`
-	TargetID   string `json:"targetID"`
-	EnvID      string `json:"envID,omitempty"`
-	OpType     string `json:"opType"` // exec | upgrade (self-upgrade runs as a kubectl Job)
-	Detail     string `json:"detail"`
-	Namespace  string `json:"namespace,omitempty"` // where the op's Job runs; hub supplies the environment namespace
-	Kubeconfig []byte `json:"kubeconfig,omitempty"`
-}
-
-// AgentOpStatusPayload is the Runner -> Hub envelope carried by
-// MessageAgentOpStatus: one lifecycle transition of a dispatched op.
-type AgentOpStatusPayload struct {
-	OpID    string `json:"opID"`
-	Status  string `json:"status"` // running | succeeded | failed
-	Message string `json:"message,omitempty"`
-}
-
-// AgentInfoPayload is the Runner -> Hub envelope carried by
-// MessageAgentInfo (RUNNER-REFLUX-SPEC §5): a one-shot self-identification
-// frame sent immediately after every successful (re)connect. The hub uses it
-// to persist targets.agent_version / last_seen_at (unlocking version
-// compatibility checks) and to reconcile a pending upgrade op: when the
-// freshly reconnected runner reports the version an upgrade was targeting,
-// the upgrade ledger row reaches its succeeded terminal state.
-//
-// TargetName is advisory only — the hub's connection-level identity (resolved
-// from X-Target-Name at dial time) is authoritative; a mismatch is audited
-// and the frame ignored, never trusted.
-type AgentInfoPayload struct {
-	AgentVersion string   `json:"agentVersion"`
-	OS           string   `json:"os"`
-	Arch         string   `json:"arch"`
-	Capabilities []string `json:"capabilities,omitempty"`
-	TargetName   string   `json:"targetName,omitempty"`
-	GoVersion    string   `json:"goVersion,omitempty"`
-}
-
-// AgentOpLogPayload is the Runner -> Hub envelope carried by
-// MessageAgentOpLog: one streamed output chunk of a running op.
-type AgentOpLogPayload struct {
-	OpID   string `json:"opID"`
-	Stream string `json:"stream,omitempty"` // stdout | stderr
-	Chunk  string `json:"chunk"`
-}
 
 // CredentialRotatePayload is the Hub -> Runner envelope carried by
 // MessageCredentialRotate. Credential is the plaintext replacement for the

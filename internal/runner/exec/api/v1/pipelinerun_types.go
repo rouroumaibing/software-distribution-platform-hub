@@ -50,36 +50,6 @@ const (
 	ExecutionModeSerial ExecutionMode = "Serial"
 )
 
-// EnvironmentType is the runner-side model of a target environment (C-13).
-// It's a coarse classification used for scheduling/quarantine decisions and
-// human-readable reporting; the authoritative environment identity is still
-// PipelineRunSpec.EnvironmentID (a hub-assigned UUID). The runner never
-// resolves environment semantics against the hub — it only validates/echoes
-// the class.
-type EnvironmentType string
-
-const (
-	EnvironmentDev       EnvironmentType = "dev"
-	EnvironmentTest      EnvironmentType = "test"
-	EnvironmentStaging   EnvironmentType = "staging"
-	EnvironmentProd      EnvironmentType = "prod"
-	EnvironmentCanary    EnvironmentType = "canary"
-	EnvironmentBlueGreen EnvironmentType = "bluegreen"
-)
-
-// IsValidEnvironment reports whether s is a known EnvironmentType. Unknown
-// values (including "") are rejected so a misconfigured hub payload fails
-// fast rather than silently scheduling into an unmodeled environment.
-func IsValidEnvironment(s string) bool {
-	switch EnvironmentType(s) {
-	case EnvironmentDev, EnvironmentTest, EnvironmentStaging,
-		EnvironmentProd, EnvironmentCanary, EnvironmentBlueGreen:
-		return true
-	default:
-		return false
-	}
-}
-
 // PipelineRunPhase represents the overall lifecycle phase of a PipelineRun.
 type PipelineRunPhase string
 
@@ -330,32 +300,6 @@ type ApprovalStatus struct {
 	// RejectedBy is set the moment any allowed approver rejects; a single
 	// rejection fails the PipelineRun.
 	RejectedBy string `json:"rejectedBy,omitempty"`
-}
-
-// PipelineRunStatus defines the observed state of a PipelineRun.
-type PipelineRunStatus struct {
-	// +kubebuilder:validation:Enum=Pending;Running;WaitingApproval;Succeeded;Failed;Cancelled
-	Phase PipelineRunPhase `json:"phase,omitempty"`
-
-	StartTime      *metav1.Time `json:"startTime,omitempty"`
-	CompletionTime *metav1.Time `json:"completionTime,omitempty"`
-
-	// Tasks mirrors the progress of every DAG node; index-aligned with
-	// Spec.Tasks by Name, not by array position.
-	Tasks []TaskRunStatusSummary `json:"tasks,omitempty"`
-
-	// CurrentApproval is set while Phase == WaitingApproval and cleared
-	// once the gate is resolved.
-	CurrentApproval *ApprovalStatus `json:"currentApproval,omitempty"`
-
-	// ObservedGeneration lets the controller (and the hub) detect whether
-	// Status reflects the latest Spec.
-	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-
-	// Message carries a human-readable explanation for Failed/Cancelled runs.
-	Message string `json:"message,omitempty"`
-
-	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
 // ReleaseSourceType selects how a Release task applies its software unit.

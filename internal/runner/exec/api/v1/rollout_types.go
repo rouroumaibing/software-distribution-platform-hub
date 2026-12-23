@@ -132,10 +132,9 @@ type RolloutSpec struct {
 	// +kubebuilder:default=true
 	AutoRollback bool `json:"autoRollback,omitempty"`
 
-	// DesiredAction is the operator's control intent. The dispatch handler
-	// writes it; the reconciler applies it to Status and clears one-shot
-	// commands. Empty means no pending intent (automatic step walk). Pause is
-	// a persistent desired state held until a later Promote/Rollback; Promote
+	// DesiredAction is the operator's control intent on the Rollout CR.
+	// Empty means no pending intent (automatic step walk). Pause is a
+	// persistent desired state held until a later Promote/Rollback; Promote
 	// advances one step; Rollback reverts to 0% canary and terminates.
 	// +kubebuilder:validation:Enum="";pause;promote;rollback
 	DesiredAction RolloutAction `json:"desiredAction,omitempty"`
@@ -143,58 +142,4 @@ type RolloutSpec struct {
 	// DesiredActionOperator records who issued DesiredAction, for the status
 	// message / audit. It is set and cleared with DesiredAction.
 	DesiredActionOperator string `json:"desiredActionOperator,omitempty"`
-}
-
-// RolloutStatus defines the observed state of a Rollout.
-type RolloutStatus struct {
-	// +kubebuilder:validation:Enum=Progressing;Paused;Healthy;Degraded;RollingBack;Failed;RolledBack
-	Phase RolloutPhase `json:"phase,omitempty"`
-
-	CurrentStepIndex int32 `json:"currentStepIndex,omitempty"`
-	CurrentWeight    int32 `json:"currentWeight,omitempty"`
-
-	StableReplicas int32 `json:"stableReplicas,omitempty"`
-	CanaryReplicas int32 `json:"canaryReplicas,omitempty"`
-
-	ConsecutiveFailures int32 `json:"consecutiveFailures,omitempty"`
-
-	LastHealthCheckTime *metav1.Time `json:"lastHealthCheckTime,omitempty"`
-	StartTime           *metav1.Time `json:"startTime,omitempty"`
-	CompletionTime      *metav1.Time `json:"completionTime,omitempty"`
-
-	// PauseStartTime is the entry time recorded for the current timed pause step.
-	PauseStartTime *metav1.Time `json:"pauseStartTime,omitempty"`
-	// PauseStepIndex is the step index PauseStartTime belongs to.
-	PauseStepIndex int32 `json:"pauseStepIndex,omitempty"`
-
-	Message string `json:"message,omitempty"`
-
-	Conditions []metav1.Condition `json:"conditions,omitempty"`
-}
-
-// Rollout control annotations are the legacy encoding of operator intents.
-// Current code only reads them as a compatibility fallback when
-// Spec.DesiredAction is empty; it never writes an intent here. New commands
-// go through Spec.DesiredAction.
-const (
-	AnnRolloutAction   = "sdp.io/rollout-action"
-	AnnRolloutPaused   = "sdp.io/rollout-paused"
-	AnnRolloutAborted  = "sdp.io/rollout-aborted"
-	AnnRolloutOperator = "sdp.io/rollout-operator"
-)
-
-// RolloutIntentFromAnnotations resolves the legacy annotation encoding into
-// the same RolloutAction vocabulary as Spec.DesiredAction. It returns empty
-// when no intent is encoded. Compatibility read path only.
-func RolloutIntentFromAnnotations(annotations map[string]string) RolloutAction {
-	if action := annotations[AnnRolloutAction]; action != "" {
-		return RolloutAction(action)
-	}
-	if annotations[AnnRolloutAborted] == "true" {
-		return RolloutActionRollback
-	}
-	if annotations[AnnRolloutPaused] == "true" {
-		return RolloutActionPause
-	}
-	return ""
 }
