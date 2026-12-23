@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -116,6 +117,12 @@ func (s *S3) Put(ctx context.Context, key string, r io.Reader, maxSize int64) (O
 		src = io.LimitReader(r, maxSize+1) // one extra byte detects the overflow
 	}
 	pr, pw := io.Pipe()
+	// The read end must be closed BEFORE waiting on the pump: io.Pipe is
+	// synchronous, so when PutObject returns early (transport error, ctx
+	// cancel, client-side validation) the pump is stuck in pw.Write and
+	// only closing the reader releases it. The deferred Close is a panic
+	// safety net, not the primary release path (#93).
+	defer pr.Close()
 	hash := sha256.New()
 	pumpErr := make(chan error, 1)
 	go func() {
@@ -127,13 +134,23 @@ func (s *S3) Put(ctx context.Context, key string, r io.Reader, maxSize int64) (O
 		pumpErr <- err
 	}()
 	info, perr := s.cli.PutObject(ctx, s.bucket, key, pr, -1, minio.PutObjectOptions{})
-	rerr := <-pumpErr
+	// Release the pump whatever PutObject did. On success the pump has
+	// already closed pw and this is a no-op; on early return it unblocks the
+	// pump with ErrClosedPipe so the receive below cannot hang.
 	_ = pr.Close()
-	if rerr != nil {
+	rerr := <-pumpErr
+	// Error precedence: a pump error other than ErrClosedPipe is a root cause
+	// (ErrTooLarge, source read failure) that PutObject merely observed as a
+	// failed body, so it wins. Otherwise PutObject's own error is real and
+	// the pump's ErrClosedPipe is just our Close unblocking it.
+	if rerr != nil && !errors.Is(rerr, io.ErrClosedPipe) {
 		return ObjectInfo{}, rerr
 	}
 	if perr != nil {
 		return ObjectInfo{}, fmt.Errorf("storage: put object: %w", perr)
+	}
+	if rerr != nil {
+		return ObjectInfo{}, rerr
 	}
 	return ObjectInfo{Key: key, Size: info.Size, SHA256: hex.EncodeToString(hash.Sum(nil)), ModTime: info.LastModified}, nil
 }
