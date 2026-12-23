@@ -72,7 +72,7 @@ func (s *PipelineRunService) Trigger(pipelineID uuid.UUID, req *models.TriggerRe
 	if err != nil {
 		return nil, err
 	}
-	run, err := s.createRun(pipelineID, targetID, spec, ns, paramsJSON, p.Version, req)
+	run, err := s.createRun(createRunInputs{pipelineID: pipelineID, targetID: targetID, spec: spec, ns: ns, paramsJSON: paramsJSON, version: p.Version, req: req})
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +171,7 @@ func (s *PipelineRunService) triggerFanout(pipelineID uuid.UUID, req *models.Tri
 		if err != nil {
 			return nil, err
 		}
-		run, err := s.createRun(pipelineID, tid, spec, ns, paramsJSON, p.Version, req)
+		run, err := s.createRun(createRunInputs{pipelineID: pipelineID, targetID: tid, spec: spec, ns: ns, paramsJSON: paramsJSON, version: p.Version, req: req})
 		if err != nil {
 			// Partial-fanout compensation: every run created before the
 			// failure is cancelled through the normal cancel path — queued /
@@ -204,7 +204,22 @@ func firstNonEmpty(vals ...string) string {
 // durable execution row. Only a failure to persist the run/row itself is fatal:
 // the executor claims the row on its own cadence, so run creation is decoupled
 // from cluster availability.
-func (s *PipelineRunService) createRun(pipelineID, targetID uuid.UUID, spec *runnerapi.PipelineRunSpec, ns string, paramsJSON []byte, version int, req *models.TriggerRequest) (*models.PipelineRun, error) {
+// createRunInputs bundles what the two trigger paths (single target and
+// fan-out) derive per target before a run row can be built. It exists so
+// createRun does not take seven positional arguments (#87).
+type createRunInputs struct {
+	pipelineID uuid.UUID
+	targetID   uuid.UUID
+	spec       *runnerapi.PipelineRunSpec
+	ns         string
+	paramsJSON []byte
+	version    int
+	req        *models.TriggerRequest
+}
+
+func (s *PipelineRunService) createRun(in createRunInputs) (*models.PipelineRun, error) {
+	pipelineID, targetID, spec, ns, paramsJSON, version, req :=
+		in.pipelineID, in.targetID, in.spec, in.ns, in.paramsJSON, in.version, in.req
 	policy, err := s.concurrencyPolicyOf(pipelineID)
 	if err != nil {
 		return nil, err

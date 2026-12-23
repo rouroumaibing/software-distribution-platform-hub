@@ -87,54 +87,30 @@ func Evaluate(s *State, canaryReady, canaryDesired, totalReplicas int32, healthy
 	// to roll back must not freeze the revert).
 	if status.Phase == runnerapi.RolloutRollingBack {
 		if canaryDesired <= 0 && canaryReady <= 0 {
-			return Decision{
-				Phase:               runnerapi.RolloutRolledBack,
-				CurrentStepIndex:    status.CurrentStepIndex,
-				CurrentWeight:       0,
-				CanaryReplicas:      0,
-				StableReplicas:      totalReplicas,
-				ConsecutiveFailures: status.ConsecutiveFailures,
-				Message:             "rollback complete",
-			}
+			return decisionAt(status.CurrentStepIndex, 0, totalReplicas).
+				with(runnerapi.RolloutRolledBack, "rollback complete").
+				carryingFailures(status.ConsecutiveFailures)
 		}
-		return Decision{
-			Phase:               runnerapi.RolloutRollingBack,
-			CurrentStepIndex:    status.CurrentStepIndex,
-			CurrentWeight:       0,
-			CanaryReplicas:      0,
-			StableReplicas:      totalReplicas,
-			ConsecutiveFailures: status.ConsecutiveFailures,
-			RequeueAfter:        healthInterval(spec),
-			Message:             "rolling back to 0% canary",
-		}
+		return decisionAt(status.CurrentStepIndex, 0, totalReplicas).
+			with(runnerapi.RolloutRollingBack, "rolling back to 0% canary").
+			carryingFailures(status.ConsecutiveFailures).
+			requeueEvery(healthInterval(spec))
 	}
 
 	// Operator hold: keep the current weight and step; nothing below may move
 	// the walk forward. The hold is expressed as Phase=Paused for the wire
 	// projection, but the flag — not the phase — is what keeps it in place.
 	if status.OperatorPaused {
-		return Decision{
-			Phase:               runnerapi.RolloutPaused,
-			CurrentStepIndex:    status.CurrentStepIndex,
-			CurrentWeight:       status.CurrentWeight,
-			CanaryReplicas:      effectiveCanaryReplicas(status.CurrentWeight, totalReplicas),
-			StableReplicas:      totalReplicas - effectiveCanaryReplicas(status.CurrentWeight, totalReplicas),
-			ConsecutiveFailures: status.ConsecutiveFailures,
-			RequeueAfter:        healthInterval(spec),
-			Message:             "paused by operator",
-		}
+		return decisionAt(status.CurrentStepIndex, status.CurrentWeight, totalReplicas).
+			with(runnerapi.RolloutPaused, "paused by operator").
+			carryingFailures(status.ConsecutiveFailures).
+			requeueEvery(healthInterval(spec))
 	}
 
 	// All steps consumed: rollout complete; keep the last weight.
 	if status.CurrentStepIndex >= int32(len(spec.Steps)) {
-		return Decision{
-			Phase:            runnerapi.RolloutHealthy,
-			CurrentStepIndex: status.CurrentStepIndex,
-			CurrentWeight:    status.CurrentWeight,
-			CanaryReplicas:   effectiveCanaryReplicas(status.CurrentWeight, totalReplicas),
-			StableReplicas:   totalReplicas - effectiveCanaryReplicas(status.CurrentWeight, totalReplicas),
-			Message:          "all steps complete",
-		}
+		return decisionAt(status.CurrentStepIndex, status.CurrentWeight, totalReplicas).
+			with(runnerapi.RolloutHealthy, "all steps complete")
 	}
 
 	step := spec.Steps[status.CurrentStepIndex]
@@ -142,14 +118,8 @@ func Evaluate(s *State, canaryReady, canaryDesired, totalReplicas int32, healthy
 	// Pause step: hold at the current weight. A Duration-carrying pause
 	// resumes once the elapsed clock for THIS step has expired and healthy.
 	if step.Pause != nil {
-		d := Decision{
-			Phase:            runnerapi.RolloutPaused,
-			CurrentStepIndex: status.CurrentStepIndex,
-			CurrentWeight:    status.CurrentWeight,
-			CanaryReplicas:   effectiveCanaryReplicas(status.CurrentWeight, totalReplicas),
-			StableReplicas:   totalReplicas - effectiveCanaryReplicas(status.CurrentWeight, totalReplicas),
-			Message:          "paused at step",
-		}
+		d := decisionAt(status.CurrentStepIndex, status.CurrentWeight, totalReplicas).
+			with(runnerapi.RolloutPaused, "paused at step")
 		if step.Pause.Duration != nil {
 			d.RequeueAfter = step.Pause.Duration.Duration
 			if status.PauseStartTime != nil &&
@@ -165,29 +135,17 @@ func Evaluate(s *State, canaryReady, canaryDesired, totalReplicas int32, healthy
 
 	// A malformed step (no setWeight, no pause) is skipped.
 	if step.SetWeight == nil {
-		return Decision{
-			Phase:            runnerapi.RolloutProgressing,
-			CurrentStepIndex: status.CurrentStepIndex + 1,
-			CurrentWeight:    status.CurrentWeight,
-			CanaryReplicas:   effectiveCanaryReplicas(status.CurrentWeight, totalReplicas),
-			StableReplicas:   totalReplicas - effectiveCanaryReplicas(status.CurrentWeight, totalReplicas),
-			Message:          "step had no setWeight/pause, skipping",
-		}
+		return decisionAt(status.CurrentStepIndex+1, status.CurrentWeight, totalReplicas).
+			with(runnerapi.RolloutProgressing, "step had no setWeight/pause, skipping")
 	}
 
 	target := *step.SetWeight
 
 	// Still scaling toward the step's target weight — don't judge health yet.
 	if status.CurrentWeight != target {
-		return Decision{
-			Phase:            runnerapi.RolloutProgressing,
-			CurrentStepIndex: status.CurrentStepIndex,
-			CurrentWeight:    target,
-			CanaryReplicas:   effectiveCanaryReplicas(target, totalReplicas),
-			StableReplicas:   totalReplicas - effectiveCanaryReplicas(target, totalReplicas),
-			RequeueAfter:     healthInterval(spec),
-			Message:          "scaling to weight",
-		}
+		return decisionAt(status.CurrentStepIndex, target, totalReplicas).
+			with(runnerapi.RolloutProgressing, "scaling to weight").
+			requeueEvery(healthInterval(spec))
 	}
 
 	// At the target weight: wait for Ready AND healthy.
@@ -210,26 +168,14 @@ func Evaluate(s *State, canaryReady, canaryDesired, totalReplicas int32, healthy
 		// Without auto-rollback, a canary past the threshold must stop as a
 		// terminal Failed rollout rather than wait at the same weight forever.
 		if !spec.AutoRollback && spec.HealthCheck.FailureThreshold > 0 && cf >= spec.HealthCheck.FailureThreshold {
-			return Decision{
-				Phase:               runnerapi.RolloutFailed,
-				CurrentStepIndex:    status.CurrentStepIndex,
-				CurrentWeight:       target,
-				CanaryReplicas:      effectiveCanaryReplicas(target, totalReplicas),
-				StableReplicas:      totalReplicas - effectiveCanaryReplicas(target, totalReplicas),
-				ConsecutiveFailures: cf,
-				Message:             "health check failed past threshold, rollout failed",
-			}
+			return decisionAt(status.CurrentStepIndex, target, totalReplicas).
+				with(runnerapi.RolloutFailed, "health check failed past threshold, rollout failed").
+				carryingFailures(cf)
 		}
-		return Decision{
-			Phase:               runnerapi.RolloutProgressing,
-			CurrentStepIndex:    status.CurrentStepIndex,
-			CurrentWeight:       target,
-			CanaryReplicas:      effectiveCanaryReplicas(target, totalReplicas),
-			StableReplicas:      totalReplicas - effectiveCanaryReplicas(target, totalReplicas),
-			ConsecutiveFailures: cf,
-			RequeueAfter:        healthInterval(spec),
-			Message:             "waiting for canary health",
-		}
+		return decisionAt(status.CurrentStepIndex, target, totalReplicas).
+			with(runnerapi.RolloutProgressing, "waiting for canary health").
+			carryingFailures(cf).
+			requeueEvery(healthInterval(spec))
 	}
 
 	// Healthy at this weight: advance, pre-setting CurrentWeight to the next
@@ -240,16 +186,38 @@ func Evaluate(s *State, canaryReady, canaryDesired, totalReplicas int32, healthy
 			nextWeight = *nxt.SetWeight
 		}
 	}
+	return decisionAt(status.CurrentStepIndex+1, nextWeight, totalReplicas).
+		with(runnerapi.RolloutProgressing, "healthy at weight, advancing").
+		requeueEvery(healthInterval(spec))
+}
+
+// decisionAt builds the four positional fields every Decision shares: the
+// step index, the weight, and the canary/stable replica split that weight
+// implies. Callers layer phase, message, failure count and requeue on top.
+func decisionAt(stepIdx, weight, total int32) Decision {
+	c := effectiveCanaryReplicas(weight, total)
 	return Decision{
-		Phase:               runnerapi.RolloutProgressing,
-		CurrentStepIndex:    status.CurrentStepIndex + 1,
-		CurrentWeight:       nextWeight,
-		CanaryReplicas:      effectiveCanaryReplicas(nextWeight, totalReplicas),
-		StableReplicas:      totalReplicas - effectiveCanaryReplicas(nextWeight, totalReplicas),
-		ConsecutiveFailures: 0,
-		RequeueAfter:        healthInterval(spec),
-		Message:             "healthy at weight, advancing",
+		CurrentStepIndex: stepIdx,
+		CurrentWeight:    weight,
+		CanaryReplicas:   c,
+		StableReplicas:   total - c,
 	}
+}
+
+func (d Decision) with(phase runnerapi.RolloutPhase, message string) Decision {
+	d.Phase = phase
+	d.Message = message
+	return d
+}
+
+func (d Decision) carryingFailures(n int32) Decision {
+	d.ConsecutiveFailures = n
+	return d
+}
+
+func (d Decision) requeueEvery(interval time.Duration) Decision {
+	d.RequeueAfter = interval
+	return d
 }
 
 // RollbackDecision builds the Decision used when a health probe fails past
