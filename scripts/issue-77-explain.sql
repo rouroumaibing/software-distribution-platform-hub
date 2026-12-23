@@ -20,7 +20,9 @@
 --     -f - < scripts/issue-77-explain.sql > tmp/issue-77-explain/$(date +%F).txt
 --
 -- 执行前替换：
---   :'component_id' / :'pipeline_id' / :'run_id' / :'task_name' / :'environment_id'
+--   :'component_id' / :'pipeline_id' / :'run_id' / :'task_name' / :'environment_id' / :'subject'
+--   subject 是 audit_log.subject 的真值 = Keycloak sub（UUID），不是用户名；取法：
+--     SELECT DISTINCT subject FROM audit_log LIMIT 5;
 --   用 psql -v 传入，取一条真实数据的 id（第 0 节 sample 查询给出取法）。
 --   未传时 psql 对 :'var' 展开为空串导致语法错——这是刻意的 fail-closed，避免对
 --   假 id 跑出无意义的 EXPLAIN。
@@ -30,7 +32,7 @@
 \timing off
 \echo ===== 0. 量级与样本 id（结论只对这些量级有效）=====
 SELECT 'dispatch_jobs'    AS tbl, count(*) FROM dispatch_jobs
-UNION ALL SELECT 'audit_logs',        count(*) FROM audit_logs
+UNION ALL SELECT 'audit_log',        count(*) FROM audit_log
 UNION ALL SELECT 'pipeline_runs',     count(*) FROM pipeline_runs
 UNION ALL SELECT 'rollout_runs',      count(*) FROM rollout_runs
 UNION ALL SELECT 'task_run_logs',     count(*) FROM task_run_logs
@@ -75,20 +77,20 @@ SELECT * FROM (
 SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'dispatch_jobs';
 
 \echo
-\echo ===== 2. audit_logs Query（增长最快；当前无索引）=====
+\echo ===== 2. audit_log Query（增长最快；当前无索引）=====
 \echo --- 2a. 典型列表面：按时间倒序分页
 EXPLAIN (ANALYZE, BUFFERS)
-SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT 20 OFFSET 0;
+SELECT * FROM audit_log ORDER BY timestamp DESC LIMIT 20 OFFSET 0;
 \echo --- 2b. 带主体过滤
 EXPLAIN (ANALYZE, BUFFERS)
-SELECT * FROM audit_logs WHERE subject = 'admin' ORDER BY timestamp DESC LIMIT 20;
+SELECT * FROM audit_log WHERE subject = :'subject' ORDER BY timestamp DESC LIMIT 20;
 \echo --- 2c. action 前缀 LIKE（注意是否走索引：普通 btree 对 LIKE '%...' 无效，仅前缀 LIKE 'xxx%' 可能走）
 EXPLAIN (ANALYZE, BUFFERS)
-SELECT * FROM audit_logs WHERE action LIKE 'pipeline.%' ORDER BY timestamp DESC LIMIT 20;
+SELECT * FROM audit_log WHERE action LIKE 'pipeline.%' ORDER BY timestamp DESC LIMIT 20;
 \echo --- 2d. reason ILIKE '%kw%'（预期 Seq Scan；判断是否可接受）
 EXPLAIN (ANALYZE, BUFFERS)
-SELECT * FROM audit_logs WHERE reason ILIKE '%error%' ORDER BY timestamp DESC LIMIT 20;
-SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'audit_logs';
+SELECT * FROM audit_log WHERE reason ILIKE '%error%' ORDER BY timestamp DESC LIMIT 20;
+SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'audit_log';
 
 \echo
 \echo ===== 3. pipeline_runs FindAll（默认 created_at desc）=====
