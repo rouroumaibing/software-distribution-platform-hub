@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 
 	"gorm.io/datatypes"
 

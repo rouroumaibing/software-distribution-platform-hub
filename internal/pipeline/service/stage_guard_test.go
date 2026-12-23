@@ -12,7 +12,7 @@ import (
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 // 覆盖 backlog B-15 的父存在性校验（"关掉孤儿制造入口"）。全部用内存 fake，

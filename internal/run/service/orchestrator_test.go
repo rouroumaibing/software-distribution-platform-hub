@@ -6,7 +6,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 // threeTaskSpec is a linear DAG: build -> approve -> release. It mirrors the

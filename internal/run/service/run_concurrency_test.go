@@ -13,7 +13,7 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	pipelinemodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 // policyPipelineDefStore returns a pipeline with a fixed O-41 concurrency
@@ -108,7 +108,7 @@ func TestTriggerQueueParksAndPromotes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second trigger under queue must succeed (park): %v", err)
 	}
-	if second[0].Phase != runnerapi.PipelineRunPendingQueue {
+	if second[0].Phase != models.PipelineRunPendingQueue {
 		t.Fatalf("second run must park as PendingQueue, got %s", second[0].Phase)
 	}
 	var held *models.DispatchJob

@@ -12,8 +12,7 @@ type MessageType string
 // status_update, log_chunk, segment_done) have producers and consumers on the
 // exec path. The rest are retired: their producers and consumers were removed
 // with the long-connection agent model (hub issue #38). They stay declared so
-// the wire-type parity check (go run ./hack/protocol-contract) keeps the full
-// enum, and so persisted enum strings keep decoding. Do not build on them.
+// persisted enum strings keep decoding. Do not build on them.
 const (
 	// Hub -> exec Job
 	MessageApplyPipelineRun MessageType = "apply_pipeline_run"

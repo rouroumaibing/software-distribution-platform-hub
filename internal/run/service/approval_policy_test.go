@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/datatypes"
 
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	pipelinemodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"

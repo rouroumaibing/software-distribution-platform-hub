@@ -1,4 +1,4 @@
-package runner
+package v1
 
 import (
 	"bytes"
@@ -10,12 +10,12 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// roundTrip decodes a runner-produced JSON sample into a hub-side runner
-// type and re-encodes it, asserting the wire form is byte-equivalent (modulo
-// whitespace). This proves the hub copy is a faithful projection of runner's
-// api/v1: any missing field, extra field, or divergent JSON tag breaks
-// the equality check. DisallowUnknownFields makes the decode fail loudly if
-// runner ever adds a field the hub copy lacks.
+// roundTrip decodes a captured wire sample into the protocol type and
+// re-encodes it, asserting the JSON form is equivalent (modulo whitespace).
+// This pins the wire contract against drift: any renamed field, changed JSON
+// tag, or dropped field breaks the equality check. DisallowUnknownFields
+// makes the decode fail loudly if a sample carries a field the type lacks,
+// so a protocol change without a fixture update is caught here.
 func roundTrip(t *testing.T, file string, v any) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "contract", file))
@@ -78,6 +78,9 @@ func TestContractMessageStatus(t *testing.T) {
 // TestEnumValues locks the string values of every enum the hub persists or
 // branches on. These strings may already be in DB rows / gateway frames, so a
 // value change is a breaking wire change and must not happen silently.
+//
+// The hub-side write whitelist (ValidTaskType) lives in internal/run/models
+// and is covered by its own test.
 func TestEnumValues(t *testing.T) {
 	phase := map[PipelineRunPhase]string{
 		PipelineRunPending: "Pending", PipelineRunRunning: "Running",
@@ -109,11 +112,7 @@ func TestEnumValues(t *testing.T) {
 	}
 	for k, want := range tt {
 		assert.Equal(t, want, string(k))
-		// 写入侧白名单必须覆盖每个已声明类型：新增枚举而漏登 ValidTaskType
-		// 时，API 会把合法类型当非法拒绝。
-		assert.True(t, ValidTaskType(k), "declared task type %s must pass ValidTaskType", k)
 	}
-	assert.False(t, ValidTaskType("Deploy"), "undeclared task type must not pass ValidTaskType")
 	em := map[ExecutionMode]string{
 		ExecutionModeParallel: "Parallel", ExecutionModeSerial: "Serial",
 	}

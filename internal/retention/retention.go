@@ -18,18 +18,18 @@ import (
 	"time"
 
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
+	v1 "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 	"gorm.io/gorm"
 )
 
 // terminalPhases are the PipelineRun phases after which a run is immutable and
-// safe to garbage-collect. Values mirror the runner.PipelineRunPhase
+// safe to garbage-collect. Values mirror the wire protocol's PipelineRunPhase
 // terminal set by referencing the constants, so a rename upstream surfaces
 // here as a compile error instead of a silent GC miss.
 var terminalPhases = []string{
-	string(runner.PipelineRunSucceeded),
-	string(runner.PipelineRunFailed),
-	string(runner.PipelineRunCancelled),
+	string(v1.PipelineRunSucceeded),
+	string(v1.PipelineRunFailed),
+	string(v1.PipelineRunCancelled),
 }
 
 // BlobDeleter is the delete-only object-store capability the artifact

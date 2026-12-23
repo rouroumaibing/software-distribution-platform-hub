@@ -3,7 +3,7 @@ package models
 import (
 	"github.com/google/uuid"
 
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 // TriggerRequest is the JSON body of POST /pipelines/:pipelineId/runs. It

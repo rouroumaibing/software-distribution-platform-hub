@@ -12,7 +12,7 @@ import (
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runtoken"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
@@ -122,7 +122,7 @@ func (f *fakePipelineRunStore) FindQueued(limit int) ([]models.PipelineRun, erro
 	defer f.mu.Unlock()
 	var out []models.PipelineRun
 	for _, r := range f.runs {
-		if r.Phase == runnerapi.PipelineRunPendingQueue {
+		if r.Phase == models.PipelineRunPendingQueue {
 			out = append(out, *r)
 		}
 	}

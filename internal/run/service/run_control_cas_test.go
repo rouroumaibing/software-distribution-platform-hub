@@ -8,7 +8,7 @@ import (
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runtoken"
 )
 
@@ -37,7 +37,7 @@ func TestCancelRun_Queued_RetiresHeldJob(t *testing.T) {
 		TargetID:    uuid.New(),
 		CRName:      "pr-q",
 		CRNamespace: "sdp-runs",
-		Phase:       runnerapi.PipelineRunPendingQueue,
+		Phase:       models.PipelineRunPendingQueue,
 	}
 	svc, _ := controlServiceCAS(run)
 	store := svc.dispatchRepo.(*fakeDispatchStore)

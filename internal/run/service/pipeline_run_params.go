@@ -10,7 +10,7 @@ import (
 	uuid "github.com/google/uuid"
 	"gorm.io/datatypes"
 
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 
 	runmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 

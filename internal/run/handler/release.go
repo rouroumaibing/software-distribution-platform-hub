@@ -13,7 +13,7 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/service"
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 // ReleaseHandler serves the /releases CRUD surface consumed by the console's

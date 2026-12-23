@@ -14,7 +14,8 @@ import (
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/repository"
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
+	runmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 type TaskTemplateService struct {
@@ -108,7 +109,7 @@ func (s *TaskTemplateService) rejectFieldsMaskedByEnvType(stageID uuid.UUID, t *
 // then drives it through the default (Build) branch while the console shows
 // an unknown label — a silent misclassification rather than a failed save.
 func validateTaskType(t runnerapi.PipelineTaskType) error {
-	if runnerapi.ValidTaskType(t) {
+	if runmodels.ValidTaskType(t) {
 		return nil
 	}
 	return common.DomainErrorWithReasons(common.KindPipeline, http.StatusBadRequest, 11,

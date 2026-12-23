@@ -8,7 +8,7 @@
 - **构建产物统一落在 `output/` 下**（`make build` 的 `output/bin/hub`、`make package` 的 `output/{charts,images}/` 与交付包），清理即一条 `rm -rf output`；
 - `package` 产物（交付包）默认版本 `26.12.0`、架构 `amd64`（命名规范见 docs 仓 `shared/VERSIONING.md`）；
 - **起服务**：`make start-dev`（后台运行，pid 文件 + 进程组管理）→ `make stop-dev`；
-- 本仓产出两个镜像：**hub**（控制面）与**执行镜像**（源码 `internal/runner/exec` + `cmd/runner`，制品名 `software-distribution-platform-runner`，是 hub `EXEC_IMAGE` 的一次性 exec Job 消费方，无独立 chart）。hub 的线协议类型（exec 闭包 `internal/runner/exec/api/v1` 的派生快照）位于 `internal/runner/hub/`，hub 可独立构建。
+- 本仓产出两个镜像：**hub**（控制面）与**执行镜像**（源码 `internal/runner/exec` + `cmd/runner`，制品名 `software-distribution-platform-runner`，是 hub `EXEC_IMAGE` 的一次性 exec Job 消费方，无独立 chart）。两者直接共用线协议类型包 `internal/runner/exec/api/v1`（无快照），依赖方向由 `hack/wire-boundary.sh` 守卫，hub 可独立构建。
 
 | make target | 作用 |
 | --- | --- |
@@ -38,7 +38,7 @@
 | `artifact` / `cascade` / `retention` | 制品库（上传/下载/GC）；跨资源级联删除契约（409 verdict）；数据生命周期保留与 GC |
 | `catalog` / `component` / `pipeline` / `run` / `canary` / `rollout` | 服务树、组件、流水线定义与运行（含 C-06 serial 调度派生、`GET /runs/:id/stage-progress` 按 `TaskRun.StageName` 聚合）；渐进式交付决策（纯逻辑，不依赖 K8s）与发布控制 |
 | `target` / `environment` / `environmentgroup` | 目标注册表（含 enroll-token）、环境（test/exec）、环境分组 |
-| `executor` / `runner` | 内置执行器：在目标集群起一次性 exec Job（`EXEC_IMAGE`）并回收回调；`runner/hub` 为线协议类型快照（`runner/exec` 为可执行体源码，`cmd/runner` 为其入口） |
+| `executor` / `runner` | 内置执行器：在目标集群起一次性 exec Job（`EXEC_IMAGE`）并回收回调；`runner/exec/api/v1` 为 hub↔exec 共用的线协议类型包（`runner/exec` 其余子包为可执行体源码，`cmd/runner` 为其入口） |
 | `coordination` | 多实例协调：共享 PG 租约两级选主、drain 端点；分片队列（`ShardQueue` / `ShardSource` / `AttachWorkload`）当前未挂接主路径，仅测试调用 |
 | `runtoken` / `session` / `auth` | 每次 run 的短期 JWT 签发与校验；httpOnly cookie 承载的 AES-GCM 加密 session；登录模式 |
 | `credentials` | 凭据托管：AES-GCM 信封加密落库（`codec`，API 只回 `xxxSet`），`parse-kubeconfig` 结构化解析（拒绝 exec 插件） |

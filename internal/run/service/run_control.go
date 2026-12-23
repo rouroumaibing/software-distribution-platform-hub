@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/datatypes"
 
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
@@ -66,12 +66,12 @@ func (s *PipelineRunService) CancelRun(ctx context.Context, runID uuid.UUID, ope
 	// 仍被投递）。The phase write is a PendingQueue-guarded CAS: when the
 	// promotion sweep wins the race, this reloads and falls through to the
 	// active-run path below instead of overwriting the promotion.
-	if run.Phase == runnerapi.PipelineRunPendingQueue {
+	if run.Phase == models.PipelineRunPendingQueue {
 		cancelled := false
 		if cas, ok := s.repo.(phaseCASStore); ok {
 			now := time.Now()
 			rows, uerr := cas.TransitionPhase(run.ID,
-				[]string{string(runnerapi.PipelineRunPendingQueue)},
+				[]string{string(models.PipelineRunPendingQueue)},
 				runnerapi.PipelineRunCancelled, "cancelled while queued", &now)
 			if uerr != nil {
 				return uerr

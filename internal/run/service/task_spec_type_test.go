@@ -9,7 +9,7 @@ import (
 	"gorm.io/datatypes"
 
 	pipelinemodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 // typeConfiguredTemplate is a task template row whose type-specific columns are

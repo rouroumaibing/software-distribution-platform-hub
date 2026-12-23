@@ -6,20 +6,17 @@
 //
 // What lives here:
 //
-//   - api/v1  — wire protocol between hub and exec body (single source
-//     of truth for message types and payloads).
+//   - api/v1  — wire protocol between hub and exec body. Both binaries
+//     import this one package. Dependency direction is enforced by
+//     hack/wire-boundary.sh.
 //   - execmode      — the exec body's main loop (cmd/runner → execmode.Run),
 //     dispatching on SDP_ENV_TYPE (kubernetes | vm).
 //   - jobbuild      — constructs the task Job object for a DAG node.
-//   - config, config/crd — exec-side settings and the legacy CRD schemas.
 //
 // What it is NOT:
 //
 //   - It is not the hub side. The hub's claim/launch/cleanup logic lives in
 //     internal/executor, which never imports this package's loop.
-//   - It is not internal/runner/hub. That package is a derived, read-only
-//     snapshot of api/v1 types for hub code that must not depend on
-//     the exec body; api/v1 here is the source, runner the mirror.
 //
 // The "runner" in the package and image name is historical: the standalone
 // runner repository was retired (issue #38) and its exec closure moved here.

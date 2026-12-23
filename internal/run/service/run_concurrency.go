@@ -11,7 +11,7 @@ import (
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	pipelinemodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 // activeRunPhases 是 O-41 的容量口径：占用同 pipeline 并发配额的非终态阶段。
@@ -95,7 +95,7 @@ func (s *PipelineRunService) dispatchStateForRun(runID uuid.UUID) models.Dispatc
 		return models.DispatchJobPending
 	}
 	run, err := s.repo.GetByID(runID)
-	if err != nil || run.Phase != runnerapi.PipelineRunPendingQueue {
+	if err != nil || run.Phase != models.PipelineRunPendingQueue {
 		return models.DispatchJobPending
 	}
 	return models.DispatchJobHeld
@@ -106,7 +106,7 @@ func (s *PipelineRunService) dispatchStateForRun(runID uuid.UUID) models.Dispatc
 // too (the O-39 timeout counts from COALESCE(start_time, created_at)), so the
 // write must accept the same rows the snapshot returned.
 func activeRunPhasesPlusQueued() []string {
-	return append([]string{string(runnerapi.PipelineRunPendingQueue)}, activeRunPhases...)
+	return append([]string{string(models.PipelineRunPendingQueue)}, activeRunPhases...)
 }
 
 // SweepQueued promotes PendingQueue runs (O-41) as capacity frees: per
@@ -137,7 +137,7 @@ func (s *PipelineRunService) SweepQueued(_ context.Context) error {
 			promoted := false
 			if cas, ok := s.repo.(phaseCASStore); ok {
 				rows, uerr := cas.TransitionPhase(run.ID,
-					[]string{string(runnerapi.PipelineRunPendingQueue)},
+					[]string{string(models.PipelineRunPendingQueue)},
 					runnerapi.PipelineRunPending, "", nil)
 				if uerr != nil {
 					applog.Warnf("queued-run sweep: promote run=%s: %v", run.ID, uerr)
@@ -165,7 +165,7 @@ func (s *PipelineRunService) SweepQueued(_ context.Context) error {
 				if cas, ok := s.repo.(phaseCASStore); ok {
 					if _, rerr := cas.TransitionPhase(run.ID,
 						[]string{string(runnerapi.PipelineRunPending)},
-						runnerapi.PipelineRunPendingQueue, "", nil); rerr != nil {
+						models.PipelineRunPendingQueue, "", nil); rerr != nil {
 						applog.Warnf("queued-run sweep: promotion rollback failed run=%s: %v", run.ID, rerr)
 					}
 				}

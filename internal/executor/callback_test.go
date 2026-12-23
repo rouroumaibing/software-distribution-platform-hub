@@ -15,7 +15,7 @@ import (
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
 	runmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 type fakeSink struct {

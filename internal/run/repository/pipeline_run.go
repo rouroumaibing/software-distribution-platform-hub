@@ -10,7 +10,7 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	pipelinemodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 type PipelineRunRepository struct {
@@ -226,7 +226,7 @@ func (r *PipelineRunRepository) FindTimedOut(now time.Time) ([]models.PipelineRu
 // sweep can promote them to Pending as capacity frees. limit<=0 means unbounded.
 func (r *PipelineRunRepository) FindQueued(limit int) ([]models.PipelineRun, error) {
 	var runs []models.PipelineRun
-	q := r.DB.Where("phase = ?", "PendingQueue").Order("created_at asc")
+	q := r.DB.Where("phase = ?", string(models.PipelineRunPendingQueue)).Order("created_at asc")
 	if limit > 0 {
 		q = q.Limit(limit)
 	}
@@ -306,7 +306,7 @@ func (r *PipelineRunRepository) CreateRunWithQuota(run *models.PipelineRun, pipe
 		case policy == pipelinemodels.ConcurrencyForbid && n >= 1:
 			return models.ErrConcurrencyForbid
 		case policy == pipelinemodels.ConcurrencyQueue && n >= limit:
-			run.Phase = runnerapi.PipelineRunPendingQueue
+			run.Phase = models.PipelineRunPendingQueue
 		default:
 			run.Phase = runnerapi.PipelineRunPending
 		}

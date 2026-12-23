@@ -9,13 +9,10 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 )
 
-// This file holds the small helpers the permission handlers share. Every
-// permission handler used to open with the same seven lines — parse the path
-// id, 400 on failure, call the service, map the error, write the envelope —
-// and the duplication made "which handlers return 400 on a bad id" a question
-// answered by reading each file. The helpers below pin that shape in one
-// place; the handler files keep only what is specific to them (which service
-// method, which model).
+// This file holds the small helpers the permission handlers share: parse the
+// path id (400 on failure), call the service, map the error, write the
+// envelope. The handler files keep only what is specific to them (which
+// service method, which model).
 //
 // fail is always failPermission for this package; it is passed in so the
 // helpers stay free of package-level policy and remain easy to test in

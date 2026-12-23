@@ -16,6 +16,9 @@ coverage/
 # 裸写 `hub` 会连带忽略源码目录 `cmd/hub/`（gitignore 按任意层级路径名匹配），
 # 导致 cmd/hub 下的新文件被 git add -A 静默跳过。
 /hub
+# `go build ./cmd/runner` 同理在仓根产出 exec 二进制；锚定 `/runner`，
+# 裸写会连带忽略源码目录 `internal/runner/`。
+/runner
 
 # ===== swaggo 生成的 API 文档：**刻意不忽略，必须入库** =====
 # swagger/{docs.go,swagger.json,swagger.yaml} 虽由 `swag init` 生成，但 docs.go 是

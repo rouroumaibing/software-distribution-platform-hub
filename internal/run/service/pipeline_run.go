@@ -12,7 +12,7 @@ import (
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
-	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/hub"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
@@ -310,7 +310,7 @@ func (s *PipelineRunService) createRun(pipelineID, targetID uuid.UUID, spec *run
 		msg := "failed to enqueue dispatch: " + err.Error()
 		if cas, ok := s.repo.(phaseCASStore); ok {
 			if _, uerr := cas.TransitionPhase(run.ID,
-				[]string{string(runnerapi.PipelineRunPending), string(runnerapi.PipelineRunPendingQueue)},
+				[]string{string(runnerapi.PipelineRunPending), string(models.PipelineRunPendingQueue)},
 				runnerapi.PipelineRunFailed, msg, nil); uerr != nil {
 				applog.Warnf("run: mark failed after enqueue error for run %s: %v", run.ID, uerr)
 			}
@@ -419,7 +419,7 @@ func resolveStartPhase(s *PipelineRunService, pipelineID uuid.UUID) (runnerapi.P
 			return "", qerr
 		}
 		if queued {
-			phase = runnerapi.PipelineRunPendingQueue
+			phase = models.PipelineRunPendingQueue
 		}
 	}
 	return phase, nil
@@ -1324,7 +1324,7 @@ func (s *PipelineRunService) Redispatch(ctx context.Context, runID uuid.UUID) (*
 	// the run the moment the held job is released (and bypass the O-41 quota
 	// while queued). Terminal runs have nothing to redeliver either.
 	switch run.Phase {
-	case runnerapi.PipelineRunPendingQueue:
+	case models.PipelineRunPendingQueue:
 		return nil, fmt.Errorf("run %s is queued (O-41): its held job is delivered on promotion; redispatch is not applicable", runID)
 	case runnerapi.PipelineRunSucceeded, runnerapi.PipelineRunCancelled:
 		return nil, fmt.Errorf("run %s is in terminal phase %s; re-trigger the pipeline instead", runID, run.Phase)
