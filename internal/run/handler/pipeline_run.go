@@ -40,6 +40,7 @@ func NewPipelineRunHandler(svc *service.PipelineRunService) *PipelineRunHandler 
 // @Param request body models.TriggerRequest true "Trigger request"
 // @Success 201 {object} common.Envelope
 // @Failure 400 {object} common.Envelope
+// @Failure 409 {object} common.Envelope "No online target available (ERR.06409001); register or bring a target online"
 // @Failure 500 {object} common.Envelope
 // @Router /pipelines/{pipelineId}/runs [post]
 func (h *PipelineRunHandler) Trigger(c *gin.Context) {
@@ -62,8 +63,8 @@ func (h *PipelineRunHandler) Trigger(c *gin.Context) {
 	runs, err := h.svc.Trigger(pipelineID, &req)
 	if err != nil {
 		// AbortWithError 归一化错误：缺失/软删的 pipeline (gorm.ErrRecordNotFound)
-		// 与明确的域错误都映射成正确状态码 (404 / 403 / 500)，而非一刀切 500
-		// (run 触发路径未补齐项 #1)。
+		// 与明确的域错误都映射成正确状态码 (404 / 403 / 409 / 500)，而非一刀切 500
+		// (run 触发路径未补齐项 #1)。409 = 无在线 target (ErrNoOnlineTarget, hub#94)。
 		common.AbortWithError(c, err)
 		return
 	}

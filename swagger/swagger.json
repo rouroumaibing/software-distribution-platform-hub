@@ -1165,6 +1165,12 @@
                             "$ref": "#/definitions/common.Envelope"
                         }
                     },
+                    "409": {
+                        "description": "No online target available (ERR.06409001); register or bring a target online",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
