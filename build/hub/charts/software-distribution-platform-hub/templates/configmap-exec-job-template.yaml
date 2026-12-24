@@ -42,6 +42,13 @@ data:
           containers:
             - name: executor
               image: placeholder
+{{- /* 任务 Job（exec 在目标集群拉起）的镜像拉取凭据：经 env 传给 exec 进程，
+       由 execmode 写进任务 Pod spec。非契约 env，applyContract 原样保留。 */ -}}
+{{- if .Values.execJob.taskImagePullSecrets }}
+              env:
+                - name: SDP_TASK_IMAGE_PULL_SECRETS
+                  value: {{ join "," .Values.execJob.taskImagePullSecrets | quote }}
+{{- end }}
               resources:
                 requests:
                   cpu: {{ .Values.execJob.resources.requests.cpu | quote }}
@@ -54,7 +61,13 @@ data:
 {{- end }}
 {{- if .Values.execJob.imagePullSecrets }}
           imagePullSecrets:
-{{ toYaml .Values.execJob.imagePullSecrets | indent 12 }}
+{{- range .Values.execJob.imagePullSecrets }}
+{{- if kindIs "string" . }}
+            - name: {{ . | quote }}
+{{- else }}
+            - name: {{ .name | quote }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- if .Values.execJob.nodeSelector }}
           nodeSelector:

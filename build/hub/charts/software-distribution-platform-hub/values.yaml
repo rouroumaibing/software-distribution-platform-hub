@@ -60,8 +60,15 @@ execJob:
   # https 回调，不需要访问本集群 API，默认留空用命名空间 default SA 即可。
   # 注意：填了名字就必须确保该 SA 已存在（本 chart 不创建它），否则 Pod 无法调度。
   serviceAccountName: ""
-  # 私有 registry 拉取 exec 镜像的凭据；留空不渲染。
+  # 私有 registry 拉取 exec 镜像的凭据；留空不渲染。元素为 Secret 名字符串
+  # （--set execJob.imagePullSecrets[0]=<name>）或 {name: <name>} 对象均可，
+  # 模板统一渲染成 LocalObjectReference（- name: <name>）。
   imagePullSecrets: []
+  # exec 容器在目标集群上拉起的「任务 Job」所用的镜像拉取凭据名列表
+  # （目标集群同命名空间内的 Secret）。任务镜像来自私有 registry 时必填，
+  # 否则 kubelet 拉取 401、任务 Pod 卡在 ImagePullBackOff。凭据只挂在任务
+  # Pod spec 上，不改任务 Job 的 ServiceAccount（默认留空）。
+  taskImagePullSecrets: []
   nodeSelector: {}
   tolerations: []
   templateOverride: ""
