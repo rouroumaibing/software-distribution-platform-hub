@@ -138,8 +138,8 @@ func (v *vmExec) execTask(ctx context.Context, task sdpv1.PipelineTaskSpec) {
 	errR, errW := io.Pipe()
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go streamToChunks(&wg, outR, "stdout", task.Name, v.material, v.cb)
-	go streamToChunks(&wg, errR, "stderr", task.Name, v.material, v.cb)
+	go streamToChunks(&wg, outR, "stdout", task.Name, v.material.Payload, v.cb)
+	go streamToChunks(&wg, errR, "stderr", task.Name, v.material.Payload, v.cb)
 
 	code, err := v.runner.Run(ctx, host, v.material.auth(), script, outW, errW)
 	_ = outW.Close()
@@ -224,7 +224,7 @@ func (v *vmExec) phaseFor(summary *runSummary) sdpv1.PipelineRunPhase {
 
 // streamToChunks splits one output stream into log chunk frames (same soft
 // 8KB cap as pkg/logstream) and ships them through the callback transport.
-func streamToChunks(wg *sync.WaitGroup, r io.Reader, stream, task string, m *connMaterial, cb *CallbackClient) {
+func streamToChunks(wg *sync.WaitGroup, r io.Reader, stream, task string, p sdpv1.ApplyPipelineRunPayload, cb *CallbackClient) {
 	defer wg.Done()
 	buf := make([]byte, 8*1024)
 	var carry []byte
@@ -233,23 +233,23 @@ func streamToChunks(wg *sync.WaitGroup, r io.Reader, stream, task string, m *con
 		if n > 0 {
 			carry = append(carry, buf[:n]...)
 			for len(carry) >= 8*1024 {
-				cb.SendLogChunk(chunkFrame(m, task, stream, carry[:8*1024]))
+				cb.SendLogChunk(chunkFrame(p, task, stream, carry[:8*1024]))
 				carry = carry[8*1024:]
 			}
 		}
 		if err != nil {
 			if len(carry) > 0 {
-				cb.SendLogChunk(chunkFrame(m, task, stream, carry))
+				cb.SendLogChunk(chunkFrame(p, task, stream, carry))
 			}
 			return
 		}
 	}
 }
 
-func chunkFrame(m *connMaterial, task, stream string, b []byte) sdpv1.LogChunkPayload {
+func chunkFrame(p sdpv1.ApplyPipelineRunPayload, task, stream string, b []byte) sdpv1.LogChunkPayload {
 	return sdpv1.LogChunkPayload{
-		TargetID:        m.Payload.RunID, // hub overwrites identity from the token's run
-		PipelineRunName: m.Payload.Name,
+		TargetID:        p.RunID, // hub overwrites identity from the token's run
+		PipelineRunName: p.Name,
 		TaskName:        task,
 		Stream:          stream,
 		Chunk:           string(b),

@@ -131,6 +131,12 @@ type JobBuilder struct {
 	// Wired from SDP_TASK_*_REQUEST / SDP_TASK_*_LIMIT via
 	// ParseDefaultTaskResources.
 	DefaultTaskResources *corev1.ResourceRequirements
+	// TaskImagePullSecrets are attached to every task Job pod spec so the
+	// kubelet on the target cluster can pull task images from a private
+	// registry. Pod-scoped credentials: the task Job keeps running as the
+	// namespace default ServiceAccount (E7 — exec pins no SA/Role).
+	// Wired from SDP_TASK_IMAGE_PULL_SECRETS (comma-separated).
+	TaskImagePullSecrets []corev1.LocalObjectReference
 }
 
 // ParseDefaultTaskResources builds the platform-default task Resources from
@@ -269,10 +275,11 @@ func (b *JobBuilder) Build(tr *sdpv1.TaskRun) *batchv1.Job {
 			BackoffLimit: &backoffLimit,
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
-					RestartPolicy:  corev1.RestartPolicyNever,
-					InitContainers: initContainers,
-					Containers:     []corev1.Container{main},
-					Volumes:        append(b.volumes(tr, jobName(tr)), caVolumes...),
+					RestartPolicy:    corev1.RestartPolicyNever,
+					InitContainers:   initContainers,
+					Containers:       []corev1.Container{main},
+					Volumes:          append(b.volumes(tr, jobName(tr)), caVolumes...),
+					ImagePullSecrets: b.TaskImagePullSecrets,
 				},
 			},
 		},

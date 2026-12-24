@@ -9,10 +9,12 @@ package execmode
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -74,6 +76,7 @@ func runKubernetes(ctx context.Context, m *connMaterial, cb *CallbackClient) (bo
 	builder.HubBaseURL = envOr("SDP_HUB_BASE_URL", "https://hub.sdp-workflow.svc:8080")
 	builder.HubCABundle = string(m.CAPEM)
 	builder.HardenTaskContainers = envOr("SDP_TASK_HARDEN", "true") != "false"
+	builder.TaskImagePullSecrets = parsePullSecrets(os.Getenv("SDP_TASK_IMAGE_PULL_SECRETS"))
 	if err := ensureNamespace(ctx, clientset, ns); err != nil {
 		return false, describeTargetFailure(err, cfg.Host, ns)
 	}
@@ -119,6 +122,22 @@ func runKubernetes(ctx context.Context, m *connMaterial, cb *CallbackClient) (bo
 // runTargetTask creates one target-cluster Job from the shared JobBuilder,
 // waits for its verdict, deletes it, and refluxes the task phase. A non-zero
 // Job outcome is a task failure; hub orchestrator owns retries via ResumeFrom.
+// parsePullSecrets turns the comma-separated SDP_TASK_IMAGE_PULL_SECRETS
+// value into pod-spec references. Blank segments are dropped so a trailing
+// comma never becomes a Secret named "".
+func parsePullSecrets(raw string) []corev1.LocalObjectReference {
+	if raw == "" {
+		return nil
+	}
+	var out []corev1.LocalObjectReference
+	for _, name := range strings.Split(raw, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			out = append(out, corev1.LocalObjectReference{Name: name})
+		}
+	}
+	return out
+}
+
 func runTargetTask(ctx context.Context, clientset kubernetes.Interface, builder *jobbuild.JobBuilder, p sdpv1.ApplyPipelineRunPayload, kubeconfig []byte, ns string, task sdpv1.PipelineTaskSpec, summary *runSummary, cb *CallbackClient) {
 	job := builder.Build(syntheticTaskRun(p, ns, task))
 	defer func() {
@@ -169,7 +188,28 @@ func runTargetTask(ctx context.Context, clientset kubernetes.Interface, builder 
 	if task.TimeoutSeconds > 0 {
 		deadlineCtx, cancel = context.WithTimeout(ctx, time.Duration(task.TimeoutSeconds)*time.Second)
 	}
-	defer cancel()
+	// Tail the task pod's main container and stream chunks back to the hub.
+	// The container name is taken from the Job spec ("main" for Build/Test,
+	// "release" for Release) rather than assumed. The deferred drain runs
+	// before the outer Job-deletion defer (LIFO), so teardown never truncates
+	// the task's log output.
+	mainContainer := ""
+	if cs := job.Spec.Template.Spec.Containers; len(cs) > 0 {
+		mainContainer = cs[0].Name
+	}
+	tailDone := make(chan struct{})
+	go func() {
+		defer close(tailDone)
+		tailPodLogs(deadlineCtx, clientset, ns, job.Name, mainContainer, p, task.Name, cb)
+	}()
+	defer func() {
+		select {
+		case <-tailDone:
+		case <-time.After(5 * time.Second):
+			cancel()
+			<-tailDone
+		}
+	}()
 
 	for {
 		select {
@@ -199,6 +239,52 @@ func runTargetTask(ctx context.Context, clientset kubernetes.Interface, builder 
 			return
 		}
 	}
+}
+
+// tailPodLogs follows the Job's main container (Containers[0] — "main" for
+// Build/Test tasks, "release" for Release) and ships its output as
+// MessageLogChunk frames. The pod is found by the Job's standard job-name
+// label; GetLogs is retried while the container is still starting.
+func tailPodLogs(ctx context.Context, clientset kubernetes.Interface, ns, jobName, container string, p sdpv1.ApplyPipelineRunPayload, taskName string, cb *CallbackClient) {
+	var podName string
+	for {
+		pods, err := clientset.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: "job-name=" + jobName})
+		if err == nil {
+			for _, pod := range pods.Items {
+				if pod.Status.Phase != corev1.PodPending {
+					podName = pod.Name
+					break
+				}
+			}
+		}
+		if podName != "" {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(pollInterval):
+		}
+	}
+	var stream io.ReadCloser
+	for {
+		req := clientset.CoreV1().Pods(ns).GetLogs(podName, &corev1.PodLogOptions{Container: container, Follow: true})
+		var err error
+		stream, err = req.Stream(ctx)
+		if err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(pollInterval):
+		}
+	}
+	defer stream.Close()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go streamToChunks(&wg, stream, "stdout", taskName, p, cb)
+	wg.Wait()
 }
 
 func reportTaskFrame(p sdpv1.ApplyPipelineRunPayload, summary *runSummary, cb *CallbackClient, task string) {
