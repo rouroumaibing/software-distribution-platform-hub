@@ -172,6 +172,61 @@ func TestApprovalCenter_Validation(t *testing.T) {
 	}
 }
 
+type centerRowsStore struct {
+	stubApprovalStore
+	rows []models.PipelineApproval
+}
+
+func (s *centerRowsStore) ListCenter(view, subject string, limit int) ([]models.PipelineApproval, error) {
+	if view != "pending" && view != "pending-assigned" {
+		return nil, nil
+	}
+	var out []models.PipelineApproval
+	for _, r := range s.rows {
+		if r.Status != "Pending" {
+			continue
+		}
+		if view == "pending-assigned" {
+			if subject != "" && !approvalAssignedTo(r.Assignee, subject) {
+				continue
+			}
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func TestApprovalCenter_PendingUnassignedGatedPerComponent(t *testing.T) {
+	allowedComp, deniedComp := uuid.New(), uuid.New()
+	store := &centerRowsStore{rows: []models.PipelineApproval{
+		{RunID: uuid.New(), ComponentID: allowedComp, Status: "Pending", Assignee: ""},
+		{RunID: uuid.New(), ComponentID: deniedComp, Status: "Pending", Assignee: ""},
+		{RunID: uuid.New(), ComponentID: deniedComp, Status: "Pending", Assignee: `["alice"]`},
+		{RunID: uuid.New(), ComponentID: deniedComp, Status: "Pending", Assignee: `["bob"]`},
+	}}
+	svc := &PipelineRunService{approvalRepo: store}
+	rows, err := svc.ApprovalCenter(ListCenterView{
+		View: "pending", Subject: "alice", Limit: 50,
+		CanApprove: func(cid uuid.UUID) bool { return cid == allowedComp },
+	})
+	if err != nil {
+		t.Fatalf("ApprovalCenter: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 rows (unassigned on allowed component + assigned to alice), got %d: %+v", len(rows), rows)
+	}
+	got := map[uuid.UUID]bool{}
+	for _, r := range rows {
+		got[r.RunID] = true
+	}
+	for _, r := range store.rows {
+		want := r.ComponentID == allowedComp && r.Assignee == "" || r.Assignee == `["alice"]`
+		if got[r.RunID] != want {
+			t.Fatalf("row %s (comp=%s assignee=%q): visible=%v want=%v", r.RunID, r.ComponentID, r.Assignee, got[r.RunID], want)
+		}
+	}
+}
+
 // gormNotFound is a local stand-in so the fake doesn't import gorm.
 func gormNotFound() error { return errPolicyNotFound{} }
 

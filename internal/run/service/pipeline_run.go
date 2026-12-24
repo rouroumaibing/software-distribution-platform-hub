@@ -832,7 +832,10 @@ func (s *PipelineRunService) selectTarget(reqTargetID *uuid.UUID) (uuid.UUID, er
 			return uuid.Nil, err
 		}
 		if tg.Status != targetmodels.TargetStatusOnline {
-			return uuid.Nil, fmt.Errorf("target %q is not online", tg.Name)
+			return uuid.Nil, common.DomainErrorWithReasons(
+				common.KindTarget, http.StatusConflict, 2, "target is not online",
+				fmt.Sprintf("target %q is not online", tg.Name),
+			)
 		}
 		return tg.ID, nil
 	}

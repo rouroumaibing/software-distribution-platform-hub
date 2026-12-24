@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -31,6 +32,10 @@ type ListCenterView struct {
 	View    string // pending | initiated | decided
 	Subject string
 	Limit   int
+	// CanApprove, when non-nil, gates the unassigned pending pool per row's
+	// component: pipeline:approval:approve is a component-scoped action, so a
+	// platform-level boolean cannot express "approver on this component".
+	CanApprove func(componentID uuid.UUID) bool
 }
 
 // ApprovalCenter returns the rows of one approval-center view for a subject.
@@ -46,7 +51,41 @@ func (s *PipelineRunService) ApprovalCenter(v ListCenterView) ([]models.Pipeline
 	if v.Limit <= 0 || v.Limit > 200 {
 		v.Limit = 50
 	}
+	if v.View == "pending" && v.CanApprove != nil {
+		// Load pending rows without the assignee predicate, then apply the
+		// per-component approval gate to unassigned rows while keeping the
+		// "assigned to me" rows visible regardless of component role.
+		rows, err := s.approvalRepo.ListCenter("pending", "", 200)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]models.PipelineApproval, 0, len(rows))
+		for _, row := range rows {
+			if row.Assignee != "" {
+				if !approvalAssignedTo(row.Assignee, v.Subject) {
+					continue
+				}
+			} else if !v.CanApprove(row.ComponentID) {
+				continue
+			}
+			out = append(out, row)
+			if len(out) >= v.Limit {
+				break
+			}
+		}
+		return out, nil
+	}
 	return s.approvalRepo.ListCenter(v.View, v.Subject, v.Limit)
+}
+
+// approvalAssignedTo mirrors repository.assigneePendingClause: assignee is a
+// JSON array of subject strings, empty means "any approver" (handled by the
+// caller's per-component gate).
+func approvalAssignedTo(assignee, subject string) bool {
+	if subject == "" {
+		return false
+	}
+	return strings.Contains(assignee, `"`+subject+`"`)
 }
 
 // GetApprovalPolicies lists a component's policy rows (default + overrides).

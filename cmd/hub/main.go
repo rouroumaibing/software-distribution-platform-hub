@@ -491,8 +491,10 @@ func main() {
 
 	approvalCenterHandler := runhandler.NewApprovalCenterHandler(runSvc)
 	// pending 视图的未指派池按 approval:approve 收窄（checker 供 handler 内
-	// 逐请求判定，权限模型与 wrap() 同源）。
+	// 逐请求判定，权限模型与 wrap() 同源）。该动作是组件级，须逐行按
+	// componentId 判定，平台级检查只作补充。
 	approvalCenterHandler.SetPermissionChecker(bindingSvc)
+	approvalCenterHandler.SetComponentPermissionChecker(bindingSvc)
 
 	// --- handlers -----------------------------------------------------------
 	orgHandler := orghandler.NewOrgHandler(orgSvc)

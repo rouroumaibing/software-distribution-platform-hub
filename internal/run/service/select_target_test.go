@@ -6,11 +6,14 @@ package service
 // 心跳超窗后会被永久拒派。
 
 import (
+	"errors"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
 
@@ -73,8 +76,13 @@ func TestSelectTargetNoOnlineTargetErrs(t *testing.T) {
 			{ID: uuid.New(), Name: "offline-box", Status: models.TargetStatusOffline},
 		}},
 	}
-	if _, err := svc.selectTarget(nil); err == nil {
-		t.Fatal("expected ErrNoOnlineTarget when no target is online")
+	_, err := svc.selectTarget(nil)
+	var ae *common.APIError
+	if !errors.As(err, &ae) || !errors.Is(err, ErrNoOnlineTarget) {
+		t.Fatalf("expected ErrNoOnlineTarget, got %v", err)
+	}
+	if ae.Code != http.StatusConflict || ae.ErrorCode != "ERR.06409001" {
+		t.Fatalf("expected 409 ERR.06409001, got %d %s", ae.Code, ae.ErrorCode)
 	}
 }
 
@@ -85,7 +93,12 @@ func TestSelectTargetExplicitOfflineErrs(t *testing.T) {
 			{ID: offlineID, Name: "offline-box", Status: models.TargetStatusOffline},
 		}},
 	}
-	if _, err := svc.selectTarget(&offlineID); err == nil {
-		t.Fatal("expected error when explicitly selecting an offline target")
+	_, err := svc.selectTarget(&offlineID)
+	var ae *common.APIError
+	if !errors.As(err, &ae) {
+		t.Fatalf("expected coded APIError when explicitly selecting an offline target, got %v", err)
+	}
+	if ae.Code != http.StatusConflict || ae.ErrorCode != "ERR.06409002" {
+		t.Fatalf("expected 409 ERR.06409002, got %d %s", ae.Code, ae.ErrorCode)
 	}
 }

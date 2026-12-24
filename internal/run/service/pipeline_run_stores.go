@@ -1,7 +1,7 @@
 package service
 
 import (
-	"errors"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,9 +15,12 @@ import (
 	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
 
-// ErrNoOnlineTarget is returned by Trigger when no Runner is connected and
-// reachable to accept the dispatched work.
-var ErrNoOnlineTarget = errors.New("no online target available to run this pipeline")
+// ErrNoOnlineTarget is returned by Trigger when no reachable online target
+// exists. It is a client-fixable precondition (register/bring a target online),
+// so it maps to 409 Conflict rather than 500 Internal Server Error.
+var ErrNoOnlineTarget = common.DomainError(
+	common.KindTarget, http.StatusConflict, 1, "no online target available to run this pipeline",
+)
 
 // DispatchJobStore is the narrow persistence surface the run service needs for
 // the durable dispatch queue. Declared as an interface (rather than depending
