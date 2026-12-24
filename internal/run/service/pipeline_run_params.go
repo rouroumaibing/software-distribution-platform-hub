@@ -239,16 +239,26 @@ func (s *PipelineRunService) producesForTask(pipelineID uuid.UUID, taskName stri
 // storage key ("components/<cid>/<version>/<name>") is used. Fallback is a
 // run-scoped pseudo version.
 func runVersion(run *runmodels.PipelineRun) string {
+	return RunVersionFromParams(run.Params, run.ID)
+}
+
+// RunVersionFromParams is the single version-derivation rule for artifact
+// registration (hub#99): a VERSION param wins, otherwise a run-scoped pseudo
+// version. Both registration paths — the G-2 callback (registerProducedArtifacts)
+// and the runner upload endpoint (runArtifactSource.ComponentOfRun) — must
+// resolve to the same string, or the artifact library shows two different
+// "versions" for the same run.
+func RunVersionFromParams(paramsJSON datatypes.JSON, runID uuid.UUID) string {
 	var params []runnerapi.Param
-	if len(run.Params) > 0 {
-		_ = json.Unmarshal(run.Params, &params)
+	if len(paramsJSON) > 0 {
+		_ = json.Unmarshal(paramsJSON, &params)
 	}
 	for _, p := range params {
 		if p.Name == "VERSION" && p.Value != "" {
 			return p.Value
 		}
 	}
-	return "run-" + run.ID.String()[:8]
+	return "run-" + runID.String()[:8]
 }
 
 // --- runner-auth.md §4: signing key scopes ----------------------------------

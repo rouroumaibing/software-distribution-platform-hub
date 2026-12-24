@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
@@ -43,6 +44,20 @@ func (r *PipelineRunRepository) PipelineIDOf(ctx context.Context, runID uuid.UUI
 		return uuid.Nil, err
 	}
 	return pid, nil
+}
+
+// ParamsOf returns the run's params JSON (the VERSION-param source for
+// artifact versioning, hub#99). Scans into string first, then converts —
+// the same discipline as PipelineIDOf: the sqlite driver hands a TEXT column
+// back as a Go string, and scanning that straight into []byte fails with
+// "converting driver.Value type string to a uint8".
+func (r *PipelineRunRepository) ParamsOf(ctx context.Context, runID uuid.UUID) (datatypes.JSON, error) {
+	var raw string
+	err := r.DB.WithContext(ctx).Table("pipeline_runs").Select("params").Where("id = ?", runID).Scan(&raw).Error
+	if err != nil {
+		return nil, err
+	}
+	return datatypes.JSON(raw), nil
 }
 
 // RunFilter is the optional-filter bundle for FindAll. Every field is zero =

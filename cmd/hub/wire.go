@@ -33,6 +33,12 @@ type runArtifactSource struct {
 	pipes *pipelinerepo.PipelineRepository
 }
 
+// ComponentOfRun returns the owning component and the artifact version for
+// the run. The version is the run's VERSION param (falling back to
+// run-<id8>) — the same rule the G-2 registration callback applies — so both
+// artifact-registration paths agree on one version string (hub#99). It used
+// to return the pipeline *name*, which surfaced as a bogus version in the
+// artifact library and in the trigger dialog's version picker.
 func (s *runArtifactSource) ComponentOfRun(ctx context.Context, runID uuid.UUID) (uuid.UUID, string, error) {
 	pid, err := s.runs.PipelineIDOf(ctx, runID)
 	if err != nil {
@@ -42,7 +48,13 @@ func (s *runArtifactSource) ComponentOfRun(ctx context.Context, runID uuid.UUID)
 	if err != nil {
 		return uuid.Nil, "", err
 	}
-	return p.ComponentID, p.Name, nil
+	params, err := s.runs.ParamsOf(ctx, runID)
+	if err != nil {
+		// Version is best-effort attribution: a params read failure must not
+		// block the upload — fall through to the pseudo version.
+		params = nil
+	}
+	return p.ComponentID, runsvc.RunVersionFromParams(params, runID), nil
 }
 
 // retentionBlobDeleter carries the delete-only object-store capability from
