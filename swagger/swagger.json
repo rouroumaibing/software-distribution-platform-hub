@@ -2054,7 +2054,21 @@
             }
         },
         "executor.ChartValuesRequest": {
-            "type": "object"
+            "type": "object",
+            "properties": {
+                "chartName": {
+                    "type": "string"
+                },
+                "chartVersion": {
+                    "type": "string"
+                },
+                "source": {
+                    "type": "string"
+                },
+                "values": {
+                    "type": "object"
+                }
+            }
         },
         "handler.ApprovalDecisionRequest": {
             "type": "object",
@@ -2129,7 +2143,53 @@
             }
         },
         "models.TriggerRequest": {
-            "type": "object"
+            "type": "object",
+            "properties": {
+                "commitSha": {
+                    "description": "CommitSHA records the resolved commit for audit display.",
+                    "type": "string"
+                },
+                "params": {
+                    "description": "Params are substituted into task command/args/env by the runner.",
+                    "type": "array",
+                    "items": {
+                        "type": "object"
+                    }
+                },
+                "repoPath": {
+                    "type": "string"
+                },
+                "repoRef": {
+                    "type": "string"
+                },
+                "repoUrl": {
+                    "description": "RepoURL/RepoRef/RepoPath describe the source checkout for script tasks.\nThe hub resolves Ref to a concrete commit SHA at trigger time.",
+                    "type": "string"
+                },
+                "targetId": {
+                    "description": "TargetID overrides target selection. If nil/empty, the hub picks the\nfirst online target. Ignored when TargetIDs is set.",
+                    "type": "string"
+                },
+                "targetIds": {
+                    "description": "TargetIDs fans the trigger out to multiple environments: one independent\nPipelineRun is created per listed target (each keeps the 1:1 run↔target\ninvariant). Targets only need to EXIST, not be online — the durable\ndispatch queue delivers each run once its Runner reconnects.\nWhen set, TargetID is ignored.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "targetNamespace": {
+                    "description": "TargetNamespace is the K8s namespace the runner creates Jobs in.\nDefaults to \"default\" when empty.",
+                    "type": "string"
+                },
+                "timeoutSeconds": {
+                    "description": "TimeoutSeconds bounds the whole run (O-39 运行治理): the hub's\nSweepRunTimeouts fails the run with PipelineRunTimeout once\nCOALESCE(start_time, created_at) + this many seconds has passed and\nthe run is still non-terminal. 0 (default) = no run-level limit.",
+                    "type": "integer"
+                },
+                "triggeredBy": {
+                    "description": "TriggeredBy is the hub-side user/system identity starting the run.\n展示列：手动触发时 hub 会用 preferred_username 覆盖（见 TriggeredByName），\n脚本/curl 直传的值仅作展示兜底 —— 身份判定不读它。",
+                    "type": "string"
+                }
+            }
         },
         "notification.IngestResult": {
             "type": "object",

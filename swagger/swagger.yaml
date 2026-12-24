@@ -13,6 +13,15 @@ definitions:
         type: array
     type: object
   executor.ChartValuesRequest:
+    properties:
+      chartName:
+        type: string
+      chartVersion:
+        type: string
+      source:
+        type: string
+      values:
+        type: object
     type: object
   handler.ApprovalDecisionRequest:
     properties:
@@ -79,6 +88,57 @@ definitions:
         type: string
     type: object
   models.TriggerRequest:
+    properties:
+      commitSha:
+        description: CommitSHA records the resolved commit for audit display.
+        type: string
+      params:
+        description: Params are substituted into task command/args/env by the runner.
+        items:
+          type: object
+        type: array
+      repoPath:
+        type: string
+      repoRef:
+        type: string
+      repoUrl:
+        description: |-
+          RepoURL/RepoRef/RepoPath describe the source checkout for script tasks.
+          The hub resolves Ref to a concrete commit SHA at trigger time.
+        type: string
+      targetId:
+        description: |-
+          TargetID overrides target selection. If nil/empty, the hub picks the
+          first online target. Ignored when TargetIDs is set.
+        type: string
+      targetIds:
+        description: |-
+          TargetIDs fans the trigger out to multiple environments: one independent
+          PipelineRun is created per listed target (each keeps the 1:1 run↔target
+          invariant). Targets only need to EXIST, not be online — the durable
+          dispatch queue delivers each run once its Runner reconnects.
+          When set, TargetID is ignored.
+        items:
+          type: string
+        type: array
+      targetNamespace:
+        description: |-
+          TargetNamespace is the K8s namespace the runner creates Jobs in.
+          Defaults to "default" when empty.
+        type: string
+      timeoutSeconds:
+        description: |-
+          TimeoutSeconds bounds the whole run (O-39 运行治理): the hub's
+          SweepRunTimeouts fails the run with PipelineRunTimeout once
+          COALESCE(start_time, created_at) + this many seconds has passed and
+          the run is still non-terminal. 0 (default) = no run-level limit.
+        type: integer
+      triggeredBy:
+        description: |-
+          TriggeredBy is the hub-side user/system identity starting the run.
+          展示列：手动触发时 hub 会用 preferred_username 覆盖（见 TriggeredByName），
+          脚本/curl 直传的值仅作展示兜底 —— 身份判定不读它。
+        type: string
     type: object
   notification.IngestResult:
     properties:

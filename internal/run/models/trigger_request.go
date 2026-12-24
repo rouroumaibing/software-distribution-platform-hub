@@ -13,14 +13,14 @@ import (
 type TriggerRequest struct {
 	// TargetID overrides target selection. If nil/empty, the hub picks the
 	// first online target. Ignored when TargetIDs is set.
-	TargetID *uuid.UUID `json:"targetId,omitempty"`
+	TargetID *uuid.UUID `json:"targetId,omitempty" swaggertype:"string,format:uuid"`
 
 	// TargetIDs fans the trigger out to multiple environments: one independent
 	// PipelineRun is created per listed target (each keeps the 1:1 run↔target
 	// invariant). Targets only need to EXIST, not be online — the durable
 	// dispatch queue delivers each run once its Runner reconnects.
 	// When set, TargetID is ignored.
-	TargetIDs []uuid.UUID `json:"targetIds,omitempty"`
+	TargetIDs []uuid.UUID `json:"targetIds,omitempty" swaggertype:"array,string,format:uuid"`
 
 	// TargetNamespace is the K8s namespace the runner creates Jobs in.
 	// Defaults to "default" when empty.
@@ -33,7 +33,7 @@ type TriggerRequest struct {
 	RepoPath string `json:"repoPath,omitempty"`
 
 	// Params are substituted into task command/args/env by the runner.
-	Params []runnerapi.Param `json:"params,omitempty"`
+	Params []runnerapi.Param `json:"params,omitempty" swaggertype:"array,object"`
 
 	// CommitSHA records the resolved commit for audit display.
 	CommitSHA string `json:"commitSha,omitempty"`

@@ -46,7 +46,7 @@ const ChartValuesPath = "/api/v1/runs/:id/chart-values"
 // as a JSON object (YAML decoded by the caller), plus the package identity
 // for the source columns.
 type ChartValuesRequest struct {
-	Values       json.RawMessage `json:"values"`
+	Values       json.RawMessage `json:"values" swaggertype:"object"`
 	Source       string          `json:"source,omitempty"`
 	ChartName    string          `json:"chartName,omitempty"`
 	ChartVersion string          `json:"chartVersion,omitempty"`
