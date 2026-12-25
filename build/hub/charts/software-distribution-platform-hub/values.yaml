@@ -101,8 +101,10 @@ credentialEncryptionKeyRef:
   name: ""
   key: credential-encryption-key
 
-# 对外网关基址（ADR-0002 join-bundle 的 URL 真源）：scheme://host:port，
-# 如 https://www.sdpworkflow.com:8443（本地 kind）/ 云上 443。置空 => join-bundle 端点 501。
+# 对外网关基址：scheme://host:port，如 https://www.sdpworkflow.com:8443（本地 kind）/ 云上 443。
+# **必填**。它有两个消费者：① ADR-0002 join-bundle 的 URL 真源；② exec Job 的回调基址
+# （ExecCallbackBase 为空时回落到它）。留空不是「只关掉 join-bundle」——每个 exec Job 都会
+# 因缺 SDP_CALLBACK_BASE 在启动时退出，流水线无法执行。helm template 阶段即报错。
 publicUrl: ""
 
 # 鉴权（hub 侧 OIDC 校验，恒开 + fail-closed）：键名与 console chart 的 auth.* 对齐 ——

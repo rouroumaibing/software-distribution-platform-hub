@@ -140,11 +140,11 @@ spec:
             - name: HUB_TLS_CA_FILE
               value: /etc/hub-tls/ca.crt
             {{- end }}
-            {{- if .Values.publicUrl }}
-            # 对外网关基址（ADR-0002 join-bundle 的 URL 真源）；未配置则端点 501。
+            {{- /* publicUrl 同时是 exec 容器回调基址（ExecCallbackBase 空时回落到它）：
+                 留空则 SDP_CALLBACK_BASE 为空，每个 exec Job 一启动就退出。它是 hub 的
+                 运行必需项，不是 join-bundle 的可选开关。 */}}
             - name: HUB_PUBLIC_URL
-              value: {{ .Values.publicUrl | quote }}
-            {{- end }}
+              value: {{ required "publicUrl is required (exec Jobs call back to hub through it; empty => every exec Job exits at start)" .Values.publicUrl | quote }}
             # pwd 须经 urlquery 编码：口令含 @ 等保留字符时 URL 形态 DSN 直拼会被 host 解析吃掉
             - name: DB_DSN
               value: "postgres://{{ .Values.postgres.user }}:{{ .Values.postgres.pwd | urlquery }}@{{ .Values.postgres.host }}:{{ .Values.postgres.port }}/{{ .Values.postgres.dbname }}?sslmode={{ .Values.postgres.sslmode }}"
