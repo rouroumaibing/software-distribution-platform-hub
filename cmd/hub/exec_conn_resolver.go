@@ -28,6 +28,7 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/executor"
 
 	credcodec "github.com/rouroumaibing/software-distribution-platform-hub/internal/credentials/codec"
+	credmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/credentials/models"
 	credrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/credentials/repository"
 	envmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/environment/models"
 	envrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/environment/repository"
@@ -98,7 +99,7 @@ func (r *execConnResolver) resolveKubernetes(tg *targetmodels.Target, job runmod
 	if credRef == "" {
 		return conn, fmt.Errorf("kubernetes target %s: no kubeconfig credential reference", tg.ID)
 	}
-	plain, err := r.credential(credRef)
+	plain, _, err := r.credential(credRef)
 	if err != nil {
 		return conn, err
 	}
@@ -138,11 +139,22 @@ func (r *execConnResolver) resolveVM(tg *targetmodels.Target, job runmodels.Disp
 		credRef = targetCred
 	}
 	if credRef != "" {
-		plain, err := r.credential(credRef)
+		plain, credType, err := r.credential(credRef)
 		if err != nil {
 			return conn, err
 		}
-		conn.SSHKey = []byte(plain)
+		// Material must follow the credential's declared type: writing a password
+		// into SSHKey hands the container a PEM it can never parse, and the target
+		// fails every run with the same "registered but unusable" symptom as having
+		// no credential at all (console#29 / hub#113 follow-up).
+		switch credType {
+		case credmodels.CredTypeSSHPassword:
+			conn.SSHPassword = plain
+		case credmodels.CredTypeSSHKey:
+			conn.SSHKey = []byte(plain)
+		default:
+			return conn, fmt.Errorf("vm target %s: credential %s has type %q, want ssh-key or ssh-password", tg.ID, credRef, credType)
+		}
 	}
 	if len(hosts) > 0 {
 		conn.SSHHosts = hosts
@@ -171,18 +183,21 @@ func (r *execConnResolver) envForRun(runID uuid.UUID) (*envmodels.Environment, e
 	return env, nil
 }
 
-func (r *execConnResolver) credential(ref string) (string, error) {
+// credential resolves a credential reference to its decrypted plaintext
+// together with its declared type, so callers can place the material in the
+// protocol field that matches (key vs password) instead of guessing.
+func (r *execConnResolver) credential(ref string) (string, string, error) {
 	id, err := uuid.Parse(ref)
 	if err != nil {
-		return "", fmt.Errorf("bad credential ref %q: %w", ref, err)
+		return "", "", fmt.Errorf("bad credential ref %q: %w", ref, err)
 	}
 	cred, err := r.credRepo.GetByID(id)
 	if err != nil {
-		return "", fmt.Errorf("resolve credential %s: %w", ref, err)
+		return "", "", fmt.Errorf("resolve credential %s: %w", ref, err)
 	}
 	plain, err := credcodec.Decrypt(cred.Value)
 	if err != nil {
-		return "", fmt.Errorf("decrypt credential %s: %w", ref, err)
+		return "", "", fmt.Errorf("decrypt credential %s: %w", ref, err)
 	}
-	return plain, nil
+	return plain, cred.Type, nil
 }
