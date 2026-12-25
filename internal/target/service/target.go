@@ -1,11 +1,13 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	credmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/credentials/models"
@@ -99,8 +101,16 @@ func (s *TargetService) validateCredentialType(tg *models.Target) error {
 	}
 	credType, err := s.credTypeOf(id)
 	if err != nil {
-		return common.ErrBadRequest.WithError(
-			fmt.Errorf("credentialRef %q could not be read: %w", *tg.CredentialRef, err))
+		// A deleted credential is a client-side fact: say so, because the
+		// caller is otherwise stuck retrying an update that can never succeed
+		// without knowing which field to change. Any other lookup failure is a
+		// server-side problem and must not be reported as a bad request.
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return common.ErrBadRequest.WithError(
+				fmt.Errorf("credentialRef %q points at a credential that no longer exists; choose another credential", *tg.CredentialRef))
+		}
+		return common.ErrInternal.WithError(
+			fmt.Errorf("read credential %s: %w", *tg.CredentialRef, err))
 	}
 	allowed := credentialTypesForAccessMode[tg.AccessMode]
 	if !allowed[credType] {

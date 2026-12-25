@@ -161,6 +161,9 @@ spec:
             # run 级默认超时（hub#105）：timeoutSeconds=0 的 run 按此值清扫，0 = hub 内置 3600s。
             - name: RUN_DEFAULT_TIMEOUT
               value: {{ .Values.runDefaultTimeout | int | quote }}
+            {{- if lt (int .Values.runDefaultTimeout) 0 }}
+            {{- fail "runDefaultTimeout must be >= 0 (0 = hub built-in default; negative values are silently replaced by hub and hide the misconfiguration)" }}
+            {{- end }}
             # O-35：json = 统一采集 schema（单行 {"time","level","component","scope","msg"}）；
             # 空/text = klog 文本（兼容旧行为）。
             - name: LOG_FORMAT
