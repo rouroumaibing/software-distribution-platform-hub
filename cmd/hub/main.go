@@ -726,10 +726,6 @@ func main() {
 	platformGroup.GET("/platform/settings/object-storage", objectStoreHandler.Get)
 	platformGroup.PUT("/platform/settings/object-storage", objectStoreHandler.Put)
 	platformGroup.POST("/platform/settings/object-storage/test", objectStoreHandler.Test)
-	// §6.3 平台运维视图（只读聚合）：平台健康 / 用量。
-	opsHandler := platform.NewOpsHandler(gdb, cfg.PackageVersionHub)
-	platformGroup.GET("/ops/health", opsHandler.GetHealth)
-	platformGroup.GET("/ops/quota", opsHandler.GetQuota)
 	// 组织删除是高危平台级动作（org/service Delete 的 TODO「平台级管理员权限校验」）：
 	// 读/建/改仍挂裸 api，仅 DELETE 收到本组，开鉴权后要求平台级 user:manage。
 	orgHandler.RegisterAdminRoutes(platformGroup)

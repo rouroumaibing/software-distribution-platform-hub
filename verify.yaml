@@ -12,6 +12,6 @@ done:
   - command: "bash scripts/e2e-verify.sh"
     evidence: "evidence/*/manifest.json"
 hands:
-  driver: "scripts/e2e-verify.sh 经网关 Flow A 登录 + 打真实业务端点（ops/health 带 DB ping / targets / runs / notifications），落请求响应证据；go test 为 cheap 层"
+  driver: "scripts/e2e-verify.sh 经网关 Flow A 登录 + 打真实业务端点（targets / runs / notifications），落请求响应证据；go test 为 cheap 层"
   feature_map: "e2e-verify.sh 的 ENDPOINTS 四端点逐接口 HTTP 200 + 响应体即 rubric；internal/ handler 契约场景为 cheap 层"
 timeout_s: 600

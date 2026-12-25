@@ -869,26 +869,6 @@ paths:
                   $ref: '#/definitions/models.Subscription'
               type: object
       summary: 更新我的通知订阅（邮箱/webhook 渠道 + 事件白名单 + 总开关）
-  /ops/health:
-    get:
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/common.Envelope'
-      summary: 平台健康（§6.3）
-  /ops/quota:
-    get:
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/common.Envelope'
-      summary: 用量统计（§6.3，v1 按目标维度）
   /pipelines/{id}/versions:
     get:
       description: 'Returns the append-only snapshot history (newest first): version

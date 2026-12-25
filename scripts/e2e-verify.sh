@@ -37,7 +37,6 @@ say "PASS 登录 http=200 cookie=$(grep -c 'sdp_sess' "$JAR" 2>/dev/null || echo
 
 # 2) 打真实业务端点（只读），落请求与响应体。
 ENDPOINTS=(
-  "/api/v1/ops/health|ops-health"
   "/api/v1/targets|targets"
   "/api/v1/runs|runs"
   "/api/v1/notifications|notifications"

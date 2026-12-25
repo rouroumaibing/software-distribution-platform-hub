@@ -7,10 +7,9 @@
 //
 // /readyz — readiness: gates traffic routing. Pings the database and returns
 // 503 when it is unreachable, so the gateway's backend pool (HTTPRoute
-// endpoints) drops this replica while it cannot serve — unlike the §6.3
-// aggregate GET /api/v1/ops/health, which always answers 200 (degraded is
-// reported in the envelope body) and sits behind the platform-permission
-// middleware, so it cannot serve as a probe target.
+// endpoints) drops this replica while it cannot serve. It must be the only
+// DB-gated endpoint the probe targets: any authenticated business endpoint
+// would sit behind the permission middleware and could not serve as a probe.
 //
 // Both endpoints are unauthenticated and deliberately absent from the
 // swagger surface, same as /metrics: they are infrastructure endpoints
