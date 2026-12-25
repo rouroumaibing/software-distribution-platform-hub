@@ -691,7 +691,14 @@ func main() {
 	// hub retires exactly one dispatch row and re-enters the orchestrator
 	// without treating the whole run as terminal.
 	execCallback.SetSegmentDoneHook(func(ctx context.Context, _ uuid.UUID, dispatchJobID uuid.UUID) (bool, error) {
-		return execCleanup.CompleteSegment(ctx, dispatchJobRepo, dispatchJobID)
+		won, err := execCleanup.CompleteSegment(ctx, dispatchJobRepo, dispatchJobID)
+		// Retiring a segment frees one concurrency slot (hub#104). Poke the
+		// claim loop so a row that was left pending at capacity is launched
+		// now instead of waiting for the next tick.
+		if err == nil {
+			execCleanup.Wake()
+		}
+		return won, err
 	})
 	api.POST(strings.TrimPrefix(executor.ExecCallbackPath, "/api/v1"), execCallback.Handle)
 	// chart-values：Build 任务容器用 run token 回传版本包 values.yaml（组件级

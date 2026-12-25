@@ -16,19 +16,25 @@ import (
 
 // Config carries the executor's deployment-shaped settings.
 type Config struct {
-	Namespace    string        // hub namespace the Jobs are created in
-	Image        string        // exec image (hub env EXEC_IMAGE / chart execImage); required
-	CallbackBase string        // https base URL containers reflux to
-	Batch        int           // max rows scanned per round
-	Concurrency  int           // max concurrently running Jobs per instance
-	ExecTimeout  time.Duration // stale-dispatching cutoff for the reaper
-	Tick         time.Duration // loop interval
+	Namespace    string // hub namespace the Jobs are created in
+	Image        string // exec image (hub env EXEC_IMAGE / chart execImage); required
+	CallbackBase string // https base URL containers reflux to
+	Batch        int    // max rows scanned per round
+	// Concurrency caps how many execution Jobs the cluster may have in flight
+	// at once (dispatching + dispatched rows in dispatch_jobs). The count is
+	// read from the table each round rather than kept in memory, so the gate
+	// is cluster-wide across replicas and releases capacity on terminal
+	// frames processed by any instance.
+	Concurrency int
+	ExecTimeout time.Duration // stale-dispatching cutoff for the reaper
+	Tick        time.Duration // loop interval
 }
 
 // DispatchStore is the narrow persistence surface of the durable execution
 // queue; exec rows are its only payload and carry no WS-delivery semantics.
 type DispatchStore interface {
 	ListPendingExec(limit int) ([]runmodels.DispatchJob, error)
+	CountActiveExec() (int64, error)
 	MarkDispatching(id uuid.UUID) (int64, error)
 	MarkLaunched(id uuid.UUID, podRef string) error
 	MarkFailed(id uuid.UUID, lastErr string, nextRetryAt time.Time) error
@@ -152,12 +158,33 @@ func (e *Executor) round(ctx context.Context) {
 }
 
 // RunExecutionRound claims pending execution rows and launches one Job per
-// claimed row. Returns the number of Jobs launched this round.
+// claimed row, bounded by the cluster-wide concurrency gate. Returns the
+// number of Jobs launched this round.
+//
+// Capacity is computed as Concurrency minus the rows currently in flight
+// (dispatching + dispatched) and re-read from the table every round. Two
+// replicas may each observe the same headroom and together overshoot by up
+// to one Batch's worth of rows before the next round sees the new count;
+// the overshoot is transient and bounded, and the alternative — a cluster
+// lock around the claim pass — would serialize every round for a gate whose
+// job is to keep the hub cluster from being flooded, not to be exact.
 func (e *Executor) RunExecutionRound(ctx context.Context) (int, error) {
 	if !e.gated() {
 		return 0, nil // standby instance: silent skip, resumes on takeover
 	}
-	jobs, err := e.store.ListPendingExec(e.cfg.Batch)
+	running, err := e.store.CountActiveExec()
+	if err != nil {
+		return 0, fmt.Errorf("count active exec: %w", err)
+	}
+	headroom := int64(e.cfg.Concurrency) - running
+	if headroom <= 0 {
+		return 0, nil // at capacity: terminal frames will free slots
+	}
+	limit := int(headroom)
+	if limit > e.cfg.Batch {
+		limit = e.cfg.Batch
+	}
+	jobs, err := e.store.ListPendingExec(limit)
 	if err != nil {
 		return 0, fmt.Errorf("list pending exec: %w", err)
 	}

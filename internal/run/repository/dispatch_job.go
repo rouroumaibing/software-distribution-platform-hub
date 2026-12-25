@@ -156,6 +156,22 @@ func (r *DispatchJobRepository) ListPendingExec(limit int) ([]models.DispatchJob
 	return jobs, err
 }
 
+// CountActiveExec returns how many execution rows this cluster currently has
+// in flight (dispatching or dispatched). The executor uses it as the
+// concurrency denominator so the gate survives multi-replica deployments and
+// hub restarts: the number lives in the table, not in process memory, so a
+// terminal frame processed by another replica releases capacity for everyone
+// and a crashed instance leaves no leaked slot. Reads the state index.
+func (r *DispatchJobRepository) CountActiveExec() (int64, error) {
+	var n int64
+	err := r.DB.Model(&models.DispatchJob{}).
+		Where("exec_kind IN (?, ?) AND state IN (?, ?)",
+			models.ExecKindKubernetes, models.ExecKindVM,
+			models.DispatchJobDispatching, models.DispatchJobDispatched).
+		Count(&n).Error
+	return n, err
+}
+
 // LatestByRun returns the most recently created dispatch job for a run, used by
 // Redispatch to copy the last payload for a retry. Only apply jobs qualify:
 // control-command jobs (approve / rollout / rerun / cancel) share the table

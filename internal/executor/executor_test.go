@@ -15,6 +15,9 @@ import (
 type fakeStore struct {
 	pending []runmodels.DispatchJob
 	casWin  bool
+	// active is what CountActiveExec reports: rows the cluster has in
+	// flight (dispatching + dispatched). Concurrency-gate tests set it.
+	active int64
 	// onClaim, when set, runs after a successful CAS; the wake tests use
 	// it to drop the claimed row so a driven Run loop does not re-claim it.
 	onClaim  func()
@@ -34,6 +37,8 @@ func (f *fakeStore) ListPendingExec(limit int) ([]runmodels.DispatchJob, error) 
 	}
 	return f.pending, nil
 }
+
+func (f *fakeStore) CountActiveExec() (int64, error) { return f.active, nil }
 
 func (f *fakeStore) MarkDispatching(id uuid.UUID) (int64, error) {
 	if !f.casWin {
@@ -272,5 +277,95 @@ func TestCompleteSegment_OnlyWinnerCleansAndAdvances(t *testing.T) {
 	}
 	if len(driver.deleted) != 1 {
 		t.Fatalf("base Job must be deleted exactly once, deleted=%v", driver.deleted)
+	}
+}
+
+// hub#104: Concurrency must gate how many rows a round claims, measured
+// against the cluster-wide in-flight count rather than process memory.
+
+func TestRunExecutionRound_ClaimsOnlyUpToConcurrencyHeadroom(t *testing.T) {
+	store := newFakeStore(execJob(nil), execJob(nil), execJob(nil), execJob(nil), execJob(nil))
+	store.active = 3 // 3 already in flight elsewhere in the cluster
+	driver := &fakeDriver{}
+	e := NewExecutor(store, &fakeResolver{}, driver, nil, Config{
+		Namespace: "sdp-workflow", Image: "runner:dev", CallbackBase: "https://x", Concurrency: 5, Batch: 25,
+	})
+
+	n, err := e.RunExecutionRound(context.Background())
+	if err != nil {
+		t.Fatalf("round: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("concurrency 5 with 3 active must launch exactly 2, got %d", n)
+	}
+	if len(driver.launched) != 2 {
+		t.Fatalf("driver must have launched 2, got %v", driver.launched)
+	}
+}
+
+func TestRunExecutionRound_AtCapacityLaunchesNothing(t *testing.T) {
+	store := newFakeStore(execJob(nil), execJob(nil))
+	store.active = 8
+	driver := &fakeDriver{}
+	e := NewExecutor(store, &fakeResolver{}, driver, nil, Config{
+		Namespace: "sdp-workflow", Image: "runner:dev", CallbackBase: "https://x", Concurrency: 8, Batch: 25,
+	})
+
+	n, err := e.RunExecutionRound(context.Background())
+	if err != nil || n != 0 {
+		t.Fatalf("at capacity must launch nothing: n=%d err=%v", n, err)
+	}
+	if len(driver.launched) != 0 {
+		t.Fatalf("driver must not have launched, got %v", driver.launched)
+	}
+}
+
+func TestRunExecutionRound_HeadroomCappedByBatch(t *testing.T) {
+	rows := make([]runmodels.DispatchJob, 0, 30)
+	for i := 0; i < 30; i++ {
+		rows = append(rows, execJob(nil))
+	}
+	store := newFakeStore(rows...) // active == 0 → headroom == Concurrency
+	driver := &fakeDriver{}
+	e := NewExecutor(store, &fakeResolver{}, driver, nil, Config{
+		Namespace: "sdp-workflow", Image: "runner:dev", CallbackBase: "https://x", Concurrency: 100, Batch: 10,
+	})
+
+	n, err := e.RunExecutionRound(context.Background())
+	if err != nil {
+		t.Fatalf("round: %v", err)
+	}
+	if n != 10 {
+		t.Fatalf("Batch must still cap a single round at 10, got %d", n)
+	}
+}
+
+func TestRunExecutionRound_ReleaseFreesSlotForNextRound(t *testing.T) {
+	// Round 1 fills the gate; a terminal frame then drops the in-flight
+	// count (CompleteSegment flips the row to completed) and round 2 must
+	// be able to claim the row that was left pending.
+	store := newFakeStore(execJob(nil), execJob(nil))
+	store.active = 0
+	driver := &fakeDriver{}
+	e := NewExecutor(store, &fakeResolver{}, driver, nil, Config{
+		Namespace: "sdp-workflow", Image: "runner:dev", CallbackBase: "https://x", Concurrency: 1, Batch: 25,
+	})
+
+	n, _ := e.RunExecutionRound(context.Background())
+	if n != 1 {
+		t.Fatalf("round 1 with concurrency 1 must launch 1, got %d", n)
+	}
+	// Simulate the launched row now counting as in flight.
+	store.active = 1
+	store.pending = store.pending[1:]
+	n, _ = e.RunExecutionRound(context.Background())
+	if n != 0 {
+		t.Fatalf("round 2 at capacity must launch 0, got %d", n)
+	}
+	// Terminal frame retires the row: in-flight back to 0.
+	store.active = 0
+	n, _ = e.RunExecutionRound(context.Background())
+	if n != 1 {
+		t.Fatalf("round 3 after release must launch the queued row, got %d", n)
 	}
 }

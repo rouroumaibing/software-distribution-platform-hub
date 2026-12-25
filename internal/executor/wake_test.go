@@ -20,6 +20,12 @@ type lockedStore struct {
 	base *fakeStore
 }
 
+func (l *lockedStore) CountActiveExec() (int64, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.base.CountActiveExec()
+}
+
 func (l *lockedStore) ListPendingExec(limit int) ([]runmodels.DispatchJob, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
