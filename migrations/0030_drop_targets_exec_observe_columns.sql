@@ -9,7 +9,7 @@
 -- hub 无需每目标存一份。整条链路随 #102 删除，两列一并物理删除。
 --
 -- 当前无 release 版本，不考虑兼容性；直接 DROP，不做数据搬迁。
--- 升级前备份：pg_dump -t targets <db> > /tmp/targets_pre0030.sql
+-- 无升级场景，不设备份步骤；若未来需要兼容存量库，先 pg_dump -t targets <db>。
 --
 -- 幂等：列不存在时为空操作。
 
