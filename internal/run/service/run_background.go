@@ -10,14 +10,27 @@ import (
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 )
 
-// SweepRunTimeouts fails runs whose O-39 run-level timeout has elapsed. A run is
-// "timed out" when timeout_seconds>0 and COALESCE(start_time, created_at) +
-// timeout_seconds has passed and it is still non-terminal. The terminal write
+// DefaultRunTimeout is the run-level timeout applied to runs created with
+// timeout_seconds = 0 (hub#105). 1h bounds the worst case for a pipeline whose
+// container died mid-flight: without it such a run holds Running — and, since
+// the EXEC_CONCURRENCY gate (hub#104), a real slot — until someone cancels it
+// by hand.
+const DefaultRunTimeout = time.Hour
+
+// SweepRunTimeouts fails runs whose O-39 run-level timeout has elapsed. A run
+// is "timed out" when COALESCE(start_time, created_at) + effective_timeout has
+// passed and it is still non-terminal, where effective_timeout is
+// timeout_seconds if > 0 and the service's run default otherwise (hub#105:
+// zero means "use the default", never "never time out"). The terminal write
 // mirrors ApplyStatus so the finished-hook / notify sink fire as for any other
 // terminal transition. Failures are logged and swallowed — this is a
 // housekeeping job; it must never take the hub down or retry-storm.
 func (s *PipelineRunService) SweepRunTimeouts(ctx context.Context, now time.Time) (int, error) {
-	runs, err := s.repo.FindTimedOut(now)
+	def := s.runDefaultTimeout
+	if def <= 0 {
+		def = DefaultRunTimeout
+	}
+	runs, err := s.repo.FindTimedOut(now, def)
 	if err != nil {
 		return 0, err
 	}

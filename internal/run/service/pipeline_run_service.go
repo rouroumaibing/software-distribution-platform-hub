@@ -39,6 +39,10 @@ type PipelineRunOptions struct {
 	NotifySink                    func(evt, subject, title, body string)
 	// RunConcurrencyLimit <= 0 falls back to DefaultRunConcurrencyLimit.
 	RunConcurrencyLimit int
+	// RunDefaultTimeout is the effective run-level timeout for runs created
+	// with timeout_seconds = 0 (hub#105): "no limit" is replaced by "use the
+	// platform default". <= 0 falls back to DefaultRunTimeout.
+	RunDefaultTimeout time.Duration
 	// SweepInterval <= 0 uses the 15s default.
 	SweepInterval time.Duration
 
@@ -100,6 +104,7 @@ type PipelineRunService struct {
 	configPinner     ConfigPinner
 
 	runConcurrencyLimit int
+	runDefaultTimeout   time.Duration
 	productionPolicy    ProductionPolicy
 	finishedHook        func(pipelineID uuid.UUID, phase string)
 	notifySink          func(evt, subject, title, body string)
@@ -225,6 +230,7 @@ func NewPipelineRunServiceWithOptions(
 		componentMeta:       componentMeta,
 		sweepInterval:       sweepInterval,
 		runConcurrencyLimit: opts.RunConcurrencyLimit,
+		runDefaultTimeout:   opts.RunDefaultTimeout,
 		policySummary:       opts.Summary(),
 		runTokenMinter:      opts.RunTokenMinter,
 		approveTx:           opts.ApproveTxCoordinator,

@@ -217,21 +217,29 @@ func countActiveByService(db *gorm.DB, serviceID uuid.UUID, phases []string) (in
 }
 
 // FindTimedOut returns non-terminal runs whose O-39 run-level timeout has
-// elapsed as of now: timeout_seconds>0 and
-// COALESCE(start_time, created_at) + timeout_seconds < now(), excluding any
-// terminal phase. The hub background ticker marks each one failed.
+// elapsed as of now, excluding any terminal phase. The effective timeout is
+// timeout_seconds when > 0 and defaultTimeout when timeout_seconds = 0
+// (hub#105: a zero never means "never time out" — the exec model has no
+// liveness signal for a run whose container died, so an unbounded run would
+// hold Running forever). The hub background ticker marks each one failed.
 //
 // 用 COALESCE(start_time, created_at) 同时覆盖"已启动但卡死"与"从未启动、卡在
 // Pending（target 离线）"两种长尾 —— 二者都占用 target/配额，都应被超时回收。
-func (r *PipelineRunRepository) FindTimedOut(now time.Time) ([]models.PipelineRun, error) {
+//
+// defaultTimeout <= 0 时不替换零值（保持旧的 "timeout_seconds>0 才清扫" 行为），
+// 供未装配默认值的调用方回落。
+func (r *PipelineRunRepository) FindTimedOut(now time.Time, defaultTimeout time.Duration) ([]models.PipelineRun, error) {
 	const terminal = "('Succeeded','Failed','Error','Cancelled','Canceled')"
+	q := r.DB.
+		Where("phase NOT IN " + terminal)
+	if defaultTimeout > 0 {
+		q = q.Where("COALESCE(start_time, created_at) + make_interval(secs => COALESCE(NULLIF(timeout_seconds, 0), ?)) < ?", int(defaultTimeout/time.Second), now)
+	} else {
+		q = q.Where("timeout_seconds > 0").
+			Where("COALESCE(start_time, created_at) + make_interval(secs => timeout_seconds) < ?", now)
+	}
 	var runs []models.PipelineRun
-	err := r.DB.
-		Where("timeout_seconds > 0").
-		Where("phase NOT IN "+terminal).
-		Where("COALESCE(start_time, created_at) + make_interval(secs => timeout_seconds) < ?", now).
-		Find(&runs).Error
-	if err != nil {
+	if err := q.Find(&runs).Error; err != nil {
 		return nil, err
 	}
 	return runs, nil

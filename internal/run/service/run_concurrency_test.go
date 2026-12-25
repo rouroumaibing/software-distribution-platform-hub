@@ -145,17 +145,20 @@ func TestTriggerQueueParksAndPromotes(t *testing.T) {
 }
 
 // TestSweepRunTimeoutsFailsAgedRun: only non-terminal runs whose
-// COALESCE(start_time, created_at)+timeout has passed are failed with
-// reason PipelineRunTimeout; fresh and timeout-less runs are untouched.
+// COALESCE(start_time, created_at)+effective_timeout has passed are failed
+// with reason PipelineRunTimeout. Fresh runs are untouched, and a run with
+// timeout_seconds = 0 is bounded by the service default (hub#105), never
+// left to run forever.
 func TestSweepRunTimeoutsFailsAgedRun(t *testing.T) {
 	runStore := newFakePipelineRunStore()
-	svc := &PipelineRunService{repo: runStore}
+	svc := &PipelineRunService{repo: runStore, runDefaultTimeout: time.Hour}
 
 	now := time.Now()
 	aged := &models.PipelineRun{Phase: runnerapi.PipelineRunRunning, TimeoutSeconds: 60, StartTime: timePtr(now.Add(-2 * time.Hour))}
 	fresh := &models.PipelineRun{Phase: runnerapi.PipelineRunRunning, TimeoutSeconds: 3600, StartTime: timePtr(now)}
-	none := &models.PipelineRun{Phase: runnerapi.PipelineRunRunning}
-	for _, r := range []*models.PipelineRun{aged, fresh, none} {
+	zeroAged := &models.PipelineRun{Phase: runnerapi.PipelineRunRunning, TimeoutSeconds: 0, StartTime: timePtr(now.Add(-2 * time.Hour))}
+	zeroFresh := &models.PipelineRun{Phase: runnerapi.PipelineRunRunning, TimeoutSeconds: 0, StartTime: timePtr(now)}
+	for _, r := range []*models.PipelineRun{aged, fresh, zeroAged, zeroFresh} {
 		if err := runStore.Create(r); err != nil {
 			t.Fatalf("seed run: %v", err)
 		}
@@ -164,20 +167,63 @@ func TestSweepRunTimeoutsFailsAgedRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SweepRunTimeouts: %v", err)
 	}
-	if n != 1 {
-		t.Fatalf("exactly one aged run must be failed, got %d", n)
+	if n != 2 {
+		t.Fatalf("aged run and zero-timeout aged run must both be failed, got %d", n)
 	}
-	got, _ := runStore.GetByID(aged.ID)
-	if got.Phase != runnerapi.PipelineRunFailed || got.Message != "PipelineRunTimeout" {
-		t.Fatalf("aged run must fail with PipelineRunTimeout, got %s/%s", got.Phase, got.Message)
+	for _, id := range []uuid.UUID{aged.ID, zeroAged.ID} {
+		got, _ := runStore.GetByID(id)
+		if got.Phase != runnerapi.PipelineRunFailed || got.Message != "PipelineRunTimeout" {
+			t.Fatalf("run %s must fail with PipelineRunTimeout, got %s/%s", id, got.Phase, got.Message)
+		}
+		if got.CompletionTime == nil {
+			t.Fatalf("timed-out run %s must get a completion time", id)
+		}
 	}
-	if got.CompletionTime == nil {
-		t.Fatalf("timed-out run must get a completion time")
-	}
-	for _, id := range []uuid.UUID{fresh.ID, none.ID} {
+	for _, id := range []uuid.UUID{fresh.ID, zeroFresh.ID} {
 		r, _ := runStore.GetByID(id)
 		if r.Phase != runnerapi.PipelineRunRunning {
 			t.Fatalf("run %s must stay Running, got %s", id, r.Phase)
 		}
+	}
+}
+
+// TestSweepRunTimeoutsDefaultFallsBackToConst: a service built without an
+// explicit runDefaultTimeout (zero value) still bounds timeout_seconds = 0
+// runs with DefaultRunTimeout rather than skipping them.
+func TestSweepRunTimeoutsDefaultFallsBackToConst(t *testing.T) {
+	runStore := newFakePipelineRunStore()
+	svc := &PipelineRunService{repo: runStore}
+
+	now := time.Now()
+	zeroAged := &models.PipelineRun{Phase: runnerapi.PipelineRunRunning, TimeoutSeconds: 0, StartTime: timePtr(now.Add(-DefaultRunTimeout - time.Minute))}
+	if err := runStore.Create(zeroAged); err != nil {
+		t.Fatalf("seed run: %v", err)
+	}
+	n, err := svc.SweepRunTimeouts(context.Background(), now)
+	if err != nil {
+		t.Fatalf("SweepRunTimeouts: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("zero-timeout run older than DefaultRunTimeout must be failed, got %d", n)
+	}
+}
+
+// TestSweepRunTimeoutsTerminalUntouched: a run already in a terminal phase is
+// never rewritten by the reaper even if its effective timeout has elapsed.
+func TestSweepRunTimeoutsTerminalUntouched(t *testing.T) {
+	runStore := newFakePipelineRunStore()
+	svc := &PipelineRunService{repo: runStore, runDefaultTimeout: time.Hour}
+
+	now := time.Now()
+	done := &models.PipelineRun{Phase: runnerapi.PipelineRunSucceeded, TimeoutSeconds: 0, StartTime: timePtr(now.Add(-3 * time.Hour))}
+	if err := runStore.Create(done); err != nil {
+		t.Fatalf("seed run: %v", err)
+	}
+	n, err := svc.SweepRunTimeouts(context.Background(), now)
+	if err != nil {
+		t.Fatalf("SweepRunTimeouts: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("terminal run must not be swept, got %d", n)
 	}
 }

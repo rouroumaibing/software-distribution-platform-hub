@@ -433,6 +433,7 @@ func wirePipelineRuntime(ctx context.Context, cfg *config.Config, deps runServic
 		NotifyEnabled:       true,
 		NotifySink:          deps.notifySink,
 		RunConcurrencyLimit: cfg.RunConcurrencyLimit,
+		RunDefaultTimeout:   cfg.RunDefaultTimeout,
 		// runner-auth.md §3：per-run token 铸造器（nil = 跳过，签发端点降级
 		// legacy 声明集路径）。rerun #30：代际归档/历史/代际门持久化面。
 		// approveTx：审批双写事务化（#4）。sweepGate：协调框架 master 门，

@@ -75,13 +75,17 @@ func (f *fakePipelineRunStore) FindAll(p common.Pagination, f2 repository.RunFil
 	return nil, 0, nil
 }
 
-func (f *fakePipelineRunStore) FindTimedOut(now time.Time) ([]models.PipelineRun, error) {
+func (f *fakePipelineRunStore) FindTimedOut(now time.Time, defaultTimeout time.Duration) ([]models.PipelineRun, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	terminal := map[string]bool{"Succeeded": true, "Failed": true, "Cancelled": true}
 	var out []models.PipelineRun
 	for _, r := range f.runs {
-		if r.TimeoutSeconds <= 0 {
+		effective := r.TimeoutSeconds
+		if effective == 0 && defaultTimeout > 0 {
+			effective = int64(defaultTimeout / time.Second)
+		}
+		if effective <= 0 {
 			continue
 		}
 		if terminal[string(r.Phase)] {
@@ -92,7 +96,7 @@ func (f *fakePipelineRunStore) FindTimedOut(now time.Time) ([]models.PipelineRun
 			t := r.CreatedAt
 			start = &t
 		}
-		if start != nil && now.Sub(*start) > time.Duration(r.TimeoutSeconds)*time.Second {
+		if start != nil && now.Sub(*start) > time.Duration(effective)*time.Second {
 			out = append(out, *r)
 		}
 	}

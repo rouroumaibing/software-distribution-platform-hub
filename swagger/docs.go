@@ -2146,7 +2146,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "timeoutSeconds": {
-                    "description": "TimeoutSeconds bounds the whole run (O-39 运行治理): the hub's\nSweepRunTimeouts fails the run with PipelineRunTimeout once\nCOALESCE(start_time, created_at) + this many seconds has passed and\nthe run is still non-terminal. 0 (default) = no run-level limit.",
+                    "description": "TimeoutSeconds bounds the whole run (O-39 运行治理): the hub's\nSweepRunTimeouts fails the run with PipelineRunTimeout once\nCOALESCE(start_time, created_at) + this many seconds has passed and\nthe run is still non-terminal. 0 (default) = use the platform default\n(RUN_DEFAULT_TIMEOUT, 1h when unset) — zero never means \"unbounded\".",
                     "type": "integer"
                 },
                 "triggeredBy": {

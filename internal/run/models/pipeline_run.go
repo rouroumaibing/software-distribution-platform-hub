@@ -45,7 +45,8 @@ type PipelineRun struct {
 	PipelineVersion int `json:"pipelineVersion"`
 
 	Phase runnerapi.PipelineRunPhase `gorm:"size:32;not null;default:Pending;index" json:"phase"`
-	// TimeoutSeconds bounds the whole run (O-39, F4.3 运行治理): 0 = no limit.
+	// TimeoutSeconds bounds the whole run (O-39, F4.3 运行治理): 0 = use the
+	// platform default (RUN_DEFAULT_TIMEOUT, 1h when unset), never unbounded.
 	// A started (or, if never started, created) run exceeding it is swept to
 	// failed(reason=PipelineRunTimeout) by the background ticker. Mirrors the
 	// task-level timeoutSeconds semantics at the run level.

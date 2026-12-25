@@ -41,7 +41,8 @@ type TriggerRequest struct {
 	// TimeoutSeconds bounds the whole run (O-39 运行治理): the hub's
 	// SweepRunTimeouts fails the run with PipelineRunTimeout once
 	// COALESCE(start_time, created_at) + this many seconds has passed and
-	// the run is still non-terminal. 0 (default) = no run-level limit.
+	// the run is still non-terminal. 0 (default) = use the platform default
+	// (RUN_DEFAULT_TIMEOUT, 1h when unset) — zero never means "unbounded".
 	TimeoutSeconds int64 `json:"timeoutSeconds,omitempty"`
 
 	// TriggeredBy is the hub-side user/system identity starting the run.

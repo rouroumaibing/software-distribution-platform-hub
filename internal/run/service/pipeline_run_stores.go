@@ -58,9 +58,12 @@ type PipelineRunStore interface {
 	// triggeredBy 零值 = 不过滤；orgIDs 三态；assignee="me" + subject 走审批谓词）。
 	FindAll(p common.Pagination, f repository.RunFilter) ([]models.PipelineRun, int64, error)
 	// FindTimedOut returns non-terminal runs whose timeout has elapsed as of
-	// now (O-39): timeout_seconds>0 AND COALESCE(start_time, created_at) +
-	// timeout_seconds has passed. Used by SweepRunTimeouts.
-	FindTimedOut(now time.Time) ([]models.PipelineRun, error)
+	// now (O-39): COALESCE(start_time, created_at) + effective_timeout has
+	// passed, where effective_timeout = timeout_seconds when > 0 and
+	// defaultTimeout when timeout_seconds = 0 (hub#105: "no limit" is not a
+	// supportable state in the exec model — a run whose container dies would
+	// otherwise hold Running forever). Used by SweepRunTimeouts.
+	FindTimedOut(now time.Time, defaultTimeout time.Duration) ([]models.PipelineRun, error)
 	// CountActiveByPipeline counts runs of a pipeline in any of the given
 	// phases (empty phases → 0). Used by the O-41 concurrency guard.
 	CountActiveByPipeline(pipelineID uuid.UUID, phases []string) (int64, error)
