@@ -297,6 +297,7 @@ func (e *Executor) ReapTimedOut(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list stale dispatching: %w", err)
 	}
+	reclaimed := false
 	for i := range stuck {
 		job := stuck[i]
 		if job.ExecPodRef != "" {
@@ -311,7 +312,15 @@ func (e *Executor) ReapTimedOut(ctx context.Context) error {
 		} else {
 			metrics.IncExec(metrics.ExecReapedStale)
 			applog.Infof("executor: reaped stale dispatching job %s (run %s)", job.ID, job.PipelineRunID)
+			reclaimed = true
 		}
+	}
+	// A reclaimed round frees a concurrency slot (EXEC_CONCURRENCY). Wake the
+	// claim loop so a queued row can take it now instead of waiting for the
+	// next tick; Wake is non-blocking and coalesces, so calling it per reap
+	// costs nothing extra.
+	if reclaimed {
+		e.Wake()
 	}
 	return nil
 }
