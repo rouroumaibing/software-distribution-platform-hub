@@ -43,8 +43,6 @@ func domainRules() []middleware.DomainRule {
 		{Method: http.MethodPost, Path: "/api/v1/targets", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
 		{Method: http.MethodPut, Path: "/api/v1/targets/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
 		{Method: http.MethodDelete, Path: "/api/v1/targets/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
-		{Method: http.MethodPost, Path: "/api/v1/targets/:id/install", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
-		{Method: http.MethodPost, Path: "/api/v1/targets/:id/upgrade", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
 		// —— 组件域（两段式 ownership + RBAC）：组件 / 流水线 / 阶段 / 任务
 		{Method: http.MethodPut, Path: "/api/v1/components/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionComponentUpdate, Resource: middleware.ResourceComponent, Param: "id"},
 		{Method: http.MethodDelete, Path: "/api/v1/components/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionComponentDelete, Resource: middleware.ResourceComponent, Param: "id"},
