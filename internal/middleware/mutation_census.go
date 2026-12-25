@@ -18,7 +18,7 @@ import (
 //	  a. DomainWriteGuard 规则表（console 写，已收口）；
 //	  b. RunnerFlowWhitelist（机器流留观）；
 //	  c. main.go guardedRoutes 登记的守卫组路由（scoped /
-//	     platformGroup / auditGroup / agentOpApprovalGroup——各组自带
+//	     platformGroup / auditGroup——各组自带
 //	     权限中间件，模板经反向断言校验存在）；
 //	  d. 显式 extra 前缀 / 路由（pre-auth 面：登录 / 签名 URL / webhook /
 //	     告警 ingestion——各有独立门，见 main.go 传参处的注释）。
@@ -34,9 +34,9 @@ type RouteKey struct {
 	Path   string
 }
 
-// GuardedRoute 判据与登记位置：scoped / platformGroup / auditGroup /
-// agentOpApprovalGroup 四个守卫组的全部**非安全方法**路由模板，登记在
-// cmd/hub/main.go 的 guardedRoutes（与 gin 路由注册逐行对照维护；census 的
+// GuardedRoute 判据与登记位置：scoped / platformGroup / auditGroup
+// 三个守卫组的全部**非安全方法**路由模板，登记在
+// cmd/hub/guard_tables.go 的 guardedRoutes（与 gin 路由注册逐行对照维护；census 的
 // 反向断言保证每个条目真实存在，漏登/错拼都会启动失败——它不是注释型文档）。
 
 // AssertMutationCoverage verifies the mutation-coverage contract over the
