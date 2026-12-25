@@ -150,6 +150,17 @@ spec:
               value: "postgres://{{ .Values.postgres.user }}:{{ .Values.postgres.pwd | urlquery }}@{{ .Values.postgres.host }}:{{ .Values.postgres.port }}/{{ .Values.postgres.dbname }}?sslmode={{ .Values.postgres.sslmode }}"
             - name: LOG_LEVEL
               value: {{ .Values.log.level }}
+            # exec 并发闸门，集群级（hub#104 / #108）：多副本共享同一额度。
+            # 模板层要求正整数：helm 的 int 函数对非数字静默归零，hub 再回落默认 8，
+            # 部署者填错值不会有任何提示——在这里 fail 而不是让错误值静默通过。
+            - name: EXEC_CONCURRENCY
+              value: {{ .Values.execConcurrency | int | quote }}
+            {{- if lt (int .Values.execConcurrency) 1 }}
+            {{- fail "execConcurrency must be a positive integer (helm int coerces non-numeric input to 0, which hub silently replaces with its default)" }}
+            {{- end }}
+            # run 级默认超时（hub#105）：timeoutSeconds=0 的 run 按此值清扫，0 = hub 内置 3600s。
+            - name: RUN_DEFAULT_TIMEOUT
+              value: {{ .Values.runDefaultTimeout | int | quote }}
             # O-35：json = 统一采集 schema（单行 {"time","level","component","scope","msg"}）；
             # 空/text = klog 文本（兼容旧行为）。
             - name: LOG_FORMAT

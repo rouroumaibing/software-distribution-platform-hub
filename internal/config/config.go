@@ -55,7 +55,13 @@ type Config struct {
 	// ExecCAFile is the platform CA bundle mounted into Jobs as the trust
 	// anchor for the callback endpoint (sdp-ca). Empty = no CA injected.
 	ExecCAFile string
-	// ExecConcurrency caps concurrently running Jobs per hub instance.
+	// ExecConcurrency caps concurrently running exec Jobs at cluster scope:
+	// every hub replica reads the same in-flight count from the table and
+	// claims against the same headroom, so the limit is shared, not per
+	// instance. Two replicas may observe the same headroom and each over-claim;
+	// the overshoot is bounded (<= Batch) and collapses on the next round —
+	// this is a flood gate, not a precise lock. Non-positive values fall back
+	// to the default set in the executor (see service.go NewExecutor).
 	ExecConcurrency int
 	// ExecTimeout is the stale-dispatching cutoff: how long a row may stay in
 	// dispatching (Job launched, no callback yet) before the reaper treats the
@@ -208,6 +214,10 @@ type Config struct {
 	// 'queue' policy parks new runs as PendingQueue. Zero falls back to
 	// run service DefaultRunConcurrencyLimit.
 	RunConcurrencyLimit int
+	// RunDefaultTimeout is the run-level timeout applied when a run is created
+	// with timeoutSeconds = 0 (hub#105). Zero falls back to run service
+	// DefaultRunTimeout (1h).
+	RunDefaultTimeout time.Duration
 
 	// --- data lifecycle retention (O-37) ------------------------------------
 	// All thresholds default to 0 (disabled). A non-negative value is
@@ -421,6 +431,7 @@ func Load() *Config {
 		// 默认 0 = 关闭（见字段注释）：O-39 超时清扫 + O-41 排队唤醒显式开启。
 		RunSweepInterval:    time.Duration(getenvInt("RUN_SWEEP_INTERVAL", 0)) * time.Second,
 		RunConcurrencyLimit: getenvInt("RUN_CONCURRENCY_LIMIT", 0),
+		RunDefaultTimeout:   time.Duration(getenvInt("RUN_DEFAULT_TIMEOUT", 0)) * time.Second,
 
 		// 数据生命周期保留：默认全关，解析错误由 Validate 报告。
 		AuditLogRetentionDays:    strictInt("HUB_AUDIT_LOG_RETENTION_DAYS", 0, &issues),

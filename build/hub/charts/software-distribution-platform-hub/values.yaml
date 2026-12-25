@@ -43,6 +43,13 @@ image:
 # **必填、无默认**（模板 required 守门），本值不在 hub 打包渲染链上（hub build.sh 不渲染它）。
 execImage: ""
 
+# exec 并发闸门（EXEC_CONCURRENCY）：hub 同时在飞的 exec Job 上限，集群级——
+# 多副本 hub 共享同一额度（按表读在飞数 + headroom 领取，两副本可能同时看到同一
+# headroom 各自超额领取，超出量有界且下一轮即收敛）。exec Job 消耗底座节点资源，
+# 无闸门时一次批量触发可打满节点。默认 8 是单节点 Desktop/小集群的经验起点，
+# 按底座可分配资源与单 Job requests（execJob.resources）配套调整。
+execConcurrency: 8
+
 # exec Job 模板（ConfigMap sdp-exec-job-template）：hub executor 起一次性 exec Job
 # 时读取该 ConfigMap，在模板基础上只改写执行契约字段后提交。下列值只影响模板
 # 里 operator 可调的 pod 形态；契约字段（name/labels/backoffLimit/SDP_* env/
@@ -233,6 +240,12 @@ artifact:
       storageClassName: ""
     exportNetwork: "10.0.0.0/8"   # 允许挂载的网段（集群 Pod CIDR）
 
+
+# run 级默认超时（RUN_DEFAULT_TIMEOUT，秒，hub#105）：触发时未带 timeoutSeconds
+# 的 run 按此值清扫。"不填" 的语义是"用默认"，不是"永不超时"——exec 模型下容器
+# 中途消亡的 run 没有存活信号，不限时会让它永久占着并发槽位（hub#104 后是真实
+# 占用）。0 = 用 hub 内置默认 3600s。
+runDefaultTimeout: 3600
 
 log:
   level: info
