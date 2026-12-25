@@ -277,7 +277,17 @@ func main() {
 	// 共享变量组（ui-12 §5.3 / N-26）：org 级变量组 + 组件绑定；触发时合并。
 	variableGroupRepo := componentrepo.NewVariableGroupRepository(gdb)
 	variableGroupSvc := componentsvc.NewVariableGroupService(variableGroupRepo)
-	targetSvc := targetsvc.NewTargetService(targetRepo)
+	// targetSvc 的凭据类型校验（console#29 / hub#111）：credentialRef 指向的凭据
+	// 类型必须能支撑该目标的 accessMode（kubeconfig↔kubeconfig，ssh↔ssh-key/
+	// ssh-password）。exec 连接器按 credentialRef 取解密凭据后按 accessMode 解释，
+	// 类型错配的目标能登记成功但永远不可用——在写入点拒绝。
+	targetSvc := targetsvc.NewTargetService(targetRepo, func(id uuid.UUID) (string, error) {
+		c, err := credRepo.GetByID(id)
+		if err != nil {
+			return "", err
+		}
+		return c.Type, nil
+	})
 	envSvc := envsvc.NewEnvironmentService(envRepo, targetRepo, envConfigRepo)
 	credSvc := credsvc.NewCredentialService(credRepo)
 	envGroupSvc := envgroupsvc.NewEnvironmentGroupService(envGroupRepo)

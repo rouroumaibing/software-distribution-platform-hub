@@ -2,25 +2,48 @@ package service
 
 import (
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
+	credmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/credentials/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/target/repository"
 )
 
-// TargetService satisfies common.CRUDService[models.Target].
-type TargetService struct {
-	repo *repository.TargetRepository
+// CredentialTypeLookup resolves a credential's type by id. nil (unwired,
+// unit tests) skips the type-consistency check; a lookup that returns an
+// error fails the write — an unreadable credential must not be attached.
+type CredentialTypeLookup func(id uuid.UUID) (string, error)
+
+// credentialTypesForAccessMode lists the credential types that may back each
+// access mode. A target whose credentialRef points at a type outside this set
+// is accepted by validateAccessMode (it only checks non-empty) but can never
+// be used: the exec connector decrypts the credential and tries to interpret
+// it as the access mode's format (console#29 / hub#111).
+var credentialTypesForAccessMode = map[string]map[string]bool{
+	models.TargetAccessModeKubeconfig: {credmodels.CredTypeKubeconfig: true},
+	models.TargetAccessModeSSH:        {credmodels.CredTypeSSHKey: true, credmodels.CredTypeSSHPassword: true},
 }
 
-func NewTargetService(repo *repository.TargetRepository) *TargetService {
-	return &TargetService{repo: repo}
+// TargetService satisfies common.CRUDService[models.Target].
+type TargetService struct {
+	repo       *repository.TargetRepository
+	credTypeOf CredentialTypeLookup
+}
+
+// NewTargetService wires the target store. credTypeOf may be nil.
+func NewTargetService(repo *repository.TargetRepository, credTypeOf CredentialTypeLookup) *TargetService {
+	return &TargetService{repo: repo, credTypeOf: credTypeOf}
 }
 
 func (s *TargetService) Create(tg *models.Target) error {
 	if err := validateAccessMode(tg); err != nil {
+		return err
+	}
+	if err := s.validateCredentialType(tg); err != nil {
 		return err
 	}
 	prepareNewTarget(tg)
@@ -55,7 +78,46 @@ func (s *TargetService) Update(id uuid.UUID, tg *models.Target) error {
 	if err := validateAccessMode(tg); err != nil {
 		return err
 	}
+	if err := s.validateCredentialType(tg); err != nil {
+		return err
+	}
 	return s.repo.Update(tg)
+}
+
+// validateCredentialType rejects a target whose credentialRef points at a
+// credential type that cannot back the target's access mode (e.g. a kubeconfig
+// credential on an ssh target). Skipped when no lookup is wired or the
+// credentialRef is not a UUID (validateAccessMode already required non-empty;
+// a non-UUID ref is caught by the credential store on use).
+func (s *TargetService) validateCredentialType(tg *models.Target) error {
+	if s.credTypeOf == nil || tg.CredentialRef == nil {
+		return nil
+	}
+	id, err := uuid.Parse(*tg.CredentialRef)
+	if err != nil {
+		return nil
+	}
+	credType, err := s.credTypeOf(id)
+	if err != nil {
+		return common.ErrBadRequest.WithError(
+			fmt.Errorf("credentialRef %q could not be read: %w", *tg.CredentialRef, err))
+	}
+	allowed := credentialTypesForAccessMode[tg.AccessMode]
+	if !allowed[credType] {
+		return common.ErrBadRequest.WithError(
+			fmt.Errorf("access_mode %q cannot use a %q credential (want %s)",
+				tg.AccessMode, credType, strings.Join(sortedKeys(allowed), " | ")))
+	}
+	return nil
+}
+
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // validateAccessMode enforces the O-40 access-mode contract: accessMode is
