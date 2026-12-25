@@ -889,16 +889,6 @@ paths:
           schema:
             $ref: '#/definitions/common.Envelope'
       summary: 用量统计（§6.3，v1 按目标维度）
-  /ops/runners:
-    get:
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/common.Envelope'
-      summary: Runner 聚合视图（§6.3）
   /pipelines/{id}/versions:
     get:
       description: 'Returns the append-only snapshot history (newest first): version

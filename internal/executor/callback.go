@@ -52,20 +52,10 @@ type CallbackHandler struct {
 	sink          RefluxSink
 	onTerminal    func(ctx context.Context, pipelineRunID uuid.UUID) error
 	onSegmentDone func(ctx context.Context, pipelineRunID, dispatchJobID uuid.UUID) (bool, error)
-	// onExecVersion records the executor build that reported the frame. It
-	// is the only writer of targets.agent_version: the identity is the
-	// container's own build stamp, not the image tag the hub configured.
-	onExecVersion func(ctx context.Context, targetID uuid.UUID, version string)
 }
 
 func NewCallbackHandler(sink RefluxSink, onTerminal func(ctx context.Context, pipelineRunID uuid.UUID) error) *CallbackHandler {
 	return &CallbackHandler{sink: sink, onTerminal: onTerminal}
-}
-
-// SetExecVersionSink installs the target-row version writer. Wired after
-// construction so existing fixtures keep compiling.
-func (h *CallbackHandler) SetExecVersionSink(sink func(ctx context.Context, targetID uuid.UUID, version string)) {
-	h.onExecVersion = sink
 }
 
 // SetSegmentDoneHook installs the segment terminal mark (dispatch row cleanup
@@ -136,13 +126,6 @@ func (h *CallbackHandler) Handle(c *gin.Context) {
 		frame.Status.TargetID = run.TargetID.String()
 		frame.Status.PipelineRunName = run.CRName
 		frame.Status.PipelineRunNamespace = run.CRNamespace
-		// Version is container-owned (the hub cannot know which binary the
-		// image tag resolved to), so it is the one field taken as reported.
-		// Best-effort: a target-row write failure must not block the run's
-		// status write.
-		if h.onExecVersion != nil && frame.Status.RunnerVersion != "" {
-			h.onExecVersion(c.Request.Context(), run.TargetID, frame.Status.RunnerVersion)
-		}
 		if err := h.sink.ApplyStatus(c.Request.Context(), run.TargetID, frame.Status); err != nil {
 			applog.Infof("executor: callback status sink failed for run %s: %v", id, err)
 			c.JSON(http.StatusBadGateway, gin.H{"error": "status apply failed"})

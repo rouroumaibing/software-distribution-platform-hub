@@ -9,12 +9,10 @@ import (
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
-	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
 
 // OpsHandler 是 §6.3 平台运维视图的只读聚合端点：
 //
-//	GET /ops/runners —— 接入目标聚合（在线/版本/心跳）
 //	GET /ops/health  —— 平台健康（DB ping + 进程信息）
 //	GET /ops/quota   —— 用量（近 30 天按目标维度的运行计数）
 //
@@ -29,43 +27,6 @@ type OpsHandler struct {
 
 func NewOpsHandler(db *gorm.DB, version string) *OpsHandler {
 	return &OpsHandler{db: db, version: version, started: time.Now()}
-}
-
-// runnerAgg mirrors the target aggregate row.
-type runnerAgg struct {
-	Name            string     `json:"name"`
-	Vendor          string     `json:"vendor"`
-	Region          string     `json:"region"`
-	Status          string     `json:"status"`
-	AgentVersion    string     `json:"agentVersion,omitempty"`
-	LastHeartbeatAt *time.Time `json:"lastHeartbeatAt,omitempty"`
-	Online          bool       `json:"online"`
-}
-
-// GetRunners godoc
-//
-//	@Summary	Runner 聚合视图（§6.3）
-//	@Produce	json
-//	@Success	200	{object}	common.Envelope
-//	@Router		/ops/runners [get]
-func (h *OpsHandler) GetRunners(c *gin.Context) {
-	rows := []runnerAgg{}
-	err := h.db.Table("targets").
-		Select("name, vendor, region, status, agent_version, last_heartbeat_at").
-		Order("name asc").Find(&rows).Error
-	if err != nil {
-		common.Fail(c, http.StatusInternalServerError, err)
-		return
-	}
-	online := 0
-	for i := range rows {
-		// 在线口径与调度门控一致：只认运维维护的 status 字段。
-		rows[i].Online = rows[i].Status == targetmodels.TargetStatusOnline
-		if rows[i].Online {
-			online++
-		}
-	}
-	common.OK(c, gin.H{"items": rows, "total": len(rows), "online": online})
 }
 
 // GetHealth godoc

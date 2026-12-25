@@ -1,15 +1,13 @@
 package service
 
 // selectTarget 只认 status=online 的回归测试：hub 拉起的一次性 exec Job
-// 自行连接目标，不存在 agent 心跳通道在选路时刻二次否决。历史 agent
-// target 遗留的 LastHeartbeatAt 记录不得影响调度——否则这些 target 在
-// 心跳超窗后会被永久拒派。
+// 自行连接目标，不存在 agent 心跳通道在选路时刻二次否决。target 行只有
+// 运维维护的 status 一个在线口径（hub#102 后 agent 时代的版本 / 心跳列已删）。
 
 import (
 	"errors"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -17,15 +15,13 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
 
-func staleHeartbeat() *time.Time { t := time.Now().Add(-2 * time.Hour); return &t }
-
-func TestSelectTargetIgnoresLegacyHeartbeat(t *testing.T) {
-	// A legacy agent-era row still carrying a stale LastHeartbeatAt must stay
-	// dispatchable as long as its status says online.
+func TestSelectTargetPicksOnline(t *testing.T) {
+	// A target whose status says online is dispatchable — nothing else on
+	// the row gates selection.
 	id := uuid.New()
 	svc := &PipelineRunService{
 		targetSvc: fakeTargetStore{targets: []models.Target{
-			{ID: id, Name: "legacy-agent-target", Status: models.TargetStatusOnline, LastHeartbeatAt: staleHeartbeat()},
+			{ID: id, Name: "online-target", Status: models.TargetStatusOnline},
 		}},
 	}
 	got, err := svc.selectTarget(nil)
@@ -37,11 +33,11 @@ func TestSelectTargetIgnoresLegacyHeartbeat(t *testing.T) {
 	}
 }
 
-func TestSelectTargetExplicitLegacyHeartbeatAccepted(t *testing.T) {
+func TestSelectTargetExplicitOnlineAccepted(t *testing.T) {
 	id := uuid.New()
 	svc := &PipelineRunService{
 		targetSvc: fakeTargetStore{targets: []models.Target{
-			{ID: id, Name: "legacy-agent-target", Status: models.TargetStatusOnline, LastHeartbeatAt: staleHeartbeat()},
+			{ID: id, Name: "online-target", Status: models.TargetStatusOnline},
 		}},
 	}
 	got, err := svc.selectTarget(&id)

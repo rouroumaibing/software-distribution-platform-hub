@@ -209,9 +209,8 @@ func (s fakeTaskTemplateStore) ListByPipelineID(uuid.UUID) (map[uuid.UUID][]pipe
 }
 
 type fakeTargetStore struct {
-	status    string
-	heartbeat *time.Time
-	targets   []targetmodels.Target // returned by List; overrides status/heartbeat when non-empty
+	status  string
+	targets []targetmodels.Target // returned by List; overrides status when non-empty
 }
 
 func (f fakeTargetStore) Get(id uuid.UUID) (*targetmodels.Target, error) {
@@ -223,7 +222,7 @@ func (f fakeTargetStore) Get(id uuid.UUID) (*targetmodels.Target, error) {
 			return &f.targets[i], nil
 		}
 	}
-	return &targetmodels.Target{ID: id, Status: f.status, LastHeartbeatAt: f.heartbeat,
+	return &targetmodels.Target{ID: id, Status: f.status,
 		EnvType: targetmodels.EnvTypeKubernetes, AccessMode: targetmodels.TargetAccessModeKubeconfig}, nil
 }
 func (f fakeTargetStore) List(p common.Pagination) ([]targetmodels.Target, int64, error) {

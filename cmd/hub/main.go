@@ -693,13 +693,6 @@ func main() {
 	execCallback.SetSegmentDoneHook(func(ctx context.Context, _ uuid.UUID, dispatchJobID uuid.UUID) (bool, error) {
 		return execCleanup.CompleteSegment(ctx, dispatchJobRepo, dispatchJobID)
 	})
-	// Exec version reflux: the container self-reports its build on every
-	// status frame; the target row records what actually ran there.
-	execCallback.SetExecVersionSink(func(ctx context.Context, targetID uuid.UUID, version string) {
-		if verr := targetRepo.RecordExecVersion(targetID, version, time.Now()); verr != nil {
-			applog.Warnf("hub: exec version record for target %s failed: %v", targetID, verr)
-		}
-	})
 	api.POST(strings.TrimPrefix(executor.ExecCallbackPath, "/api/v1"), execCallback.Handle)
 	// chart-values：Build 任务容器用 run token 回传版本包 values.yaml（组件级
 	// 默认值，component 从 run 反查）。与 exec-callback 同一条 run token 链。
@@ -733,9 +726,8 @@ func main() {
 	platformGroup.GET("/platform/settings/object-storage", objectStoreHandler.Get)
 	platformGroup.PUT("/platform/settings/object-storage", objectStoreHandler.Put)
 	platformGroup.POST("/platform/settings/object-storage/test", objectStoreHandler.Test)
-	// §6.3 平台运维视图（只读聚合）：Runner 状态 / 平台健康 / 用量。
+	// §6.3 平台运维视图（只读聚合）：平台健康 / 用量。
 	opsHandler := platform.NewOpsHandler(gdb, cfg.PackageVersionHub)
-	platformGroup.GET("/ops/runners", opsHandler.GetRunners)
 	platformGroup.GET("/ops/health", opsHandler.GetHealth)
 	platformGroup.GET("/ops/quota", opsHandler.GetQuota)
 	// 组织删除是高危平台级动作（org/service Delete 的 TODO「平台级管理员权限校验」）：

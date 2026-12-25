@@ -1,8 +1,6 @@
 package models
 
 import (
-	"time"
-
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 )
 
@@ -17,15 +15,6 @@ type Target struct {
 	Region  string `gorm:"size:64;not null" json:"region"`
 	EnvType string `gorm:"size:16;not null;default:kubernetes" json:"envType"`
 	Status  string `gorm:"size:32;not null;default:offline" json:"status"`
-
-	// AgentVersion / LastHeartbeatAt record which executor build last ran on
-	// this target and when (exec-callback status frames, issue #44): the
-	// container self-reports its ldflags build stamp and the hub writes it
-	// here via TargetRepository.RecordExecVersion. "agent" is the column's
-	// historical name; the value is the exec image's SemVer.stamp. Empty
-	// means "no exec has reported yet".
-	AgentVersion    string     `gorm:"size:32" json:"agentVersion,omitempty"`
-	LastHeartbeatAt *time.Time `json:"lastHeartbeatAt,omitempty"`
 
 	// AccessMode is how the hub/console manages this target (O-40, F2.1 统一
 	// 纳管面). kubeconfig / ssh = 经 credentialRef 引用的凭据直连，Agent 不在场。

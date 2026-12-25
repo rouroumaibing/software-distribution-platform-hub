@@ -17,7 +17,13 @@
 --   1) **先停掉旧 hub**，再跑本文件。必须在**新版 hub 启动之前**（原因见下）。
 --   2) 再部署新版 hub（AutoMigrate）。此时入向 FK 已摘、作者列已转成 varchar，
 --      AutoMigrate 能正常跑完（并补齐 owner_sub 与其余新表）。
---   3) 其余运维集合 0006..0014 / 0016 可在任意时点跑，幂等。
+--   3) 其余运维集合（migrations/ 中 0006 起的其余文件）可在任意时点跑，幂等。
+--
+--   2026-12-25 更新（hub#102，用户裁定「无 release 版本，不考虑兼容性」）：
+--   本文件不再维护 Path B 老库升级路径——migration-check 只保留 Path A（全新安装）。
+--   原 Path B 专属的 component_configs / component_config_history 处理段已随 0027
+--   删表一并删除；users 退役 / owner_sub 回填 / pipeline_versions / role_bindings
+--   的逻辑保留，在 Path A 上为空操作路径（users 不存在即跳过）。
 --
 --   为什么不能"先上新版、再跑本文件"（实测报错，别再照旧注释做）：
 --     老库 + 新版 hub 启动 → AutoMigrate 要把 component_configs.created_by 从 uuid
@@ -96,10 +102,9 @@ ALTER TABLE components ADD COLUMN IF NOT EXISTS owner_sub varchar(128);
 --   阶段 3 会把它映射成 sub，阶段 4 把映射不到的显式清掉）。
 --   重复执行安全：目标已是 varchar 时是空操作。
 --   `pipeline_versions.created_by` 见文件头「同类站点」说明。
+--   2026-12-25 更新（hub#102）：原对 component_configs / component_config_history
+--   的三条 ALTER 已删——两表被 0027 整体 DROP，模型已不存在，是死段。
 -- ------------------------------------------------------------
-ALTER TABLE component_configs          ALTER COLUMN created_by TYPE varchar(128) USING created_by::text;
-ALTER TABLE component_configs          ALTER COLUMN updated_by TYPE varchar(128) USING updated_by::text;
-ALTER TABLE component_config_history   ALTER COLUMN changed_by TYPE varchar(128) USING changed_by::text;
 ALTER TABLE component_role_bindings    ALTER COLUMN granted_by TYPE varchar(128) USING granted_by::text;
 ALTER TABLE pipeline_versions          ALTER COLUMN created_by TYPE varchar(128) USING created_by::text;
 
@@ -111,9 +116,6 @@ ALTER TABLE pipeline_versions          ALTER COLUMN created_by TYPE varchar(128)
 DO $$
 DECLARE
   n_owner     int := 0;
-  n_created   int := 0;
-  n_updated   int := 0;
-  n_changed   int := 0;
   n_granted   int := 0;
   n_verauth   int := 0;
 BEGIN
@@ -129,24 +131,6 @@ BEGIN
      AND c.owner_sub IS NULL;
   GET DIAGNOSTICS n_owner = ROW_COUNT;
 
-  UPDATE component_configs c
-     SET created_by = u.keycloak_id
-    FROM users u
-   WHERE c.created_by = u.id::text;
-  GET DIAGNOSTICS n_created = ROW_COUNT;
-
-  UPDATE component_configs c
-     SET updated_by = u.keycloak_id
-    FROM users u
-   WHERE c.updated_by = u.id::text;
-  GET DIAGNOSTICS n_updated = ROW_COUNT;
-
-  UPDATE component_config_history h
-     SET changed_by = u.keycloak_id
-    FROM users u
-   WHERE h.changed_by = u.id::text;
-  GET DIAGNOSTICS n_changed = ROW_COUNT;
-
   UPDATE component_role_bindings b
      SET granted_by = u.keycloak_id
     FROM users u
@@ -159,8 +143,8 @@ BEGIN
    WHERE v.created_by = u.id::text;
   GET DIAGNOSTICS n_verauth = ROW_COUNT;
 
-  RAISE NOTICE '0015 phase3 backfill: components.owner_sub=%, configs.created_by=%, configs.updated_by=%, config_history.changed_by=%, bindings.granted_by=%, pipeline_versions.created_by=%',
-    n_owner, n_created, n_updated, n_changed, n_granted, n_verauth;
+  RAISE NOTICE '0015 phase3 backfill: components.owner_sub=%, bindings.granted_by=%, pipeline_versions.created_by=%',
+    n_owner, n_granted, n_verauth;
 END $$;
 
 -- ------------------------------------------------------------
@@ -190,10 +174,7 @@ BEGIN
     END IF;
   END IF;
 
-  SELECT (SELECT count(*) FROM component_configs        WHERE created_by ~ uuid_literal)
-       + (SELECT count(*) FROM component_configs        WHERE updated_by ~ uuid_literal)
-       + (SELECT count(*) FROM component_config_history WHERE changed_by ~ uuid_literal)
-       + (SELECT count(*) FROM component_role_bindings  WHERE granted_by ~ uuid_literal)
+  SELECT (SELECT count(*) FROM component_role_bindings  WHERE granted_by ~ uuid_literal)
        + (SELECT count(*) FROM pipeline_versions        WHERE created_by ~ uuid_literal)
     INTO n_stale_authors;
 
@@ -201,9 +182,6 @@ BEGIN
     RAISE WARNING '0015: % author stamp(s) were old local uuids that map to no users.keycloak_id — cleared to NULL rather than left behind as a value that looks like a real subject.', n_stale_authors;
   END IF;
 
-  UPDATE component_configs        SET created_by = NULL WHERE created_by ~ uuid_literal;
-  UPDATE component_configs        SET updated_by = NULL WHERE updated_by ~ uuid_literal;
-  UPDATE component_config_history SET changed_by = NULL WHERE changed_by ~ uuid_literal;
   UPDATE component_role_bindings  SET granted_by = NULL WHERE granted_by ~ uuid_literal;
   UPDATE pipeline_versions        SET created_by = NULL WHERE created_by ~ uuid_literal;
 END $$;

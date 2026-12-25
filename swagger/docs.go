@@ -870,22 +870,6 @@ const docTemplate = `{
                 }
             }
         },
-        "/ops/runners": {
-            "get": {
-                "produces": [
-                    "application/json"
-                ],
-                "summary": "Runner 聚合视图（§6.3）",
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/common.Envelope"
-                        }
-                    }
-                }
-            }
-        },
         "/pipelines/{id}/versions": {
             "get": {
                 "description": "Returns the append-only snapshot history (newest first): version number, author, stage/task counts, and whether the body differs from the previous version. Bodies are omitted — fetch one with GET /pipelines/:id/versions/:version.",

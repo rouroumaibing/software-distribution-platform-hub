@@ -20,7 +20,7 @@ AutoMigrate 的特性决定了这条分工：**它只加不删**（不删列、�
 | 集合 | 文件 | 定位 | 能否在 AutoMigrate 建出的库上跑 |
 |---|---|---|---|
 | **引导集合** | `0001`–`0005` | 历史：P0 时代"用 SQL 从零建库"的产物 | ❌ **不能**。会报 `orgs already exists`、`column env_type already exists` 等 |
-| **运维集合** | `0006`–`0020` | 现行：在 AutoMigrate 之后应用的增量变更 | ✅ 可以，且**要求**先 AutoMigrate |
+| **运维集合** | `0006`–`0030` | 现行：在 AutoMigrate 之后应用的增量变更 | ✅ 可以，且**要求**先 AutoMigrate |
 
 实测记录（2026-09-23，PG 16.15）：
 
@@ -38,46 +38,30 @@ AutoMigrate 的特性决定了这条分工：**它只加不删**（不删列、�
 
 ⇒ **`0001`–`0005` 不是"新装路径"，是历史遗迹。** 全新安装请直接用 AutoMigrate。
 
+2026-12-25 更新（hub#102，用户裁定「无 release 版本，不考虑兼容性」）：`0003`（针对已被 0015
+删除的 `users` 表）、`0008`（针对已被 0027 删除的 `component_config_history`）、`0018`
+（`ALTER agent_ops`，该表随 agent 退役后再无人创建）三份**死迁移已删除**。hub 无迁移跟踪表，
+迁移由运维手工 `psql` 执行，删文件不产生缺号问题。
+
 ---
 
-## 3. 两条受支持的路径
+## 3. 受支持的路径
 
 ### Path A —— 全新安装（= pytest 部署用例的实际路径）
 
 ```
-起 Postgres ──► 启动 hub（AutoMigrate 建 33 张表）──► psql 0006..0020（全部空操作）
-                                                            └─ 也可跑 cmd/hub/conf/import.sh 灌演示数据
+起 Postgres ──► 启动 hub（AutoMigrate 建表）──► psql 0006..0030（全部空操作）
+                                                      └─ 也可跑 cmd/hub/conf/import.sh 灌演示数据
 ```
 
 pytest 部署用例本身**不跑 migrations**：全新库里 AutoMigrate 已经给出正确 schema，
-`0006`–`0020` 只是幂等的收敛脚本。
+`0006`–`0030` 只是幂等的收敛脚本。
 
-### Path B —— 老库升级（已上线环境升到新版）
+### ~~Path B —— 老库升级~~（已移除）
 
-```
-备份 pg_dump ──► 停旧 hub ──► psql 0015 ──► 部署新版 hub（AutoMigrate）──► psql 0006..0014,0016..0020
-                                 │
-                                 └─ ⚠️ 0015 必须**先于**新版 hub 启动，见 §4
-```
-
----
-
-## 4. ⚠️ 顺序铁律：`0015` 必须先于新版 hub 启动（与早先注释相反）
-
-`0015` 的文件头曾写"1) 先部署新版 hub，2) 再跑 0015"。**实测证明这在老库上不可行**：
-
-```
-老库 + 新版 hub 启动 → AutoMigrate
-  ERROR: foreign key constraint "component_configs_created_by_fkey" cannot be implemented (42804)
-  F hub: failed to open db
-```
-
-原因：AutoMigrate 要把 `component_configs.created_by` 从 `uuid` 改成 `varchar(128)`
-（模型已是 `string`），而指向 `users(id)` 的 FK 还在 —— Postgres 拒绝改类型。**AutoMigrate
-自己也撞同一堵墙**，所以"先上新版"这一步根本走不到 `0015`。
-
-`0015` 自带 `ADD COLUMN IF NOT EXISTS owner_sub`，**不依赖 AutoMigrate 先跑**，所以正确顺序是
-**先 `0015` 摘 FK + 回填 + 删表，再上新版**。
+2026-12-25（hub#102）：当前无 release 版本，**不考虑老库升级兼容性**。原 Path B 路径、
+`0015` 必须「先于新版 hub 启动」的顺序铁律、以及两路径收敛断言均已随 `hack/migration-check.sh`
+的 Path B 分支一并移除。`0015` 保留 `users` 退役 / `owner_sub` 回填逻辑，在 Path A 上为空操作路径。
 
 ---
 
@@ -107,26 +91,13 @@ pytest 部署用例本身**不跑 migrations**：全新库里 AutoMigrate 已经
 bash hack/migration-check.sh      # 需要 docker + go；不依赖本机 psql
 ```
 
-用一次性 Postgres 容器把 Path A 与 Path B 都跑一遍，并断言：
+用一次性 Postgres 容器跑 Path A（AutoMigrate → `0006..0030`），并断言：
 
-- 老库回填正确（`owner_sub` / `created_by` / `updated_by` / `pipeline_versions.created_by` → `kc-sub-alice`）
-- `users` 表已删、无残留入向 FK
-- 两条路径的**列集合差异必须全部落在已知白名单内**，出现新差异直接 FAIL
+- 全部运维迁移执行成功
+- `targets` 表已无 `agent_version` / `last_heartbeat_at`（hub#102）
 
 **这是迁移类改动的前置门禁。** `go build` / `go vet` / `go test` / GORM `DryRun`
 **看不到**任何上述缺陷 —— DryRun 只捕获 SQL 文本，不碰 Postgres。
-
-### 已知且良性的两路径差异（白名单，勿当噪声）
-
-| 差异 | 原因 | 为何良性 |
-|---|---|---|
-| `rollout_runs.created_at` / `updated_at`（仅老库有） | 模型 `internal/run/models/rollout_run.go` **没有**嵌入时间戳基类，AutoMigrate 不建这两列；`0001` 建了 | 老库里是 `not null default now()` ⇒ GORM 的 INSERT 不带它们也由 DB 默认值填上，**不会插入失败** |
-| `pipeline_task_templates.environment_id`（仅老库有） | `0001` 的 Deploy 任务专属列；模型已无 `EnvironmentID` 字段 | 可空、无读写方的 inert 残留 |
-
-这两条都是"AutoMigrate 只加不删"的必然结果。**不通过再写一个删列迁移去"修平"** ——
-删列不可逆、且对功能零收益。
-
----
 
 ## 7. 新增迁移的规矩
 
@@ -137,6 +108,6 @@ bash hack/migration-check.sh      # 需要 docker + go；不依赖本机 psql
    静默跳过会让 schema 变得"静默地不对"，比报错危险。
 3. **必须包事务**：`BEGIN; ... COMMIT;`（本目录已有反例见 `0015`，其余按惯例）。
 4. **不可逆动作要先备份**：文件头写明 `pg_dump` 命令。
-5. **改完跑 `bash hack/migration-check.sh`**，并把新增的两路径差异（若有）登记进白名单 + 本文。
+5. **改完跑 `bash hack/migration-check.sh`**，必须 PASS。
 6. **不要往这里放数据**：演示/参考数据一律进 `cmd/hub/conf/*.sql`（配合 `import.sh`，dev-only、幂等）。
    理由：`migrations/` 会进生产全新安装路径，塞演示行会污染生产库。
