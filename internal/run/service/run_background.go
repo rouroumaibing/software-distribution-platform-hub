@@ -17,6 +17,13 @@ import (
 // by hand.
 const DefaultRunTimeout = time.Hour
 
+// DefaultSweepInterval is the fixed period of the run housekeeping loop. It is
+// not configurable: the loop only executes intent the user already expressed
+// (run-level timeouts set via timeoutSeconds, queued runs waiting for a slot),
+// so there is no "opt in" to withhold — a deployment that could switch it off
+// would silently stop honouring those settings.
+const DefaultSweepInterval = 60 * time.Second
+
 // SweepRunTimeouts fails runs whose O-39 run-level timeout has elapsed. A run
 // is "timed out" when COALESCE(start_time, created_at) + effective_timeout has
 // passed and it is still non-terminal, where effective_timeout is
@@ -95,15 +102,11 @@ func (s *PipelineRunService) SweepRunTimeouts(ctx context.Context, now time.Time
 	return n, nil
 }
 
-// RunBackground runs the periodic housekeeping tickers for the run service:
-// O-39 run-level timeout sweeps and O-41 queued-run promotion. A zero/negative
-// interval disables the loop (returns at once) — by default the interval comes
-// from config.RunSweepInterval and a deployment may set it to 0 to opt out.
-func (s *PipelineRunService) RunBackground(ctx context.Context, interval time.Duration) {
-	if interval <= 0 {
-		return
-	}
-	ticker := time.NewTicker(interval)
+// RunBackground runs the periodic housekeeping loop for the run service at
+// DefaultSweepInterval: O-39 run-level timeout sweeps and O-41 queued-run
+// promotion. Call once per instance; it returns when ctx is cancelled.
+func (s *PipelineRunService) RunBackground(ctx context.Context) {
+	ticker := time.NewTicker(DefaultSweepInterval)
 	defer ticker.Stop()
 	for {
 		select {

@@ -204,12 +204,6 @@ type Config struct {
 	// each row costs one blocking object-store call.
 	ArtifactGCBatch int
 
-	// RunSweepInterval is how often the run background loop fires: O-39
-	// run-level timeout sweeps and O-41 queued-run promotion (set
-	// RUN_SWEEP_INTERVAL=60 for a minute pass). **Zero disables the loop** —
-	// 同 ArtifactGCInterval：会改运行状态的作业不由部署悄悄打开。
-	RunSweepInterval time.Duration
-
 	// RunConcurrencyLimit is the O-41 max active runs per pipeline before a
 	// 'queue' policy parks new runs as PendingQueue. Zero falls back to
 	// run service DefaultRunConcurrencyLimit.
@@ -428,10 +422,8 @@ func Load() *Config {
 		ArtifactTmpMaxAge:        time.Duration(getenvInt("ARTIFACT_TMP_MAX_AGE_SECONDS", 3600)) * time.Second,
 		ArtifactOrphanGrace:      time.Duration(getenvInt("ARTIFACT_ORPHAN_GRACE_SECONDS", 0)) * time.Second,
 		ArtifactGCBatch:          getenvInt("ARTIFACT_GC_BATCH", 0),
-		// 默认 0 = 关闭（见字段注释）：O-39 超时清扫 + O-41 排队唤醒显式开启。
-		RunSweepInterval:    time.Duration(getenvInt("RUN_SWEEP_INTERVAL", 0)) * time.Second,
-		RunConcurrencyLimit: getenvInt("RUN_CONCURRENCY_LIMIT", 0),
-		RunDefaultTimeout:   time.Duration(getenvInt("RUN_DEFAULT_TIMEOUT", 0)) * time.Second,
+		RunConcurrencyLimit:      getenvInt("RUN_CONCURRENCY_LIMIT", 0),
+		RunDefaultTimeout:        time.Duration(getenvInt("RUN_DEFAULT_TIMEOUT", 0)) * time.Second,
 
 		// 数据生命周期保留：默认全关，解析错误由 Validate 报告。
 		AuditLogRetentionDays:    strictInt("HUB_AUDIT_LOG_RETENTION_DAYS", 0, &issues),

@@ -454,7 +454,7 @@ func wirePipelineRuntime(ctx context.Context, cfg *config.Config, deps runServic
 
 	// 每实例 pending 投递泵：刻意不挂 sweepGate（连接注册表是 Pod 本地态，
 	go runSvc.RunApprovalTimeouts(ctx, cfg.ApprovalTimeoutInterval)
-	go runSvc.RunBackground(ctx, cfg.RunSweepInterval)
+	go runSvc.RunBackground(ctx)
 
 	triggerSvc := pipelinesvc.NewTriggerService(deps.triggerRepo, deps.gdb, runSvc)
 	finishedHook = triggerSvc.EvaluateRunFinished
