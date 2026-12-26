@@ -456,6 +456,9 @@ func main() {
 			return runTokenMinter.Mint(job.PipelineRunID, time.Now())
 		}, execCfg)
 	execCleanup.SetSweepGate(coordGate(coord))
+	// hub#106：并发上限改为每轮读 platform_settings（管理员可在线调，无需重启）；
+	// 未设置时回退到部署期 EXEC_CONCURRENCY，升级不改变现网行为。
+	execCleanup.SetCapacitySource(platform.NewExecCapacitySource(settingStore, cfg.ExecConcurrency))
 	// #49：dispatch 行落 pending 时立即唤醒 executor 领取，ticker 退为兜底。
 	runSvc.SetExecWake(execCleanup.Wake)
 	go execCleanup.Run(ctx)
@@ -738,8 +741,11 @@ func main() {
 	// 变更窗口的**执行**在 runSvc 触发闸门（装配于 wire.go）。
 	platformSettingStore := settingStore // reuse the login-mode setting store
 	platformHandler := platform.NewHandler(platformSettingStore)
+	platformHandler.SetExecCapacityFallback(cfg.ExecConcurrency)
 	platformGroup.GET("/platform/settings/change-window", platformHandler.GetChangeWindow)
 	platformGroup.PUT("/platform/settings/change-window", platformHandler.PutChangeWindow)
+	platformGroup.GET("/platform/settings/exec-capacity", platformHandler.GetExecCapacity)
+	platformGroup.PUT("/platform/settings/exec-capacity", platformHandler.PutExecCapacity)
 	platformGroup.GET("/platform/settings/object-storage", objectStoreHandler.Get)
 	platformGroup.PUT("/platform/settings/object-storage", objectStoreHandler.Put)
 	platformGroup.POST("/platform/settings/object-storage/test", objectStoreHandler.Test)

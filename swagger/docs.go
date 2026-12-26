@@ -1273,6 +1273,74 @@ const docTemplate = `{
                 }
             }
         },
+        "/platform/settings/exec-capacity": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "summary": "读取执行容量（底座集群同时运行的 exec Job 上限）",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/common.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/platform.ExecCapacity"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "summary": "保存执行容量（底座集群同时运行的 exec Job 上限；下调不终止在跑任务）",
+                "parameters": [
+                    {
+                        "description": "maxConcurrentJobs 1–500",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/platform.ExecCapacity"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/common.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/platform.ExecCapacity"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
         "/platform/settings/object-storage": {
             "get": {
                 "produces": [
@@ -2339,6 +2407,14 @@ const docTemplate = `{
                     "items": {
                         "type": "integer"
                     }
+                }
+            }
+        },
+        "platform.ExecCapacity": {
+            "type": "object",
+            "properties": {
+                "maxConcurrentJobs": {
+                    "type": "integer"
                 }
             }
         },

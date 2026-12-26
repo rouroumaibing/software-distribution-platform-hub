@@ -98,6 +98,7 @@ func guardedRoutes(coord *coordination.Coordinator) []middleware.RouteKey {
 		{Method: http.MethodPost, Path: "/api/v1/components/:id/variable-group-bindings"},
 		// —— platformGroup：平台设置 / 权限管理面（RequirePlatformPermission user:manage）
 		{Method: http.MethodPut, Path: "/api/v1/platform/settings/change-window"},
+		{Method: http.MethodPut, Path: "/api/v1/platform/settings/exec-capacity"},
 		{Method: http.MethodPut, Path: "/api/v1/platform/settings/object-storage"},
 		{Method: http.MethodPost, Path: "/api/v1/platform/settings/object-storage/test"},
 		{Method: http.MethodPost, Path: "/api/v1/components/:id/role-bindings"},

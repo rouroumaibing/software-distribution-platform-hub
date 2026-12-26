@@ -65,6 +65,11 @@ type PipelineTaskTemplate struct {
 	// securityContext.privileged=true, enabling docker-in-docker /
 	// containerd-in-containerd build images. Off by default; opt-in per task.
 	Privileged bool `gorm:"not null;default:false" json:"privileged,omitempty"`
+
+	// Resources (hub#106) is the task-level container requests/limits for the
+	// target-side Job, stored as the runner's corev1.ResourceRequirements
+	// JSON. NULL / empty = the exec applies the platform default.
+	Resources datatypes.JSON `json:"resources,omitempty"`
 }
 
 func (PipelineTaskTemplate) TableName() string { return "pipeline_task_templates" }

@@ -46,6 +46,14 @@ type DispatchStore interface {
 // round; wiring binds it to the run service's runtoken issuance.
 type TokenMinter func(ctx context.Context, job runmodels.DispatchJob) (string, error)
 
+// CapacitySource supplies the effective in-flight limit. It is a narrow
+// interface so this package never imports the settings store; main wires the
+// platform_settings-backed implementation. A read error means "cannot tell
+// right now" and the round is skipped, exactly like a failed active-count.
+type CapacitySource interface {
+	ExecCapacity() (int, error)
+}
+
 // Executor is the in-hub consumer of dispatch_jobs execution rows: it claims
 // rows via CAS, launches one runner-image Job per row on the hub cluster and
 // reclaims lost rounds. Multi-replica safety is two-layered (RUNNER-INHUB §7.4):
@@ -61,6 +69,11 @@ type Executor struct {
 	// gate is the coordination role check (nil = ungated, single cluster):
 	// only the primary cluster's instances execute tasks.
 	gate func() bool
+
+	// capacity overrides cfg.Concurrency while non-nil: the limit is re-read
+	// every round so an administrator's change takes effect without a
+	// restart (hub#106). nil = the deploy-time env value is the limit.
+	capacity CapacitySource
 
 	// wake is a capacity-1 signal channel. The run service pokes it right
 	// after a dispatch row becomes claimable (pending), so the claim loop
@@ -99,7 +112,28 @@ func NewExecutor(store DispatchStore, resolver ConnResolver, driver JobDriver, m
 // service background sweeps).
 func (e *Executor) SetSweepGate(gate func() bool) { e.gate = gate }
 
+// SetCapacitySource installs the dynamic in-flight limit source.
+func (e *Executor) SetCapacitySource(src CapacitySource) { e.capacity = src }
+
 func (e *Executor) gated() bool { return e.gate == nil || e.gate() }
+
+// concurrencyLimit is the effective in-flight cap for this round: the
+// dynamic source when wired, else the deploy-time value.
+func (e *Executor) concurrencyLimit() (int, error) {
+	if e.capacity == nil {
+		return e.cfg.Concurrency, nil
+	}
+	n, err := e.capacity.ExecCapacity()
+	if err != nil {
+		return 0, fmt.Errorf("exec capacity: %w", err)
+	}
+	if n <= 0 {
+		// A non-positive limit would park the executor forever; the source
+		// is expected to validate, so treat this as a broken source.
+		return 0, fmt.Errorf("exec capacity: non-positive limit %d", n)
+	}
+	return n, nil
+}
 
 // Wake asks the claim loop to run a round as soon as possible. It never
 // blocks: the channel holds at most one pending signal, and a second call
@@ -161,22 +195,30 @@ func (e *Executor) round(ctx context.Context) {
 // claimed row, bounded by the cluster-wide concurrency gate. Returns the
 // number of Jobs launched this round.
 //
-// Capacity is computed as Concurrency minus the rows currently in flight
-// (dispatching + dispatched) and re-read from the table every round. Two
-// replicas may each observe the same headroom and together overshoot by up
-// to one Batch's worth of rows before the next round sees the new count;
-// the overshoot is transient and bounded, and the alternative — a cluster
-// lock around the claim pass — would serialize every round for a gate whose
-// job is to keep the hub cluster from being flooded, not to be exact.
+// Capacity is computed as the effective concurrency limit minus the rows
+// currently in flight (dispatching + dispatched). Both are re-read every
+// round: the count from the table, the limit from the capacity source when
+// one is wired (hub#106), so an administrator's change takes effect on the
+// next round without a restart. Two replicas may each observe the same
+// headroom and together overshoot by up to one Batch's worth of rows before
+// the next round sees the new count; the overshoot is transient and bounded,
+// and the alternative — a cluster lock around the claim pass — would
+// serialize every round for a gate whose job is to keep the hub cluster from
+// being flooded, not to be exact. Lowering the limit never kills a running
+// Job: headroom simply goes non-positive until enough rows finish.
 func (e *Executor) RunExecutionRound(ctx context.Context) (int, error) {
 	if !e.gated() {
 		return 0, nil // standby instance: silent skip, resumes on takeover
+	}
+	inflightLimit, err := e.concurrencyLimit()
+	if err != nil {
+		return 0, err
 	}
 	running, err := e.store.CountActiveExec()
 	if err != nil {
 		return 0, fmt.Errorf("count active exec: %w", err)
 	}
-	headroom := int64(e.cfg.Concurrency) - running
+	headroom := int64(inflightLimit) - running
 	if headroom <= 0 {
 		return 0, nil // at capacity: terminal frames will free slots
 	}

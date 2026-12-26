@@ -3,6 +3,7 @@ package v1
 import (
 	"encoding/json"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -161,6 +162,13 @@ type PipelineTaskSpec struct {
 	// securityContext.privileged=true so docker-in-docker /
 	// containerd-in-containerd build images work. Opt-in per task.
 	Privileged bool `json:"privileged,omitempty"`
+
+	// Resources are the container requests/limits for this task's Job on the
+	// target cluster. Optional: nil (omitted from the wire) means the exec
+	// applies the platform default (hub#106). A pointer so an unset task
+	// serializes without the key — a value struct would still emit
+	// "resources":{} and change the wire shape for every existing task.
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 
 	RetryPolicy *RetryPolicy `json:"retryPolicy,omitempty"`
 

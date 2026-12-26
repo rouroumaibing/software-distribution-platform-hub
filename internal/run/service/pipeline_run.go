@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	corev1 "k8s.io/api/core/v1"
 
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 
@@ -1016,6 +1017,17 @@ func templateToTaskSpec(tpl *pipelinemodels.PipelineTaskTemplate, params map[str
 			return nil, fmt.Errorf("task %q retryPolicy: %w", tpl.Name, err)
 		}
 		task.RetryPolicy = &rp
+	}
+	// hub#106: task-level resources override the platform default. Decoding
+	// into a pointer keeps NULL / "null" as nil — omitted on the wire and
+	// treated as "apply default" by the exec. Decoding into a value would
+	// turn "null" into an empty struct and leak "resources":{} onto the wire.
+	if len(tpl.Resources) > 0 {
+		var rr *corev1.ResourceRequirements
+		if err := json.Unmarshal(tpl.Resources, &rr); err != nil {
+			return nil, fmt.Errorf("task %q resources: %w", tpl.Name, err)
+		}
+		task.Resources = rr
 	}
 	if tpl.Type == runnerapi.TaskTypeApproval && len(tpl.ApprovalConfig) > 0 {
 		var ac runnerapi.ApprovalConfig

@@ -61,22 +61,10 @@ func runKubernetes(ctx context.Context, m *connMaterial, cb *CallbackClient) (bo
 	if ns == "" {
 		ns = segmentNS
 	}
-	// Start from the package defaults so tests (which call NewJobBuilder
-	// directly) exercise the same baseline as production, then apply the
-	// environment overrides.
-	builder := jobbuild.NewJobBuilder()
-	builder.GitImage = envOr("SDP_JOB_IMAGE_GIT", jobbuild.DefaultGitImage)
-	builder.ArtifactImage = envOr("SDP_JOB_IMAGE_ARTIFACT", jobbuild.DefaultArtifactImage)
-	// helm / kubectl ship inside the exec image, so Release task Jobs reuse
-	// that image by default instead of pulling a separate helm/kubectl image
-	// from the registry. SDP_JOB_IMAGE_* still overrides for registries that
-	// want a dedicated tool image.
-	builder.HelmImage = envOr("SDP_JOB_IMAGE_HELM", envOr("SDP_EXEC_IMAGE", jobbuild.DefaultHelmImage))
-	builder.KubectlImage = envOr("SDP_JOB_IMAGE_KUBECTL", envOr("SDP_EXEC_IMAGE", jobbuild.DefaultKubectlImage))
-	builder.HubBaseURL = envOr("SDP_HUB_BASE_URL", "https://hub.sdp-workflow.svc:8080")
-	builder.HubCABundle = string(m.CAPEM)
-	builder.HardenTaskContainers = envOr("SDP_TASK_HARDEN", "true") != "false"
-	builder.TaskImagePullSecrets = parsePullSecrets(os.Getenv("SDP_TASK_IMAGE_PULL_SECRETS"))
+	// The builder reads its pod-shape knobs from the exec container env so the
+	// chart (not code) owns them; CA material is passed in because it is
+	// per-connection state, not env.
+	builder := newTargetJobBuilder(m.CAPEM)
 	if err := ensureNamespace(ctx, clientset, ns); err != nil {
 		return false, describeTargetFailure(err, cfg.Host, ns)
 	}
@@ -122,6 +110,33 @@ func runKubernetes(ctx context.Context, m *connMaterial, cb *CallbackClient) (bo
 // runTargetTask creates one target-cluster Job from the shared JobBuilder,
 // waits for its verdict, deletes it, and refluxes the task phase. A non-zero
 // Job outcome is a task failure; hub orchestrator owns retries via ResumeFrom.
+// newTargetJobBuilder builds the JobBuilder used for target-side task Jobs,
+// starting from the package defaults so tests exercise the same baseline as
+// production, then applying the exec-container env overrides. caPEM is the
+// hub CA the task pods trust when calling back (empty = system trust pool).
+func newTargetJobBuilder(caPEM []byte) *jobbuild.JobBuilder {
+	builder := jobbuild.NewJobBuilder()
+	builder.GitImage = envOr("SDP_JOB_IMAGE_GIT", jobbuild.DefaultGitImage)
+	builder.ArtifactImage = envOr("SDP_JOB_IMAGE_ARTIFACT", jobbuild.DefaultArtifactImage)
+	// helm / kubectl ship inside the exec image, so Release task Jobs reuse
+	// that image by default instead of pulling a separate helm/kubectl image
+	// from the registry. SDP_JOB_IMAGE_* still overrides for registries that
+	// want a dedicated tool image.
+	builder.HelmImage = envOr("SDP_JOB_IMAGE_HELM", envOr("SDP_EXEC_IMAGE", jobbuild.DefaultHelmImage))
+	builder.KubectlImage = envOr("SDP_JOB_IMAGE_KUBECTL", envOr("SDP_EXEC_IMAGE", jobbuild.DefaultKubectlImage))
+	builder.HubBaseURL = envOr("SDP_HUB_BASE_URL", "https://hub.sdp-workflow.svc:8080")
+	builder.HubCABundle = string(caPEM)
+	builder.HardenTaskContainers = envOr("SDP_TASK_HARDEN", "true") != "false"
+	builder.TaskImagePullSecrets = parsePullSecrets(os.Getenv("SDP_TASK_IMAGE_PULL_SECRETS"))
+	// Platform-default resources for target-side task Jobs (hub#106). The four
+	// values arrive as exec-container env from the chart; a task spec that
+	// declares its own resources wins over them (jobbuild.mergeResourceDefaults).
+	builder.DefaultTaskResources = jobbuild.ParseDefaultTaskResources(
+		os.Getenv("SDP_TASK_CPU_REQUEST"), os.Getenv("SDP_TASK_MEMORY_REQUEST"),
+		os.Getenv("SDP_TASK_CPU_LIMIT"), os.Getenv("SDP_TASK_MEMORY_LIMIT"))
+	return builder
+}
+
 // parsePullSecrets turns the comma-separated SDP_TASK_IMAGE_PULL_SECRETS
 // value into pod-spec references. Blank segments are dropped so a trailing
 // comma never becomes a Secret named "".
@@ -329,10 +344,25 @@ func syntheticTaskRun(p sdpv1.ApplyPipelineRunPayload, ns string, task sdpv1.Pip
 			RolloutSpec: nil,
 			Params:      p.Spec.Params,
 			Privileged:  task.Privileged,
+			// hub#106: a task-level declaration is copied as-is. A nil
+			// protocol pointer (task never declared resources) stays a zero
+			// TaskRunSpec value so jobbuild.mergeResourceDefaults fills it
+			// from the platform default.
+			Resources:   derefResources(task.Resources),
 			HubRunID:    p.RunID,
 			HubRunToken: p.RunToken,
 		},
 	}
+}
+
+// derefResources turns the optional protocol pointer into the TaskRunSpec
+// value: nil → zero value (= apply platform defaults); non-nil → a copy, so
+// the Job builder can never mutate the payload shared across tasks.
+func derefResources(r *corev1.ResourceRequirements) corev1.ResourceRequirements {
+	if r == nil {
+		return corev1.ResourceRequirements{}
+	}
+	return *r.DeepCopy()
 }
 
 // taskJobName derives the target-cluster Job name for one task. The segment

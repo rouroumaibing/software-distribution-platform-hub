@@ -48,6 +48,10 @@ execImage: ""
 # headroom 各自超额领取，超出量有界且下一轮即收敛）。exec Job 消耗底座节点资源，
 # 无闸门时一次批量触发可打满节点。默认 8 是单节点 Desktop/小集群的经验起点，
 # 按底座可分配资源与单 Job requests（execJob.resources）配套调整。
+# 本值是**回退值**：运维在 console「平台设置 → 执行容量」写入后（PUT
+# /platform/settings/exec-capacity，落 platform_settings），executor 每轮领取前读该值
+# 覆盖此处；未写入 / 行损坏 / 越界时回退到本值。改本值需 helm upgrade 才生效，
+# 平台设置改完下一轮领取即生效，两者都不中断在飞 Job。
 execConcurrency: 8
 
 # exec Job 模板（ConfigMap sdp-exec-job-template）：hub executor 起一次性 exec Job
@@ -76,6 +80,17 @@ execJob:
   # 否则 kubelet 拉取 401、任务 Pod 卡在 ImagePullBackOff。凭据只挂在任务
   # Pod spec 上，不改任务 Job 的 ServiceAccount（默认留空）。
   taskImagePullSecrets: []
+    # 任务 Job（exec 容器在目标集群拉起的 Job）容器的默认 resources。exec 容器启动时
+    # 读到这四个值，任务模板未声明 resources 时按此填入；任务级声明（流水线任务表单的
+    # CPU / 内存）优先。四项全空 = 任务 Job 不设 resources（退回接线前的行为）。
+    # 任一项非法（不是合法 k8s quantity）时四项整体放弃、按全空处理，不中断 Job。
+    # 与上方 execJob.resources 的区别：那是底座集群 exec Job 自身的 resources，本块是
+    # 目标集群 task Job 的——两层 Job 各自独立配额。
+  taskResources:
+    cpuRequest: 500m
+    memoryRequest: 512Mi
+    cpuLimit: "2"
+    memoryLimit: 2Gi
   nodeSelector: {}
   tolerations: []
   templateOverride: ""

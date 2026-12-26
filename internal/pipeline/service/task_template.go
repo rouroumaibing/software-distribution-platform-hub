@@ -90,6 +90,9 @@ func (s *TaskTemplateService) rejectFieldsMaskedByEnvType(stageID uuid.UUID, t *
 	if t.Privileged {
 		masked = append(masked, "privileged")
 	}
+	if len(t.Resources) > 0 && string(t.Resources) != "null" {
+		masked = append(masked, "resources")
+	}
 	if len(t.ReleaseConfig) > 0 && string(t.ReleaseConfig) != "null" {
 		masked = append(masked, "releaseConfig")
 	}

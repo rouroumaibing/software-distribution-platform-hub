@@ -359,9 +359,13 @@ func (s *PipelineVersionService) Rollback(pipelineID uuid.UUID, version int, cre
 				Consumes:       jsonOr(t.Consumes, "[]"),
 				RetryPolicy:    jsonOr(t.RetryPolicy, `{"maxRetries":0}`),
 				TimeoutSeconds: t.TimeoutSeconds,
+				Privileged:     t.Privileged,
 			}
-			// 可空 JSON 列（release/rollout/approval）保持"原来没有就仍为空"——
+			// 可空 JSON 列（resources / release / rollout / approval）保持"原来没有就仍为空"——
 			// 给它们补一个 '{}' 会把"未配置"伪装成"已配置"。
+			if t.Resources != nil {
+				tpl.Resources = datatypes.JSON(t.Resources)
+			}
 			if t.ReleaseConfig != nil {
 				tpl.ReleaseConfig = datatypes.JSON(t.ReleaseConfig)
 			}

@@ -74,6 +74,11 @@ type SnapshotTask struct {
 	ApprovalConfig json.RawMessage            `json:"approvalConfig,omitempty"`
 	RetryPolicy    json.RawMessage            `json:"retryPolicy,omitempty"`
 	TimeoutSeconds int                        `json:"timeoutSeconds"`
+	// Privileged / Resources travel with the snapshot so a rollback restores
+	// the task's container posture exactly (hub#106; Privileged was missing
+	// here before, so a rollback silently dropped a dind build's privilege).
+	Privileged bool            `json:"privileged,omitempty"`
+	Resources  json.RawMessage `json:"resources,omitempty"`
 }
 
 // BuildSnapshot assembles the snapshot body from the pipeline row plus its
@@ -120,6 +125,8 @@ func BuildSnapshot(
 				ApprovalConfig: rawOrEmpty(t.ApprovalConfig),
 				RetryPolicy:    rawOrEmpty(t.RetryPolicy),
 				TimeoutSeconds: t.TimeoutSeconds,
+				Privileged:     t.Privileged,
+				Resources:      rawOrEmpty(t.Resources),
 			})
 		}
 		snap.Stages = append(snap.Stages, out)
@@ -322,6 +329,9 @@ func taskFieldChanges(from, to SnapshotTask) []FieldChange {
 	add("image", from.Image, to.Image)
 	add("scriptPath", from.ScriptPath, to.ScriptPath)
 	add("timeoutSeconds", itoa(from.TimeoutSeconds), itoa(to.TimeoutSeconds))
+	// Privileged was missing from the diff before hub#106: toggling a dind
+	// build's privilege looked like a no-op change.
+	add("privileged", itoa(btoi(from.Privileged)), itoa(btoi(to.Privileged)))
 	// JSON columns compare on their **canonical** encoding so a purely
 	// cosmetic re-serialization (key order / whitespace) is not reported as a
 	// change — otherwise a no-op save would look like an edit of every field.
@@ -334,6 +344,7 @@ func taskFieldChanges(from, to SnapshotTask) []FieldChange {
 	add("releaseConfig", canonical(from.ReleaseConfig), canonical(to.ReleaseConfig))
 	add("rolloutConfig", canonical(from.RolloutConfig), canonical(to.RolloutConfig))
 	add("approvalConfig", canonical(from.ApprovalConfig), canonical(to.ApprovalConfig))
+	add("resources", canonical(from.Resources), canonical(to.Resources))
 	return out
 }
 
@@ -370,6 +381,15 @@ func changeRank(c ChangeType) int {
 }
 
 func itoa(n int) string { return fmt.Sprintf("%d", n) }
+
+// btoi renders a bool for the field diff: "0"/"1" rather than "false"/"true"
+// keeps it in the same compact register as the other scalar fields.
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
 
 // CanonicalJSON renders arbitrary JSON in a stable form (object keys sorted,
 // no insignificant whitespace). Exported for tests and for comparing two

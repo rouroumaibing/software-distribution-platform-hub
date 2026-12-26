@@ -33,6 +33,7 @@ func TestRejectMaskedFields_VMPipelineRejectsContainerFields(t *testing.T) {
 	cases := map[string]models.PipelineTaskTemplate{
 		"image":         {Image: "golang:1.27"},
 		"privileged":    {Privileged: true},
+		"resources":     {Resources: datatypes.JSON(`{"requests":{"cpu":"1"}}`)},
 		"releaseConfig": {ReleaseConfig: datatypes.JSON(`{"chart":{"name":"x"}}`)},
 		"rolloutConfig": {RolloutConfig: datatypes.JSON(`{"steps":[]}`)},
 	}

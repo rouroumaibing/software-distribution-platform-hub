@@ -27,3 +27,8 @@ const SettingKeyChangeWindow = "change_window"
 // must fail loudly, not silently start a fresh store). Value = the raw UUID
 // string, not JSON.
 const SettingKeyArtifactFsIdentity = "artifact_fs_identity"
+
+// SettingKeyExecCapacity is the execution-capacity key (hub#106): how many
+// exec Jobs may be in flight on the base cluster. Value = ExecCapacity JSON.
+// Absent = fall back to the deploy-time EXEC_CONCURRENCY.
+const SettingKeyExecCapacity = "exec_capacity"

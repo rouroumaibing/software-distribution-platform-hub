@@ -270,6 +270,11 @@ definitions:
           type: integer
         type: array
     type: object
+  platform.ExecCapacity:
+    properties:
+      maxConcurrentJobs:
+        type: integer
+    type: object
   service.CreateTokenInput:
     properties:
       expiresAt:
@@ -1162,6 +1167,44 @@ paths:
                   $ref: '#/definitions/platform.ChangeWindow'
               type: object
       summary: 保存变更窗口配置（§5.1 特性开关 + 时段）
+  /platform/settings/exec-capacity:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/common.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/platform.ExecCapacity'
+              type: object
+      summary: 读取执行容量（底座集群同时运行的 exec Job 上限）
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: maxConcurrentJobs 1–500
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/platform.ExecCapacity'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/common.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/platform.ExecCapacity'
+              type: object
+      summary: 保存执行容量（底座集群同时运行的 exec Job 上限；下调不终止在跑任务）
   /platform/settings/object-storage:
     get:
       produces:
