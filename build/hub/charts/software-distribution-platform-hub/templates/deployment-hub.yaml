@@ -217,6 +217,31 @@ spec:
               value: {{ .Values.artifact.maxSize | quote }}
             - name: ARTIFACT_STORE_PUBLIC_URL
               value: {{ .Values.artifact.publicUrl }}
+            # 后台作业周期（0 = 关闭）：hub 主 Deployment 无 extraEnv 透传，这三个
+            # GC/对账开关只能从这里接通。负值 chart 拒绝（hub 会静默当作关闭）。
+            - name: ARTIFACT_GC_INTERVAL
+              value: {{ .Values.artifactGCInterval | int | quote }}
+            {{- if lt (int .Values.artifactGCInterval) 0 }}
+            {{- fail "artifactGCInterval must be >= 0 (0 = disable; negative values are silently treated as disabled by hub)" }}
+            {{- end }}
+            - name: ARTIFACT_RECONCILE_INTERVAL
+              value: {{ .Values.artifactReconcileInterval | int | quote }}
+            {{- if lt (int .Values.artifactReconcileInterval) 0 }}
+            {{- fail "artifactReconcileInterval must be >= 0 (0 = disable; negative values are silently treated as disabled by hub)" }}
+            {{- end }}
+            - name: HUB_RETENTION_GC_INTERVAL
+              value: {{ .Values.retentionGCInterval | int | quote }}
+            {{- if lt (int .Values.retentionGCInterval) 0 }}
+            {{- fail "retentionGCInterval must be >= 0 (0 = disable; negative values are silently treated as disabled by hub)" }}
+            {{- end }}
+            {{- if .Values.pprof.enabled }}
+            - name: HUB_PPROF_ENABLED
+              value: "true"
+            {{- end }}
+            {{- if .Values.swagger.enabled }}
+            - name: HUB_SWAGGER_ENABLED
+              value: "true"
+            {{- end }}
             # Local 驱动的 URL 签名密钥，独立于网关 per-target 凭据；从 Secret 注入。
             - name: ARTIFACT_STORE_SIGN_SECRET
               valueFrom:
