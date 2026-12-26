@@ -268,7 +268,7 @@ func main() {
 	// 「校验与删除不在同一事务」缺口的落地（活跃运行判定仍在各 service）。
 	cascadeDel := cascade.NewDeleter(gdb)
 	catalogSvc := catalogsvc.NewCatalog(catalogRepo, pipelineRunRepo, serviceTreeRepo).WithCascade(cascadeDel)
-	componentSvc := componentsvc.NewComponentService(componentRepo, bindingRepo, componentRoleRepo, pipelineRunRepo).WithCascade(cascadeDel).WithArtifactSource(artifactRepo)
+	componentSvc := componentsvc.NewComponentService(componentRepo, bindingRepo, componentRoleRepo, pipelineRunRepo).WithCascade(cascadeDel)
 	// 环境级 values 文档：每环境一份，只追加版本；触发时取 overrides 作为
 	// ${KEY} 替换源。chart 默认值是组件级（ComponentChartValues），由 Build
 	// 任务产出版本包时抽取 values.yaml 写入，环境文档只存显式覆盖。

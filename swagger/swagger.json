@@ -568,55 +568,6 @@
                 }
             }
         },
-        "/components/{id}/versions": {
-            "get": {
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "components"
-                ],
-                "summary": "列出组件可部署版本",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "组件 ID",
-                        "name": "id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "integer",
-                        "description": "返回上限（默认 50，最大 100）",
-                        "name": "limit",
-                        "in": "query"
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/common.Envelope"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "type": "array",
-                                            "items": {
-                                                "$ref": "#/definitions/service.DeployableVersion"
-                                            }
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                }
-            }
-        },
         "/me/profile": {
             "put": {
                 "consumes": [
@@ -2426,23 +2377,6 @@
                 },
                 "scopes": {
                     "description": "read | write（默认 write）",
-                    "type": "string"
-                }
-            }
-        },
-        "service.DeployableVersion": {
-            "type": "object",
-            "properties": {
-                "artifactRef": {
-                    "type": "string"
-                },
-                "publishedAt": {
-                    "type": "string"
-                },
-                "source": {
-                    "type": "string"
-                },
-                "version": {
                     "type": "string"
                 }
             }

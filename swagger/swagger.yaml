@@ -287,17 +287,6 @@ definitions:
     required:
     - name
     type: object
-  service.DeployableVersion:
-    properties:
-      artifactRef:
-        type: string
-      publishedAt:
-        type: string
-      source:
-        type: string
-      version:
-        type: string
-    type: object
   service.ProfileUpdateInput:
     properties:
       email:
@@ -716,35 +705,6 @@ paths:
           schema:
             $ref: '#/definitions/common.Envelope'
       summary: One pinned version of an environment's values config
-      tags:
-      - components
-  /components/{id}/versions:
-    get:
-      parameters:
-      - description: 组件 ID
-        in: path
-        name: id
-        required: true
-        type: string
-      - description: 返回上限（默认 50，最大 100）
-        in: query
-        name: limit
-        type: integer
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            allOf:
-            - $ref: '#/definitions/common.Envelope'
-            - properties:
-                data:
-                  items:
-                    $ref: '#/definitions/service.DeployableVersion'
-                  type: array
-              type: object
-      summary: 列出组件可部署版本
       tags:
       - components
   /me/profile:
