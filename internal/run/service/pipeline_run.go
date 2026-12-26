@@ -966,7 +966,13 @@ func (s *PipelineRunService) buildSpec(pipelineID uuid.UUID, req *models.Trigger
 	}
 
 	if len(spec.Tasks) == 0 {
-		return nil, fmt.Errorf("pipeline %s has no task templates to run", pipelineID)
+		// A pipeline with no runnable task template is a client-input problem,
+		// not a server fault: Trigger / fan-out / rerun all surface this
+		// through AbortWithError, and a bare error would land as a 500
+		// (hub#112). KindRun 400 bucket: 1,3,6 were taken; this is 7.
+		return nil, common.DomainErrorWithReasons(common.KindRun, http.StatusBadRequest, 7,
+			"pipeline has no task templates to run",
+			fmt.Sprintf("pipeline %s has no task template in any stage", pipelineID))
 	}
 	return spec, nil
 }
