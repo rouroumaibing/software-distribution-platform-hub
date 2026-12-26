@@ -618,6 +618,11 @@ func main() {
 	// below and the hub-side cascade.
 	bindingSvc.SetGroupIDResolver(kcAdmin)
 	platformBindingSvc.SetGroupIDResolver(kcAdmin)
+	// Owner auto-bind (§7.4) writes a component-role binding directly through
+	// the repository, bypassing BindingService.Create — so it needs the same
+	// resolver or group owners would land as path-keyed rows that ListMatching
+	// never joins (hub#111).
+	componentSvc.WithGroupResolver(kcAdmin)
 
 	// B3：KC 组变更事件轮询——成员变更把该用户会话标 stale（下次请求即
 	// 重解析），组删除（含 KC 控制台直删）按 id 清绑定，杜绝同名重建复活。

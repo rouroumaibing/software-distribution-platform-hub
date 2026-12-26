@@ -153,6 +153,15 @@ func (s *BindingService) ResolveComponentActions(componentID uuid.UUID, subject 
 // component's owner, else nil. OwnerSub holds a Keycloak `sub` (§5.3), so the
 // comparison is a plain string equality against the request subject — the
 // local-uuid comparison D3 removed.
+//
+// Group owners are matched by Keycloak group id, never by the OwnerGroup
+// path: the path is a display string in a different namespace from the
+// request's group ids, and matching on it would let a same-name group
+// recreated in Keycloak inherit the owner grant (the B4 window). The id comes
+// from the owner's id-keyed binding row when one exists, else from resolving
+// the path through the group resolver at check time (this is the §7.4 safety
+// net: it must work before any binding row is created). No resolver and no
+// binding row ⇒ no grant (fail-closed).
 func (s *BindingService) ownerActions(componentID uuid.UUID, subject string, groups []string) ([]string, error) {
 	if s.componentRepo == nil {
 		return nil, nil
@@ -161,8 +170,10 @@ func (s *BindingService) ownerActions(componentID uuid.UUID, subject string, gro
 	if err != nil {
 		return nil, err
 	}
-	isOwner := (c.OwnerSub != nil && *c.OwnerSub == subject) ||
-		(c.OwnerGroup != nil && contains(groups, *c.OwnerGroup))
+	isOwner := c.OwnerSub != nil && *c.OwnerSub == subject
+	if !isOwner && c.OwnerGroup != nil {
+		isOwner = s.subjectInOwnerGroup(componentID, *c.OwnerGroup, subject, groups)
+	}
 	if !isOwner {
 		return nil, nil
 	}
@@ -171,6 +182,33 @@ func (s *BindingService) ownerActions(componentID uuid.UUID, subject string, gro
 		return nil, err
 	}
 	return unmarshalActions(admin.Actions), nil
+}
+
+// subjectInOwnerGroup reports whether the request subject belongs to the
+// component's owner group. Two id sources, either suffices:
+//  1. the owner's id-keyed binding row (written by the owner auto-bind, hub#111),
+//     matched through ListMatching so the check honors exactly the rows the
+//     permission resolution itself honors;
+//  2. the path resolved to its current Keycloak id through the group resolver
+//     — the safety-net case where no binding row exists yet.
+//
+// The path string itself is never compared against `groups`.
+func (s *BindingService) subjectInOwnerGroup(componentID uuid.UUID, ownerGroupPath, subject string, groups []string) bool {
+	if rows, err := s.repo.ListMatching(componentID, subject, groups); err == nil {
+		for _, b := range rows {
+			if b.SubjectType == SubjectTypeGroup && b.SubjectKCID != "" && contains(groups, b.SubjectKCID) {
+				return true
+			}
+		}
+	}
+	if s.groupIDResolver == nil {
+		return false
+	}
+	id, err := s.groupIDResolver.GetGroupByName(context.Background(), ownerGroupPath)
+	if err != nil || id == "" {
+		return false
+	}
+	return contains(groups, id)
 }
 
 func contains(haystack []string, needle string) bool {

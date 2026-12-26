@@ -15,6 +15,12 @@ type BindingRepository struct{ DB *gorm.DB }
 
 func NewBindingRepository(db *gorm.DB) *BindingRepository { return &BindingRepository{DB: db} }
 
+// Create inserts a binding row as-is: it does NOT resolve a group path to
+// its Keycloak id. Every writer of subject_type=group rows must resolve
+// subject_kc_id before calling this (BindingService.Create does; the component
+// owner auto-bind resolves through ComponentService.WithGroupResolver) — a
+// group row with an empty subject_kc_id matches nothing in ListMatching and
+// cannot be reclaimed by DeleteBindingsByGroupKCID (hub#111).
 func (r *BindingRepository) Create(b *models.ComponentRoleBinding) error { return r.DB.Create(b).Error }
 
 // ExistsActive reports whether an equivalent component grant that is still in

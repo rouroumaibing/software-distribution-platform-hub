@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 
@@ -55,6 +56,19 @@ type ComponentService struct {
 	// setter 注入（同 WithCascade 手法），nil 时 ListDeployableVersions 退化为空列表，
 	// 不影响既有 4 参构造与脱库单测。
 	artifactSource ArtifactVersionSource
+	// groupResolver 解析 Keycloak 组路径 → 组 id，供 bindOwner 的 group 分支把
+	// SubjectKCID 写成 id-keyed（与 permission/service.BindingService.Create 同一
+	// 不变量：组绑定以 subject_kc_id 为唯一匹配键，subject_id 只作显示）。
+	// setter 注入（同上手法）；nil 时 group owner 绑定 fail-closed 不落行
+	// （bindOwner 为 non-fatal，组件本身照常创建）。
+	groupResolver GroupIDResolver
+}
+
+// GroupIDResolver is the narrow Keycloak capability bindOwner needs: resolve a
+// full group path to its current Keycloak group id. Same shape as the
+// permission service's resolver so cmd/hub wires one kcAdmin into both.
+type GroupIDResolver interface {
+	GetGroupByName(ctx context.Context, path string) (string, error)
 }
 
 func NewComponentService(
@@ -83,6 +97,13 @@ func (s *ComponentService) WithArtifactSource(src ArtifactVersionSource) *Compon
 	return s
 }
 
+// WithGroupResolver 装配 Keycloak 组路径 → id 解析器（main.go 在 Keycloak admin
+// client 就绪后调用；同 permission service 的 SetGroupIDResolver 手法）。
+func (s *ComponentService) WithGroupResolver(r GroupIDResolver) *ComponentService {
+	s.groupResolver = r
+	return s
+}
+
 func (s *ComponentService) Create(c *models.Component) error {
 	if err := s.repo.Create(c); err != nil {
 		return err
@@ -97,16 +118,28 @@ func (s *ComponentService) Create(c *models.Component) error {
 }
 
 // bindOwner grants the component-admin role to the component's owner.
+//
+// Group owners are resolved to their Keycloak group id at write time so the
+// row is id-keyed from its first moment (same invariant as
+// permission/service.BindingService.Create): ListMatching joins group bindings
+// on subject_kc_id, and ownerActions compares against the same id. A path
+// stored without its id would never match either path, so an unresolved group
+// is rejected (fail-closed) rather than stored as a half-named row.
 func (s *ComponentService) bindOwner(c *models.Component) error {
 	if s.bindingRepo == nil || s.componentRoleRepo == nil {
 		return nil
 	}
-	var subjectType, subjectID string
+	var subjectType, subjectID, subjectKCID string
 	switch {
 	case c.OwnerSub != nil:
 		subjectType, subjectID = "user", *c.OwnerSub
 	case c.OwnerGroup != nil:
 		subjectType, subjectID = "group", *c.OwnerGroup
+		kcID, err := s.resolveGroupKCID(*c.OwnerGroup)
+		if err != nil {
+			return err
+		}
+		subjectKCID = kcID
 	default:
 		return nil // no owner set → nothing to bind
 	}
@@ -120,9 +153,34 @@ func (s *ComponentService) bindOwner(c *models.Component) error {
 		OrgID:           orgIDPtr(orgID),
 		SubjectType:     subjectType,
 		SubjectID:       subjectID,
+		SubjectKCID:     subjectKCID,
 		ComponentRoleID: &admin.ID,
 	}
 	return s.bindingRepo.Create(b)
+}
+
+// resolveGroupKCID resolves the Keycloak group id for a group-path owner.
+// Fails closed: no resolver wired, a path Keycloak does not know, or an
+// unreachable Keycloak all reject the bind rather than storing a path-keyed
+// row. Error codes mirror permission/service.resolveGroupKCID (same meaning,
+// same family) so clients see one shape for "group binding cannot be resolved".
+func (s *ComponentService) resolveGroupKCID(path string) (string, error) {
+	if s.groupResolver == nil {
+		return "", common.DomainError(common.KindPermission, http.StatusServiceUnavailable, 40,
+			"group resolver not configured: cannot create a group binding")
+	}
+	id, err := s.groupResolver.GetGroupByName(context.Background(), path)
+	if err != nil {
+		return "", common.DomainErrorWithReasons(common.KindPermission, http.StatusBadGateway, 41,
+			"cannot resolve group in identity provider",
+			fmt.Sprintf("group %q: %v", path, err))
+	}
+	if id == "" {
+		return "", common.DomainErrorWithReasons(common.KindPermission, http.StatusNotFound, 42,
+			"group not found in identity provider",
+			fmt.Sprintf("group %q does not exist", path))
+	}
+	return id, nil
 }
 
 func orgIDPtr(id uuid.UUID) *uuid.UUID {
