@@ -40,6 +40,14 @@ type DispatchStore interface {
 	MarkFailed(id uuid.UUID, lastErr string, nextRetryAt time.Time) error
 	MarkDead(id uuid.UUID, lastErr string) error
 	ListStaleDispatching(cutoff time.Time) ([]runmodels.DispatchJob, error)
+	// ListStaleDispatched returns dispatched rows untouched since cutoff:
+	// candidates for the liveness probe. Dispatched is also the resting
+	// state of a healthy long-running Job, so the reaper must confirm the
+	// Job is gone before reclaiming (see ReapTimedOut).
+	ListStaleDispatched(cutoff time.Time) ([]runmodels.DispatchJob, error)
+	// TouchDispatched refreshes updated_at on a dispatched row whose Job is
+	// still alive, so the next sweep does not re-probe it within one period.
+	TouchDispatched(ctx context.Context, id uuid.UUID) error
 }
 
 // TokenMinter mints the one-shot callback credential for a single execution
@@ -361,6 +369,60 @@ func (e *Executor) ReapTimedOut(ctx context.Context) error {
 	// claim loop so a queued row can take it now instead of waiting for the
 	// next tick; Wake is non-blocking and coalesces, so calling it per reap
 	// costs nothing extra.
+	if reclaimed {
+		e.Wake()
+	}
+	return e.reapOrphanedDispatched(ctx)
+}
+
+// reapOrphanedDispatched closes the hub#113 gap: a dispatched row whose
+// exec Job died without sending its segment-done frame (pod evicted,
+// OOM-killed, node drained, Job deleted by hand) parks in dispatched
+// forever — the callback never arrives, ReapTimedOut above only scans
+// dispatching, and the row keeps holding a concurrency slot. The row's
+// Job is the liveness signal: if the Job is gone the round is dead and
+// the row re-enters the failed→retry cycle; if the Job is still there the
+// row is a long-running task and is merely touched so it is not re-probed
+// every tick. A lookup error leaves the row alone (an API outage must not
+// reap live rows) and is retried on the next sweep.
+func (e *Executor) reapOrphanedDispatched(ctx context.Context) error {
+	stale, err := e.store.ListStaleDispatched(time.Now().Add(-e.cfg.ExecTimeout))
+	if err != nil {
+		return fmt.Errorf("list stale dispatched: %w", err)
+	}
+	reclaimed := false
+	for i := range stale {
+		job := stale[i]
+		ns, name := splitPodRef(job.ExecPodRef)
+		alive, aerr := e.driver.Exists(ctx, PodRef{Namespace: ns, Name: name})
+		if aerr != nil {
+			// Cannot tell: do not touch the row, probe again next sweep.
+			applog.Infof("executor: liveness probe for dispatched job %s failed: %v", job.ID, aerr)
+			continue
+		}
+		if alive {
+			if terr := e.store.TouchDispatched(ctx, job.ID); terr != nil {
+				applog.Infof("executor: touch dispatched job %s failed: %v", job.ID, terr)
+			}
+			continue
+		}
+		// The Job is gone but its task-scoped Secret may not be: the Secret
+		// has no owner reference, so Job GC (TTL after finished) leaves it
+		// behind and the retry's CreateSecret would fail with AlreadyExists.
+		// Terminate treats a missing Job as already-cleaned and still removes
+		// the Secret.
+		if terr := e.driver.Terminate(ctx, PodRef{Namespace: ns, Name: name}); terr != nil {
+			applog.Infof("executor: reap terminate leftover secret for %s failed: %v", job.ExecPodRef, terr)
+		}
+		next := time.Now().Add(execBackoff(job.Attempts))
+		if err := e.store.MarkFailed(job.ID, "execution Job vanished before reporting done (evicted, OOM-killed or deleted)", next); err != nil {
+			applog.Infof("executor: reap orphaned dispatched job %s failed: %v", job.ID, err)
+			continue
+		}
+		metrics.IncExec(metrics.ExecReapedStale)
+		applog.Infof("executor: reaped orphaned dispatched job %s (run %s, pod %s gone)", job.ID, job.PipelineRunID, job.ExecPodRef)
+		reclaimed = true
+	}
 	if reclaimed {
 		e.Wake()
 	}

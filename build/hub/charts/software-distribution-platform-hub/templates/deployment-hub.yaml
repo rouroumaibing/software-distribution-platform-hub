@@ -164,6 +164,13 @@ spec:
             {{- if lt (int .Values.runDefaultTimeout) 0 }}
             {{- fail "runDefaultTimeout must be >= 0 (0 = hub built-in default; negative values are silently replaced by hub and hide the misconfiguration)" }}
             {{- end }}
+            # run 级清扫周期（hub#113）：hub 代码默认 0 = 循环关闭，runDefaultTimeout 随之失效。
+            # chart 默认 60s；显式设 0 关闭（与 hub 语义一致），负值拒绝。
+            - name: RUN_SWEEP_INTERVAL
+              value: {{ .Values.runSweepInterval | int | quote }}
+            {{- if lt (int .Values.runSweepInterval) 0 }}
+            {{- fail "runSweepInterval must be >= 0 (0 = disable the sweep loop; negative values are silently treated as disabled by hub)" }}
+            {{- end }}
             # O-35：json = 统一采集 schema（单行 {"time","level","component","scope","msg"}）；
             # 空/text = klog 文本（兼容旧行为）。
             - name: LOG_FORMAT

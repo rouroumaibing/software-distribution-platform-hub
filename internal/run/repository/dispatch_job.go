@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"time"
 
 	"github.com/google/uuid"
@@ -47,8 +48,8 @@ func (r *DispatchJobRepository) MarkDispatching(id uuid.UUID) (int64, error) {
 
 // MarkLaunched records a successful executor handoff: the Job is running
 // against the target and the row parks in dispatched with its pod reference
-// until the callback drives the run to a terminal phase (cleanup) or the
-// reaper reclaims it.
+// until the segment-done callback retires it, or the executor's liveness
+// probe finds the Job gone and reclaims the row (hub#113).
 func (r *DispatchJobRepository) MarkLaunched(id uuid.UUID, podRef string) error {
 	return r.DB.Model(&models.DispatchJob{}).
 		Where("id = ?", id).
@@ -127,6 +128,25 @@ func (r *DispatchJobRepository) ListStaleDispatching(cutoff time.Time) ([]models
 	err := r.DB.Where("state = ? AND updated_at < ?", models.DispatchJobDispatching, cutoff).
 		Order("updated_at asc").Find(&jobs).Error
 	return jobs, err
+}
+
+// ListStaleDispatched returns dispatched rows not updated since cutoff. The
+// executor probes each one's Job and reclaims only those whose Job is gone
+// (hub#113): dispatched is the normal resting state of a running Job, so
+// staleness alone is never a reason to fail the row.
+func (r *DispatchJobRepository) ListStaleDispatched(cutoff time.Time) ([]models.DispatchJob, error) {
+	var jobs []models.DispatchJob
+	err := r.DB.Where("state = ? AND exec_pod_ref <> '' AND updated_at < ?", models.DispatchJobDispatched, cutoff).
+		Order("updated_at asc").Limit(200).Find(&jobs).Error
+	return jobs, err
+}
+
+// TouchDispatched refreshes updated_at on a dispatched row whose Job was
+// confirmed alive, spacing out the next liveness probe by one sweep period.
+func (r *DispatchJobRepository) TouchDispatched(_ context.Context, id uuid.UUID) error {
+	return r.DB.Model(&models.DispatchJob{}).
+		Where("id = ? AND state = ?", id, models.DispatchJobDispatched).
+		Update("updated_at", time.Now()).Error
 }
 
 // ListPending returns offline-released jobs waiting for a delivery route,

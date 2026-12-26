@@ -62,6 +62,13 @@ type JobDriver interface {
 	// Terminate deletes the Job (cancel / reap path); deleting the Job
 	// cascades the task-scoped Secret via the executor's ownership label.
 	Terminate(ctx context.Context, ref PodRef) error
+	// Exists reports whether the execution Job still exists in the hub
+	// cluster. The reaper uses it to tell a dispatched row whose Job died
+	// without a callback (evicted, OOM-killed, node drained) from a long
+	// running task that merely has not finished — the former is reclaimed,
+	// the latter is left alone. A lookup error is returned, not folded into
+	// "not found": an API outage must not reap live rows.
+	Exists(ctx context.Context, ref PodRef) (bool, error)
 }
 
 // ConnResolver assembles the decrypted, in-memory connection material for a

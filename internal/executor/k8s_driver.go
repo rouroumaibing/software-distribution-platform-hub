@@ -22,6 +22,9 @@ type K8sClient interface {
 	// GetConfigMap returns the ConfigMap data of the named ConfigMap in the
 	// hub namespace. A missing ConfigMap returns (nil, nil).
 	GetConfigMap(ctx context.Context, ns, name string) (map[string]string, error)
+	// JobExists reports whether the named Job exists in ns. Only a real
+	// NotFound answer is (false, nil); every other error is returned.
+	JobExists(ctx context.Context, ns, name string) (bool, error)
 }
 
 // resourceLabel identifies executor-owned cluster resources: the delete path
@@ -58,7 +61,7 @@ func NewK8sDriverWithClient(client K8sClient, namespace string) *K8sDriver {
 	return &K8sDriver{client: client, namespace: namespace}
 }
 
-type inClusterClient struct{ cs *kubernetes.Clientset }
+type inClusterClient struct{ cs kubernetes.Interface }
 
 func (c *inClusterClient) CreateSecret(ctx context.Context, ns string, secret *corev1.Secret) error {
 	_, err := c.cs.CoreV1().Secrets(ns).Create(ctx, secret, metav1.CreateOptions{})
@@ -82,13 +85,29 @@ func (c *inClusterClient) GetConfigMap(ctx context.Context, ns, name string) (ma
 }
 
 func (c *inClusterClient) DeleteJobAndSecret(ctx context.Context, ns, name string) error {
-	if err := c.cs.BatchV1().Jobs(ns).Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
+	// A missing Job is not an error here: the pair is deleted as a unit and
+	// the Job may already have been collected (TTL after finished, node
+	// drain) while the Secret — which carries no owner reference — is still
+	// there. Bailing on the Job's NotFound would leave the Secret behind and
+	// make the retry's CreateSecret fail with AlreadyExists (hub#113).
+	if err := c.cs.BatchV1().Jobs(ns).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete job: %w", err)
 	}
-	if err := c.cs.CoreV1().Secrets(ns).Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
+	if err := c.cs.CoreV1().Secrets(ns).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete secret: %w", err)
 	}
 	return nil
+}
+
+func (c *inClusterClient) JobExists(ctx context.Context, ns, name string) (bool, error) {
+	_, err := c.cs.BatchV1().Jobs(ns).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // Launch creates the task-scoped Secret and the exec Job. Job and Secret
@@ -150,6 +169,16 @@ func (d *K8sDriver) Terminate(ctx context.Context, ref PodRef) error {
 		return nil
 	}
 	return d.client.DeleteJobAndSecret(ctx, ref.Namespace, ref.Name)
+}
+
+// Exists reports whether the execution Job is still present in the hub
+// cluster. The Job is what carries the pod; once it is gone the pod is gone
+// too, so a Job lookup is the liveness signal the reaper needs.
+func (d *K8sDriver) Exists(ctx context.Context, ref PodRef) (bool, error) {
+	if ref.Name == "" {
+		return false, nil
+	}
+	return d.client.JobExists(ctx, ref.Namespace, ref.Name)
 }
 
 func execResourceName(jobID fmt.Stringer) string {

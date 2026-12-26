@@ -25,6 +25,10 @@ type fakeStore struct {
 	failed   []uuid.UUID
 	dead     []uuid.UUID
 	stale    []runmodels.DispatchJob
+	// staleDispatched feeds the hub#113 liveness probe; touched records
+	// which rows were confirmed alive and refreshed.
+	staleDispatched []runmodels.DispatchJob
+	touched         []uuid.UUID
 }
 
 func newFakeStore(rows ...runmodels.DispatchJob) *fakeStore {
@@ -72,6 +76,15 @@ func (f *fakeStore) ListStaleDispatching(cutoff time.Time) ([]runmodels.Dispatch
 	return f.stale, nil
 }
 
+func (f *fakeStore) ListStaleDispatched(cutoff time.Time) ([]runmodels.DispatchJob, error) {
+	return f.staleDispatched, nil
+}
+
+func (f *fakeStore) TouchDispatched(_ context.Context, id uuid.UUID) error {
+	f.touched = append(f.touched, id)
+	return nil
+}
+
 type fakeResolver struct{ err error }
 
 func (f *fakeResolver) ResolveConn(ctx context.Context, job runmodels.DispatchJob) (TargetConn, error) {
@@ -86,6 +99,11 @@ type fakeDriver struct {
 	launched  []string
 	deleted   []string
 	next      PodRef
+	// exists drives the liveness probe: names present are alive. A nil map
+	// with existsErr set models a lookup failure.
+	exists    map[string]bool
+	existsErr error
+	probed    []string
 }
 
 func (f *fakeDriver) Launch(ctx context.Context, job ExecutableJob) (PodRef, error) {
@@ -99,6 +117,14 @@ func (f *fakeDriver) Launch(ctx context.Context, job ExecutableJob) (PodRef, err
 func (f *fakeDriver) Terminate(ctx context.Context, ref PodRef) error {
 	f.deleted = append(f.deleted, ref.String())
 	return nil
+}
+
+func (f *fakeDriver) Exists(ctx context.Context, ref PodRef) (bool, error) {
+	f.probed = append(f.probed, ref.String())
+	if f.existsErr != nil {
+		return false, f.existsErr
+	}
+	return f.exists[ref.String()], nil
 }
 
 func execJob(mut func(*runmodels.DispatchJob)) runmodels.DispatchJob {

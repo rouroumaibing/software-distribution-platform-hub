@@ -56,6 +56,18 @@ func (l *lockedStore) ListStaleDispatching(cutoff time.Time) ([]runmodels.Dispat
 	defer l.mu.Unlock()
 	return l.base.ListStaleDispatching(cutoff)
 }
+
+func (l *lockedStore) ListStaleDispatched(cutoff time.Time) ([]runmodels.DispatchJob, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.base.ListStaleDispatched(cutoff)
+}
+
+func (l *lockedStore) TouchDispatched(ctx context.Context, id uuid.UUID) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.base.TouchDispatched(ctx, id)
+}
 func (l *lockedStore) launchedCount() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -75,6 +87,8 @@ func (d *lockedDriver) Launch(ctx context.Context, job ExecutableJob) (PodRef, e
 }
 
 func (d *lockedDriver) Terminate(ctx context.Context, ref PodRef) error { return nil }
+
+func (d *lockedDriver) Exists(ctx context.Context, ref PodRef) (bool, error) { return true, nil }
 
 func (d *lockedDriver) count() int {
 	d.mu.Lock()

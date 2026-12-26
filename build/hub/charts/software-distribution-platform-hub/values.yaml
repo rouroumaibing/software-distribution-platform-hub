@@ -262,6 +262,12 @@ artifact:
 # 占用）。0 = 用 hub 内置默认 3600s。
 runDefaultTimeout: 3600
 
+# run 级清扫周期（RUN_SWEEP_INTERVAL，秒，hub#113）：SweepRunTimeouts 的触发间隔。
+# hub 代码默认 0 = 循环关闭，此时上面的 runDefaultTimeout 不会生效——超时的 run
+# 永远停在 Running，且其 dispatched 行一直占着并发槽。chart 默认开启（60s），
+# 显式设 0 可关闭。必须 > 0 才有意义；负值 chart 直接拒绝。
+runSweepInterval: 60
+
 log:
   level: info
   # json = O-35 统一采集 schema（单行 JSON）；空 = klog 文本（兼容旧行为）。

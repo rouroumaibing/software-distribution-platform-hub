@@ -49,6 +49,15 @@ func (f *fakeK8sClient) GetConfigMap(_ context.Context, _, name string) (map[str
 	return nil, nil
 }
 
+func (f *fakeK8sClient) JobExists(_ context.Context, _, name string) (bool, error) {
+	for _, j := range f.jobs {
+		if j.Name == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func sampleExecJob() ExecutableJob {
 	return ExecutableJob{
 		JobID:         uuid.MustParse("11111111-1111-1111-1111-111111111111"),
