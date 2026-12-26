@@ -164,8 +164,6 @@ spec:
             {{- if lt (int .Values.runDefaultTimeout) 0 }}
             {{- fail "runDefaultTimeout must be >= 0 (0 = hub built-in default; negative values are silently replaced by hub and hide the misconfiguration)" }}
             {{- end }}
-            # run 级清扫循环（SweepRunTimeouts / SweepQueued）周期固定 60s，不可配置：
-            # 它只执行用户已表达的意图（timeoutSeconds / 排队中的 run），没有可撤回的开关。
             # O-35：json = 统一采集 schema（单行 {"time","level","component","scope","msg"}）；
             # 空/text = klog 文本（兼容旧行为）。
             - name: LOG_FORMAT
@@ -217,8 +215,7 @@ spec:
               value: {{ .Values.artifact.maxSize | quote }}
             - name: ARTIFACT_STORE_PUBLIC_URL
               value: {{ .Values.artifact.publicUrl }}
-            # 后台作业周期（0 = 关闭）：hub 主 Deployment 无 extraEnv 透传，这三个
-            # GC/对账开关只能从这里接通。负值 chart 拒绝（hub 会静默当作关闭）。
+            # 防回退：hub 主 Deployment 无 extraEnv 透传，后台作业开关只能在此接通。
             - name: ARTIFACT_GC_INTERVAL
               value: {{ .Values.artifactGCInterval | int | quote }}
             {{- if lt (int .Values.artifactGCInterval) 0 }}

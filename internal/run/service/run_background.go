@@ -18,10 +18,9 @@ import (
 const DefaultRunTimeout = time.Hour
 
 // DefaultSweepInterval is the fixed period of the run housekeeping loop. It is
-// not configurable: the loop only executes intent the user already expressed
-// (run-level timeouts set via timeoutSeconds, queued runs waiting for a slot),
-// so there is no "opt in" to withhold — a deployment that could switch it off
-// would silently stop honouring those settings.
+// deliberately not configurable: the loop only executes settings the user
+// already made (timeoutSeconds, queued runs), so a switch would only allow
+// silently ignoring them.
 const DefaultSweepInterval = 60 * time.Second
 
 // SweepRunTimeouts fails runs whose O-39 run-level timeout has elapsed. A run

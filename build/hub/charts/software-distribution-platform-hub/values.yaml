@@ -262,25 +262,19 @@ artifact:
 # 占用）。0 = 用 hub 内置默认 3600s。
 runDefaultTimeout: 3600
 
-# --- 后台作业周期（秒；0 = 关闭，hub 代码默认也是 0）-------------------------
-# 三个 GC/对账循环都会删对象存储里的制品或日志，属于不可逆动作，所以保持
-# 显式开启；但 chart 必须给出入口——否则 chart 部署下这些开关根本无法打开
-# （hub 主 Deployment 没有 extraEnv 透传）。hub 的 run 级清扫循环不在此列：
-# 它只执行用户已表达的意图，已改为常开（见 run/service/run_background.go）。
-#   artifactGCInterval        → ARTIFACT_GC_INTERVAL：让制品 expires_at 生效
-#                               （先删对象、后删行）+ 清残缺上传 + .tmp 暂存。
-#   artifactReconcileInterval → ARTIFACT_RECONCILE_INTERVAL：对象存储孤儿对账，
-#                               成本随桶增长；有 deleter 时可删孤儿（宽限期
-#                               ARTIFACT_ORPHAN_GRACE_SECONDS，默认 24h）。
-#   retentionGCInterval       → HUB_RETENTION_GC_INTERVAL：审计日志 / 运行日志 /
-#                               制品版本三档保留，三档天数（HUB_*_RETENTION_DAYS）
-#                               默认 0，所以仅开 ticker 不会删任何东西。
+# --- 后台作业周期（秒）------------------------------------------------------
+# 三者都会删除对象存储中的制品或日志，不可逆，默认关闭（0），按需显式开启。
+# artifactGCInterval：让制品 expires_at 到期后真正被回收。
+# artifactReconcileInterval：周期对账对象存储与库表，清理无主孤儿对象。
+# retentionGCInterval：审计日志 / 运行日志 / 制品版本按保留天数清理
+#   （各档天数默认 0 = 不删，仅开此项不会删任何数据）。
 artifactGCInterval: 0
 artifactReconcileInterval: 0
 retentionGCInterval: 0
 
-# --- 调试端点（生产保持 false）-----------------------------------------------
-# pprof 暴露内存 / CPU 剖析，swagger 暴露 API 文档；两者都是信息面，排障时再开。
+# --- 调试端点（信息暴露面，生产保持关闭）-------------------------------------
+# pprof.enabled：开放 Go pprof 性能剖析端点。
+# swagger.enabled：开放 Swagger API 文档。
 pprof:
   enabled: false
 swagger:
