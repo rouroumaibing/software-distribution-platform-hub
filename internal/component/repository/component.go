@@ -25,6 +25,53 @@ func (r *ComponentRepository) FindByServiceID(serviceID uuid.UUID, p common.Pagi
 	})
 }
 
+// ComponentListItem is the denormalized row shape of the global component
+// list: the component's own identity plus the service / org names the
+// console renders as its breadcrumb. Joined in one query so the caller does
+// not need a per-row service-tree lookup.
+type ComponentListItem struct {
+	ID          uuid.UUID `json:"id"`
+	Key         string    `json:"key"`
+	Name        string    `json:"name"`
+	ServiceID   uuid.UUID `json:"serviceId"`
+	ServiceName string    `json:"serviceName"`
+	OrgID       uuid.UUID `json:"orgId"`
+	OrgName     string    `json:"orgName"`
+}
+
+// ComponentListOpts carries the optional filters of the global component
+// list. A nil uuid means "no filter on this dimension".
+type ComponentListOpts struct {
+	OrgID     *uuid.UUID
+	ServiceID *uuid.UUID
+}
+
+// FindAll lists components across every service with their service / org
+// names, optionally narrowed to one org or one service. Ordered by org name,
+// service name, component name so the console breadcrumb reads naturally.
+func (r *ComponentRepository) FindAll(opts ComponentListOpts, p common.Pagination) ([]ComponentListItem, int64, error) {
+	var items []ComponentListItem
+	var total int64
+	q := r.DB.Table("components c").
+		Select("c.id, c.key, c.name, c.service_id, s.name AS service_name, st.org_id, o.name AS org_name").
+		Joins("JOIN services s ON s.id = c.service_id").
+		Joins("JOIN service_trees st ON st.id = s.service_tree_id").
+		Joins("JOIN orgs o ON o.id = st.org_id")
+	if opts.OrgID != nil {
+		q = q.Where("st.org_id = ?", *opts.OrgID)
+	}
+	if opts.ServiceID != nil {
+		q = q.Where("c.service_id = ?", *opts.ServiceID)
+	}
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	if err := q.Order("o.name, s.name, c.name").Offset(p.Offset()).Limit(p.Limit()).Scan(&items).Error; err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
+}
+
 // GetOrgID resolves the org a component belongs to via
 // component → service → service_tree. Used to denormalize org_id onto
 // RBAC rows (DATA-MODEL §7).

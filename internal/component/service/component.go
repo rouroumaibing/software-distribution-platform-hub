@@ -11,6 +11,7 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/component/models"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/component/repository"
 	permmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/models"
 	permbrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/repository"
 	runmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
@@ -36,6 +37,7 @@ type ComponentStore interface {
 	Update(*models.Component) error
 	Delete(uuid.UUID) error
 	FindByServiceID(uuid.UUID, common.Pagination) ([]models.Component, int64, error)
+	FindAll(repository.ComponentListOpts, common.Pagination) ([]repository.ComponentListItem, int64, error)
 	GetOrgID(uuid.UUID) (uuid.UUID, error)
 }
 
@@ -186,6 +188,13 @@ func (s *ComponentService) Get(id uuid.UUID) (*models.Component, error) {
 
 func (s *ComponentService) ListByService(serviceID uuid.UUID, p common.Pagination) ([]models.Component, int64, error) {
 	return s.repo.FindByServiceID(serviceID, p)
+}
+
+// List returns the cross-service component list (global /components
+// endpoint) with service / org names denormalized, so the console can build
+// its resource index in one call instead of walking org → tree → service.
+func (s *ComponentService) List(opts repository.ComponentListOpts, p common.Pagination) ([]repository.ComponentListItem, int64, error) {
+	return s.repo.FindAll(opts, p)
 }
 
 func (s *ComponentService) Update(id uuid.UUID, c *models.Component) error {
