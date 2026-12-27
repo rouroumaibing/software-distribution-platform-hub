@@ -57,11 +57,6 @@ func (s *runArtifactSource) ComponentOfRun(ctx context.Context, runID uuid.UUID)
 	return p.ComponentID, runsvc.RunVersionFromParams(params, runID), nil
 }
 
-// retentionBlobDeleter carries the delete-only object-store capability from
-// wireArtifactStorage to wireRetentionGC. main.go wires storage before the
-// GC (single-threaded startup), so the handoff needs no synchronization.
-var retentionBlobDeleter retentionsvc.BlobDeleter
-
 // artifactWiring is the three views of the configured object store: the
 // general client, the concrete local driver (for signed routes), and the
 // delete-only capability used by retention GC.
@@ -257,9 +252,6 @@ func wireArtifactStorage(cfg *config.Config, identityDeps artifactIdentityDeps) 
 	sw := artifactstorage.NewSwitchable(w.client)
 	w.client = sw
 	w.deleter = sw
-	if w.deleter != nil {
-		retentionBlobDeleter = w.deleter
-	}
 	return w
 }
 
@@ -321,12 +313,15 @@ func wireArtifactBackground(ctx context.Context, cfg *config.Config, repo artifa
 }
 
 // wireRetentionGC assembles the data-lifecycle GC from explicit config values.
-func wireRetentionGC(ctx context.Context, cfg *config.Config, gdb *gorm.DB) *retentionsvc.RetentionGC {
+// deleter is the delete-only object-store view from wireArtifactStorage; it
+// must be injected here because Run starts inside this function — a
+// WithBlobDeleter call on the returned GC would race the loop.
+func wireRetentionGC(ctx context.Context, cfg *config.Config, gdb *gorm.DB, deleter retentionsvc.BlobDeleter) *retentionsvc.RetentionGC {
 	gc := retentionsvc.NewRetentionGC(gdb,
 		cfg.AuditLogRetentionDays, cfg.RunLogRetentionDays,
 		cfg.ArtifactVersionRetention, cfg.RetentionGCBatch)
-	if retentionBlobDeleter != nil {
-		gc.WithBlobDeleter(retentionBlobDeleter)
+	if deleter != nil {
+		gc.WithBlobDeleter(deleter)
 	}
 	go gc.Run(ctx, cfg.RetentionGCInterval)
 	if !gc.Disabled() {

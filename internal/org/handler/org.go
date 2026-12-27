@@ -29,9 +29,9 @@ func (h *OrgHandler) RegisterRoutes(rg *gin.RouterGroup) {
 }
 
 // RegisterAdminRoutes mounts org deletion on the admin group. Deleting
-// an organisation is a platform-level, high-blast-radius action
-// (org/service/org.go Delete TODO: 平台级管理员权限校验), so it must not be
-// reachable by every authenticated user. The group carries the platform guard —
+// an organisation is a platform-level, high-blast-radius action — the
+// service layer does no permission check (org/service/org.go Delete: 鉴权
+// 在路由层完成) — so it must not be reachable by every authenticated user. The group carries the platform guard —
 // consistent with
 // §11 步骤 4 的平台守卫收口（与 componentRoleHandler.RegisterAdminRoutes 同手法）。
 func (h *OrgHandler) RegisterAdminRoutes(rg *gin.RouterGroup) {

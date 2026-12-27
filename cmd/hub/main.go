@@ -317,7 +317,7 @@ func main() {
 	wireArtifactBackground(ctx, cfg, artifactRepo, artifactWire, coordGate(coord))
 
 	// --- 数据生命周期 GC（O-37）：审计日志 / 运行日志 / 制品版本保留与滚删 --------
-	wireRetentionGC(ctx, cfg, gdb)
+	wireRetentionGC(ctx, cfg, gdb, artifactWire.deleter)
 
 	approvalRepo := runrepo.NewPipelineApprovalRepository(gdb)
 	// componentMetaResolver lets the run service denormalize org_id /
@@ -754,7 +754,7 @@ func main() {
 	platformGroup.GET("/platform/settings/object-storage", objectStoreHandler.Get)
 	platformGroup.PUT("/platform/settings/object-storage", objectStoreHandler.Put)
 	platformGroup.POST("/platform/settings/object-storage/test", objectStoreHandler.Test)
-	// 组织删除是高危平台级动作（org/service Delete 的 TODO「平台级管理员权限校验」）：
+	// 组织删除是高危平台级动作（service 层不做权限校验，鉴权在路由层）：
 	// 读/建/改仍挂裸 api，仅 DELETE 收到本组，开鉴权后要求平台级 user:manage。
 	orgHandler.RegisterAdminRoutes(platformGroup)
 	// 组织归属关系（ACCESS-CONTROL §3）：主体（user sub / 组路径）↔ 组织的

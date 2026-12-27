@@ -6,7 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// 组织删除是高危平台级动作（org/service Delete 的 TODO「平台级管理员权限校验」）。
+// 组织删除是高危平台级动作（service 层不做权限校验，鉴权在路由层）。
 // 这条断言防的是：以后有人图省事把 DELETE /orgs/:id 挪回 RegisterRoutes，于是它
 // 静默落到裸 api 上，鉴权开启后**任何登录用户都能删掉一个组织**。
 //
