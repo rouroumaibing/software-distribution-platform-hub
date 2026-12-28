@@ -1229,6 +1229,18 @@ paths:
         in: query
         name: phase
         type: string
+      - description: only runs whose pipeline belongs to this component
+        in: query
+        name: componentId
+        type: string
+      - description: lower bound of the created-at window, RFC3339
+        in: query
+        name: createdAfter
+        type: string
+      - description: exact match on triggered_by
+        in: query
+        name: triggeredBy
+        type: string
       - description: 'assignee=me: only runs whose approval is Pending and assigned
           to (or unassigned for) the caller; other values are rejected with 400'
         in: query
@@ -1247,6 +1259,10 @@ paths:
       responses:
         "200":
           description: OK
+          schema:
+            $ref: '#/definitions/common.Envelope'
+        "400":
+          description: Bad Request
           schema:
             $ref: '#/definitions/common.Envelope'
         "500":
@@ -1659,6 +1675,47 @@ paths:
           schema:
             $ref: '#/definitions/common.Envelope'
       summary: Send a pause/promote/rollback command to a Release task's Rollout
+      tags:
+      - runs
+  /runs/facets:
+    get:
+      description: |-
+        Returns the distinct components that have at least one run matching the
+        same filter parameters as GET /runs (componentId itself is ignored). The
+        dropdown therefore offers exactly what the list can show.
+      parameters:
+      - description: filter by phase
+        in: query
+        name: phase
+        type: string
+      - description: lower bound of the created-at window, RFC3339
+        in: query
+        name: createdAfter
+        type: string
+      - description: exact match on triggered_by
+        in: query
+        name: triggeredBy
+        type: string
+      - description: assignee=me
+        in: query
+        name: assignee
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/common.Envelope'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/common.Envelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/common.Envelope'
+      summary: Component facet for the Run Center filter bar
       tags:
       - runs
 securityDefinitions:

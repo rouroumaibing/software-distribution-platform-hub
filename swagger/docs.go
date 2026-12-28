@@ -1408,6 +1408,24 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
+                        "description": "only runs whose pipeline belongs to this component",
+                        "name": "componentId",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "lower bound of the created-at window, RFC3339",
+                        "name": "createdAfter",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "exact match on triggered_by",
+                        "name": "triggeredBy",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
                         "description": "assignee=me: only runs whose approval is Pending and assigned to (or unassigned for) the caller; other values are rejected with 400",
                         "name": "assignee",
                         "in": "query"
@@ -1428,6 +1446,70 @@ const docTemplate = `{
                 "responses": {
                     "200": {
                         "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/runs/facets": {
+            "get": {
+                "description": "Returns the distinct components that have at least one run matching the\nsame filter parameters as GET /runs (componentId itself is ignored). The\ndropdown therefore offers exactly what the list can show.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "runs"
+                ],
+                "summary": "Component facet for the Run Center filter bar",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "filter by phase",
+                        "name": "phase",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "lower bound of the created-at window, RFC3339",
+                        "name": "createdAfter",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "exact match on triggered_by",
+                        "name": "triggeredBy",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "assignee=me",
+                        "name": "assignee",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Envelope"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
                         "schema": {
                             "$ref": "#/definitions/common.Envelope"
                         }
