@@ -64,6 +64,24 @@ func (r *PipelineRunRepository) ParamsOf(ctx context.Context, runID uuid.UUID) (
 // "no filter on this dimension", except OrgIDs which is tri-state:
 // nil = platform-admin full scope; non-empty = IN filter; empty non-nil =
 // no visible runs (short-circuited by the service layer, never reaches SQL).
+// RunListRow is one row of the Run Center list: the run plus the names of
+// its ownership chain, JOINed server-side so the console needs no second
+// lookup to render pipeline / component / service / org. Names are display
+// snapshots at read time — the authoritative rows stay pipelines / components /
+// services / orgs.
+type RunListRow struct {
+	models.PipelineRun
+	PipelineName  string    `json:"pipelineName"`
+	ComponentID   uuid.UUID `json:"componentId"`
+	ComponentName string    `json:"componentName"`
+	ComponentKey  string    `json:"componentKey"`
+	ServiceID     uuid.UUID `json:"serviceId"`
+	ServiceName   string    `json:"serviceName"`
+	OrgName       string    `json:"orgName"`
+}
+
+// RunFilter is the shared filter vocabulary of the run list and its
+// component facet endpoint. All fields are optional; zero value = no filter.
 type RunFilter struct {
 	Phase        string
 	ComponentID  uuid.UUID
@@ -74,45 +92,115 @@ type RunFilter struct {
 	Subject      string
 }
 
-// FindAll lists runs across all pipelines (Run Center). All filters are
-// optional; the zero value on any dimension means "no filter".
+// runOwnershipJoins resolves pipeline → component → service → org for a run
+// row. Every table is soft-deleted, so each JOIN carries deleted_at IS NULL.
+// Soft-deleted owners yield NULL names; the row still lists (the run is the
+// record), callers render a placeholder.
+func runOwnershipJoins(db *gorm.DB) *gorm.DB {
+	return db.
+		Joins("JOIN pipelines p ON p.id = pipeline_runs.pipeline_id AND p.deleted_at IS NULL").
+		Joins("LEFT JOIN components c ON c.id = p.component_id AND c.deleted_at IS NULL").
+		Joins("LEFT JOIN services s ON s.id = c.service_id AND s.deleted_at IS NULL").
+		Joins("LEFT JOIN service_trees st ON st.id = s.service_tree_id").
+		Joins("LEFT JOIN orgs o ON o.id = st.org_id AND o.deleted_at IS NULL")
+}
+
+const runOwnershipColumns = "pipeline_runs.*, p.name AS pipeline_name, " +
+	"COALESCE(c.id, '00000000-0000-0000-0000-000000000000'::uuid) AS component_id, " +
+	"COALESCE(c.name, '') AS component_name, COALESCE(c.key, '') AS component_key, " +
+	"COALESCE(s.id, '00000000-0000-0000-0000-000000000000'::uuid) AS service_id, " +
+	"COALESCE(s.name, '') AS service_name, COALESCE(o.name, '') AS org_name"
+
+// applyRunFilter is the single filter builder shared by FindAll and
+// FacetComponents — the facet dropdown must be computed over exactly the
+// rows the list would return, so the two can never drift apart.
+//
 //   - phase:        exact match on the run phase (e.g. "Failed", "Running")
 //   - componentID:  only runs whose pipeline belongs to this component
+//   - orgIDs:       visibility scope (nil = platform admin, unfiltered)
 //   - createdAfter: only runs created at/after this time (STATUS §2 #15 运行时间窗过滤)
+func applyRunFilter(db *gorm.DB, f RunFilter) *gorm.DB {
+	if f.ComponentID != uuid.Nil {
+		db = db.Where("p.component_id = ?", f.ComponentID)
+	}
+	// 组织可见域（#2 收口）：反规范化 org_id 有索引，直接 IN 过滤无 JOIN。
+	// nil = 平台管理员全量；空集已由 service 层短路，不会到达这里。
+	if len(f.OrgIDs) > 0 {
+		db = db.Where("pipeline_runs.org_id IN ?", f.OrgIDs)
+	}
+	if f.Phase != "" {
+		db = db.Where("pipeline_runs.phase = ?", f.Phase)
+	}
+	if f.CreatedAfter != nil {
+		db = db.Where("pipeline_runs.created_at >= ?", *f.CreatedAfter)
+	}
+	if f.TriggeredBy != "" {
+		db = db.Where("pipeline_runs.triggered_by = ?", f.TriggeredBy)
+	}
+	// assignee=me（N-2 收口）：EXISTS 而非 JOIN —— 一个 run 可有多条审批记录，
+	// JOIN 会产生重复行。内层谓词与 ListCenter("pending") 共用 assigneePendingClause，
+	// 两处行为差异 = 缺陷（plans/ASSIGNEE-ME-PENDING-APPROVAL-2026-12-09.md §4.1）。
+	if f.Assignee == "me" && f.Subject != "" {
+		clause, args := assigneePendingClause(f.Subject)
+		db = db.Where("EXISTS (SELECT 1 FROM pipeline_approvals pa WHERE pa.run_id = pipeline_runs.id AND pa.status = 'Pending' AND "+clause+")", args...)
+	}
+	return db
+}
+
+// FindAll lists runs across all pipelines (Run Center) with their ownership
+// names. See applyRunFilter for the filter semantics.
+func (r *PipelineRunRepository) FindAll(p common.Pagination, f RunFilter) ([]RunListRow, int64, error) {
+	var rows []RunListRow
+	var total int64
+	base := func(db *gorm.DB) *gorm.DB { return applyRunFilter(runOwnershipJoins(db), f) }
+	if err := base(r.DB.Model(&models.PipelineRun{})).Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	if err := base(r.DB.Model(&models.PipelineRun{})).
+		Select(runOwnershipColumns).
+		Order("pipeline_runs.created_at desc").
+		Offset(p.Offset()).Limit(p.Limit()).
+		Scan(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	return rows, total, nil
+}
+
+// ComponentFacet is one entry of the run-center component dropdown.
+type ComponentFacet struct {
+	ComponentID   uuid.UUID `json:"componentId"`
+	ComponentName string    `json:"componentName"`
+	ServiceID     uuid.UUID `json:"serviceId"`
+	ServiceName   string    `json:"serviceName"`
+	OrgID         uuid.UUID `json:"orgId"`
+	OrgName       string    `json:"orgName"`
+}
+
+// FacetComponents returns the distinct components that have at least one run
+// matching the filter — the dropdown offers exactly what the list can show,
+// so a user never picks a component that yields an empty page. ComponentID is
+// deliberately ignored here (it would collapse the dropdown to one entry).
 //
-// componentID 存在的理由与 CountActiveByComponent 同一手法：流水线列表的
-// 「最近运行」一列需要"该组件下所有流水线的运行，按时间倒序取头几条"，一次查询
-// 就能在客户端按 pipeline_id 分组取最新，避免对每条流水线各发一次请求（N+1）。
-// JOIN 而非 EXISTS：两张表都是软删，JOIN 与既有聚合查询保持同一写法。
-func (r *PipelineRunRepository) FindAll(p common.Pagination, f RunFilter) ([]models.PipelineRun, int64, error) {
-	return r.List(p, func(db *gorm.DB) *gorm.DB {
-		if f.ComponentID != uuid.Nil {
-			db = db.Joins("JOIN pipelines p ON p.id = pipeline_runs.pipeline_id").
-				Where("p.component_id = ? AND p.deleted_at IS NULL", f.ComponentID)
-		}
-		// 组织可见域（#2 收口）：反规范化 org_id 有索引，直接 IN 过滤无 JOIN。
-		// nil = 平台管理员全量；空集已由 service 层短路，不会到达这里。
-		if len(f.OrgIDs) > 0 {
-			db = db.Where("pipeline_runs.org_id IN ?", f.OrgIDs)
-		}
-		if f.Phase != "" {
-			db = db.Where("pipeline_runs.phase = ?", f.Phase)
-		}
-		if f.CreatedAfter != nil {
-			db = db.Where("pipeline_runs.created_at >= ?", *f.CreatedAfter)
-		}
-		if f.TriggeredBy != "" {
-			db = db.Where("pipeline_runs.triggered_by = ?", f.TriggeredBy)
-		}
-		// assignee=me（N-2 收口）：EXISTS 而非 JOIN —— 一个 run 可有多条审批记录，
-		// JOIN 会产生重复行。内层谓词与 ListCenter("pending") 共用 assigneePendingClause，
-		// 两处行为差异 = 缺陷（plans/ASSIGNEE-ME-PENDING-APPROVAL-2026-12-09.md §4.1）。
-		if f.Assignee == "me" && f.Subject != "" {
-			clause, args := assigneePendingClause(f.Subject)
-			db = db.Where("EXISTS (SELECT 1 FROM pipeline_approvals pa WHERE pa.run_id = pipeline_runs.id AND pa.status = 'Pending' AND "+clause+")", args...)
-		}
-		return db.Order("pipeline_runs.created_at desc")
-	})
+// GROUP BY rather than SELECT DISTINCT: PostgreSQL requires every ORDER BY
+// expression of a DISTINCT query to appear in the select list, and the
+// display names are what we sort by.
+func (r *PipelineRunRepository) FacetComponents(f RunFilter) ([]ComponentFacet, error) {
+	f.ComponentID = uuid.Nil
+	cols := "COALESCE(c.id, '00000000-0000-0000-0000-000000000000'::uuid) AS component_id, " +
+		"COALESCE(c.name, '') AS component_name, " +
+		"COALESCE(s.id, '00000000-0000-0000-0000-000000000000'::uuid) AS service_id, " +
+		"COALESCE(s.name, '') AS service_name, " +
+		"COALESCE(pipeline_runs.org_id, '00000000-0000-0000-0000-000000000000'::uuid) AS org_id, " +
+		"COALESCE(o.name, '') AS org_name"
+	group := "COALESCE(c.id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(c.name, ''), " +
+		"COALESCE(s.id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(s.name, ''), " +
+		"COALESCE(pipeline_runs.org_id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(o.name, '')"
+	var rows []ComponentFacet
+	err := applyRunFilter(runOwnershipJoins(r.DB.Model(&models.PipelineRun{})), f).
+		Select(cols).Group(group).
+		Order("org_name, service_name, component_name").
+		Scan(&rows).Error
+	return rows, err
 }
 
 // GetByCRNameTarget finds a run by its in-cluster CR name + owning target,

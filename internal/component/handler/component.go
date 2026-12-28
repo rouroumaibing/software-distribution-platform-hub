@@ -2,7 +2,6 @@ package handler
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/component/models"
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/component/repository"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/component/service"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
 )
@@ -27,7 +25,6 @@ func (h *ComponentHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	// §7.4 owner→component-admin auto-binding. GET/PUT/DELETE mirror the
 	// RegisterCRUD shape.
 	rg.POST("/components", h.Create)
-	rg.GET("/components", h.List)
 	rg.GET("/components/:id", h.Get)
 	rg.PUT("/components/:id", h.Update)
 	rg.DELETE("/components/:id", h.Delete)
@@ -99,33 +96,6 @@ func (h *ComponentHandler) Delete(c *gin.Context) {
 		return
 	}
 	c.Status(http.StatusNoContent)
-}
-
-func (h *ComponentHandler) List(c *gin.Context) {
-	opts := repository.ComponentListOpts{}
-	for _, f := range []struct {
-		query string
-		dst   **uuid.UUID
-	}{
-		{"orgId", &opts.OrgID},
-		{"serviceId", &opts.ServiceID},
-	} {
-		if v := c.Query(f.query); v != "" {
-			id, err := uuid.Parse(v)
-			if err != nil {
-				common.Fail(c, http.StatusBadRequest, fmt.Errorf("invalid %s: %q", f.query, v))
-				return
-			}
-			*f.dst = &id
-		}
-	}
-	p := common.ParsePagination(c)
-	items, total, err := h.svc.List(opts, p)
-	if err != nil {
-		common.Fail(c, http.StatusInternalServerError, err)
-		return
-	}
-	common.OKPaged(c, items, total, p)
 }
 
 func (h *ComponentHandler) ListByService(c *gin.Context) {

@@ -71,8 +71,12 @@ func (f *fakePipelineRunStore) FindByPipelineID(pipelineID uuid.UUID, p common.P
 	return nil, 0, nil
 }
 
-func (f *fakePipelineRunStore) FindAll(p common.Pagination, f2 repository.RunFilter) ([]models.PipelineRun, int64, error) {
+func (f *fakePipelineRunStore) FindAll(p common.Pagination, f2 repository.RunFilter) ([]repository.RunListRow, int64, error) {
 	return nil, 0, nil
+}
+
+func (f *fakePipelineRunStore) FacetComponents(f2 repository.RunFilter) ([]repository.ComponentFacet, error) {
+	return nil, nil
 }
 
 func (f *fakePipelineRunStore) FindTimedOut(now time.Time, defaultTimeout time.Duration) ([]models.PipelineRun, error) {

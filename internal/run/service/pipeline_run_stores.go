@@ -56,7 +56,11 @@ type PipelineRunStore interface {
 	FindByPipelineID(pipelineID uuid.UUID, p common.Pagination) ([]models.PipelineRun, int64, error)
 	// FindAll 的过滤器见 repository.RunFilter（phase / componentID / createdAfter /
 	// triggeredBy 零值 = 不过滤；orgIDs 三态；assignee="me" + subject 走审批谓词）。
-	FindAll(p common.Pagination, f repository.RunFilter) ([]models.PipelineRun, int64, error)
+	// 返回 RunListRow：run + 所属 pipeline / component / service / org 名。
+	FindAll(p common.Pagination, f repository.RunFilter) ([]repository.RunListRow, int64, error)
+	// FacetComponents 按同一过滤器取去重的组件集合（运行中心「组件」下拉），
+	// 忽略 f.ComponentID。
+	FacetComponents(f repository.RunFilter) ([]repository.ComponentFacet, error)
 	// FindTimedOut returns non-terminal runs whose timeout has elapsed as of
 	// now (O-39): COALESCE(start_time, created_at) + effective_timeout has
 	// passed, where effective_timeout = timeout_seconds when > 0 and

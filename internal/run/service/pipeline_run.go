@@ -750,18 +750,41 @@ func (s *PipelineRunService) ListByPipeline(pipelineID uuid.UUID, p common.Pagin
 // orgIDs 是组织可见域（#2 收口）：nil = 平台管理员全量；非 nil 时按
 // pipeline_runs.org_id IN 过滤（反规范化字段有索引），空集 = 无可见运行
 // ——归属解析失败的存量 run（org_id NULL）对普通用户不可见（D6）。
-func (s *PipelineRunService) ListAll(p common.Pagination, f repository.RunFilter) ([]models.PipelineRun, int64, error) {
+// validateRunFilter rejects the filter shapes the handler must never pass
+// down: assignee other than "me", or assignee=me without a subject (the
+// identity comes from the token, never from the client).
+func validateRunFilter(f repository.RunFilter) error {
 	if f.Assignee != "" && f.Assignee != "me" {
-		return nil, 0, fmt.Errorf("assignee 只支持 me")
+		return fmt.Errorf("assignee 只支持 me")
 	}
 	if f.Assignee == "me" && f.Subject == "" {
-		return nil, 0, fmt.Errorf("assignee=me 须携带登录主体")
+		return fmt.Errorf("assignee=me 须携带登录主体")
+	}
+	return nil
+}
+
+func (s *PipelineRunService) ListAll(p common.Pagination, f repository.RunFilter) ([]repository.RunListRow, int64, error) {
+	if err := validateRunFilter(f); err != nil {
+		return nil, 0, err
 	}
 	// 空可见域短路：不打 DB，直接空页。
 	if f.OrgIDs != nil && len(f.OrgIDs) == 0 {
 		return nil, 0, nil
 	}
 	return s.repo.FindAll(p, f)
+}
+
+// FacetComponents backs the run-center component dropdown: the distinct
+// components present in the rows the current filter would return. Same
+// validation and empty-scope short-circuit as ListAll.
+func (s *PipelineRunService) FacetComponents(f repository.RunFilter) ([]repository.ComponentFacet, error) {
+	if err := validateRunFilter(f); err != nil {
+		return nil, err
+	}
+	if f.OrgIDs != nil && len(f.OrgIDs) == 0 {
+		return nil, nil
+	}
+	return s.repo.FacetComponents(f)
 }
 
 func (s *PipelineRunService) ListTasks(runID uuid.UUID) ([]models.TaskRun, error) {

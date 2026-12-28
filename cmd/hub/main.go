@@ -864,6 +864,9 @@ func main() {
 	// ResolveOrgScope 注入 ctx，service ListAll 落 org_id IN 过滤）；平台
 	// 管理员（iam:user:manage，/admin L1 同款）全量可查。
 	scoped.GET("/runs", middleware.ResolveOrgScope(bindingSvc, permmodels.ActionUserManage, orgRepo), pipelineRunHandler.ListAll)
+	// 运行中心「组件」下拉：与 /runs 同一可见域、同一筛选参数，返回去重组件集。
+	// 静态段须先于 /runs/:id 注册。
+	scoped.GET("/runs/facets", middleware.ResolveOrgScope(bindingSvc, permmodels.ActionUserManage, orgRepo), pipelineRunHandler.Facets)
 	// 详情/日志/进度类读端点（#2 收口）：与 /pipelines/:id/runs 的 GET 门同一
 	// 语义 —— run 经 permLocator 解析到拥有它的组件，走 §4 两段链
 	// （resource_ownership 归属 + component:component:read）。

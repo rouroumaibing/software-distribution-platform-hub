@@ -117,73 +117,109 @@ func (h *PipelineRunHandler) ListByPipeline(c *gin.Context) {
 // @Tags runs
 // @Produce json
 // @Param phase query string false "filter by phase, e.g. Failed / Running / Succeeded"
+// @Param componentId query string false "only runs whose pipeline belongs to this component"
+// @Param createdAfter query string false "lower bound of the created-at window, RFC3339"
+// @Param triggeredBy query string false "exact match on triggered_by"
 // @Param assignee query string false "assignee=me: only runs whose approval is Pending and assigned to (or unassigned for) the caller; other values are rejected with 400"
 // @Param page query int false "page (default 1)"
 // @Param pageSize query int false "page size (default 20, max 100)"
 // @Success 200 {object} common.Envelope
+// @Failure 400 {object} common.Envelope
 // @Failure 500 {object} common.Envelope
 // @Router /runs [get]
 func (h *PipelineRunHandler) ListAll(c *gin.Context) {
-	p := common.ParsePagination(c)
-	// ?componentId= 是可选的第二维过滤（console 流水线列表的「最近运行」列靠它一次
-	// 取回整组件的运行，再本地按 pipeline_id 分组）。非法 uuid 直接 400 而不是退化成
-	// "不过滤" —— 静默返回全量运行会让调用方拿到看似成功、实则范围错误的结果。
-	var componentID uuid.UUID
-	if raw := c.Query("componentId"); raw != "" {
-		parsed, err := uuid.Parse(raw)
-		if err != nil {
-			common.Fail(c, http.StatusBadRequest, err)
-			return
-		}
-		componentID = parsed
-	}
-	// ?createdAfter= 运行时间窗下界（RFC3339），支持 N-1 「运行时间窗过滤」。
-	var createdAfter *time.Time
-	if raw := c.Query("createdAfter"); raw != "" {
-		t, err := time.Parse(time.RFC3339, raw)
-		if err != nil {
-			common.Fail(c, http.StatusBadRequest, fmt.Errorf("invalid createdAfter %q: want RFC3339, e.g. 2026-09-01T00:00:00Z", raw))
-			return
-		}
-		createdAfter = &t
-	}
-	// ?assignee=me（N-2 收口，plans/ASSIGNEE-ME-PENDING-APPROVAL-2026-12-09.md §4.1）：
-	// 身份过滤只从 token 取主体，客户端不能指定他人（防越权查询）；非法值显式 400
-	// 而非静默忽略 —— 静默会让"点了筛选没生效"伪装成成功。
-	assignee := c.Query("assignee")
-	if assignee != "" && assignee != "me" {
-		common.Fail(c, http.StatusBadRequest, fmt.Errorf("assignee only supports \"me\""))
+	f, ok := h.parseRunFilter(c)
+	if !ok {
 		return
 	}
-	var subject string
-	if assignee != "" {
-		subject, _ = middleware.CurrentSubject(c)
-	}
-	// 组织可见域（#2 收口）：ResolveOrgScope 已把主体的可见 org 集合注入 ctx。
-	// 平台管理员（OrgScopeAll）= nil 即不过滤；普通用户 = 其 org id 集合
-	// （空集 = 空列表）；中间件未挂载（装配遗漏）= fail closed 空可见域。
-	var orgIDs []uuid.UUID
-	if !middleware.OrgScopeAll(c) {
-		ids, ok := middleware.OrgScopeIDs(c)
-		if !ok {
-			ids = []uuid.UUID{}
-		}
-		orgIDs = ids
-	}
-	items, total, err := h.svc.ListAll(p, repository.RunFilter{
-		Phase:        c.Query("phase"),
-		ComponentID:  componentID,
-		OrgIDs:       orgIDs,
-		CreatedAfter: createdAfter,
-		TriggeredBy:  c.Query("triggeredBy"),
-		Assignee:     assignee,
-		Subject:      subject,
-	})
+	p := common.ParsePagination(c)
+	items, total, err := h.svc.ListAll(p, f)
 	if err != nil {
 		common.Fail(c, http.StatusInternalServerError, err)
 		return
 	}
 	common.OKPaged(c, items, total, p)
+}
+
+// Facets godoc
+// @Summary Component facet for the Run Center filter bar
+// @Tags runs
+// @Produce json
+// @Description Returns the distinct components that have at least one run matching the
+// @Description same filter parameters as GET /runs (componentId itself is ignored). The
+// @Description dropdown therefore offers exactly what the list can show.
+// @Param phase query string false "filter by phase"
+// @Param createdAfter query string false "lower bound of the created-at window, RFC3339"
+// @Param triggeredBy query string false "exact match on triggered_by"
+// @Param assignee query string false "assignee=me"
+// @Success 200 {object} common.Envelope
+// @Failure 400 {object} common.Envelope
+// @Failure 500 {object} common.Envelope
+// @Router /runs/facets [get]
+func (h *PipelineRunHandler) Facets(c *gin.Context) {
+	f, ok := h.parseRunFilter(c)
+	if !ok {
+		return
+	}
+	items, err := h.svc.FacetComponents(f)
+	if err != nil {
+		common.Fail(c, http.StatusInternalServerError, err)
+		return
+	}
+	common.OK(c, gin.H{"items": items, "total": len(items)})
+}
+
+// parseRunFilter reads the query parameters shared by GET /runs and
+// GET /runs/facets into a RunFilter, writing the 400 itself on bad input.
+// Second return value is false when the response has already been written.
+//
+// Invalid values fail with 400 rather than degrading to "no filter": a
+// silently-dropped filter returns a plausible-looking but wrongly scoped list.
+func (h *PipelineRunHandler) parseRunFilter(c *gin.Context) (repository.RunFilter, bool) {
+	var f repository.RunFilter
+	// ?componentId= 是可选的第二维过滤（console 流水线列表的「最近运行」列靠它一次
+	// 取回整组件的运行，再本地按 pipeline_id 分组）。
+	if raw := c.Query("componentId"); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil {
+			common.Fail(c, http.StatusBadRequest, err)
+			return f, false
+		}
+		f.ComponentID = parsed
+	}
+	// ?createdAfter= 运行时间窗下界（RFC3339），支持 N-1 「运行时间窗过滤」。
+	if raw := c.Query("createdAfter"); raw != "" {
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			common.Fail(c, http.StatusBadRequest, fmt.Errorf("invalid createdAfter %q: want RFC3339, e.g. 2026-09-01T00:00:00Z", raw))
+			return f, false
+		}
+		f.CreatedAfter = &t
+	}
+	// ?assignee=me（N-2 收口，plans/ASSIGNEE-ME-PENDING-APPROVAL-2026-12-09.md §4.1）：
+	// 身份过滤只从 token 取主体，客户端不能指定他人（防越权查询）；非法值显式 400
+	// 而非静默忽略 —— 静默会让"点了筛选没生效"伪装成成功。
+	f.Assignee = c.Query("assignee")
+	if f.Assignee != "" && f.Assignee != "me" {
+		common.Fail(c, http.StatusBadRequest, fmt.Errorf("assignee only supports \"me\""))
+		return f, false
+	}
+	if f.Assignee != "" {
+		f.Subject, _ = middleware.CurrentSubject(c)
+	}
+	f.Phase = c.Query("phase")
+	f.TriggeredBy = c.Query("triggeredBy")
+	// 组织可见域（#2 收口）：ResolveOrgScope 已把主体的可见 org 集合注入 ctx。
+	// 平台管理员（OrgScopeAll）= nil 即不过滤；普通用户 = 其 org id 集合
+	// （空集 = 空列表）；中间件未挂载（装配遗漏）= fail closed 空可见域。
+	if !middleware.OrgScopeAll(c) {
+		ids, ok := middleware.OrgScopeIDs(c)
+		if !ok {
+			ids = []uuid.UUID{}
+		}
+		f.OrgIDs = ids
+	}
+	return f, true
 }
 
 // ListTasks godoc

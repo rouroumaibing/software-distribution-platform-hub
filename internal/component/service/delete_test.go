@@ -10,7 +10,6 @@ import (
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/component/models"
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/component/repository"
 )
 
 // 覆盖 backlog B-12 / DELETE-CONTRACT §6.4 #6 —— 删除的**唯一硬规则**：
@@ -35,10 +34,6 @@ func (f *fakeComponentStore) Delete(id uuid.UUID) error {
 }
 
 func (f *fakeComponentStore) FindByServiceID(uuid.UUID, common.Pagination) ([]models.Component, int64, error) {
-	return nil, 0, nil
-}
-
-func (f *fakeComponentStore) FindAll(repository.ComponentListOpts, common.Pagination) ([]repository.ComponentListItem, int64, error) {
 	return nil, 0, nil
 }
 

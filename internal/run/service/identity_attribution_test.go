@@ -159,7 +159,7 @@ type capturingFindAll struct {
 	gotOrgIDs []uuid.UUID
 }
 
-func (f *capturingFindAll) FindAll(p common.Pagination, f2 repository.RunFilter) ([]models.PipelineRun, int64, error) {
+func (f *capturingFindAll) FindAll(p common.Pagination, f2 repository.RunFilter) ([]repository.RunListRow, int64, error) {
 	f.gotOrgIDs = f2.OrgIDs
 	return nil, 0, nil
 }
