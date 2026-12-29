@@ -28,11 +28,14 @@ type EnvironmentStore interface {
 	Delete(id uuid.UUID) error
 }
 
-// TargetLookup resolves the target an environment is anchored to, for the
-// connection checklist (§7.12.5). One method wide on purpose: a checklist test
-// should not have to fake the whole target module.
-type TargetLookup interface {
+// TargetStore is the target-registry surface this service needs: the connection
+// checklist reads the anchored target (§7.12.5), and Create derives one when the
+// caller (the console environment wizard, hub#117) does not pick a target — the
+// target is an internal anchor now, not something the user registers first.
+type TargetStore interface {
 	GetByID(id uuid.UUID) (*targetmodels.Target, error)
+	GetByName(name string) (*targetmodels.Target, error)
+	Create(t *targetmodels.Target) error
 }
 
 // ConfigOverrideCounter reports config-override rows scoped to an environment, so
@@ -44,11 +47,11 @@ type ConfigOverrideCounter interface {
 // EnvironmentService satisfies common.CRUDService[models.Environment].
 type EnvironmentService struct {
 	repo          EnvironmentStore
-	targetRepo    TargetLookup
+	targetRepo    TargetStore
 	configCounter ConfigOverrideCounter
 }
 
-func NewEnvironmentService(repo EnvironmentStore, targetRepo TargetLookup, configCounter ConfigOverrideCounter) *EnvironmentService {
+func NewEnvironmentService(repo EnvironmentStore, targetRepo TargetStore, configCounter ConfigOverrideCounter) *EnvironmentService {
 	return &EnvironmentService{repo: repo, targetRepo: targetRepo, configCounter: configCounter}
 }
 
@@ -83,8 +86,57 @@ func (s *EnvironmentService) Create(e *models.Environment) error {
 	if err := validateAccess(e); err != nil {
 		return err
 	}
+	// hub#117：环境是对接单元，目标是内部锚点。调用方不指定目标时由 hub 派生一条，
+	// 名字绑定环境 id（确定、全局唯一、PR-2 可按前缀识别）。指定了则沿用。
+	// 环境 id 必须在此处生成：派生名要用它，而列默认值 gen_random_uuid() 只在
+	// INSERT 时由 PG 填，Go 侧此时拿到的是 Nil —— 不先生成会让所有派生目标撞名。
+	if e.TargetID == uuid.Nil {
+		if e.ID == uuid.Nil {
+			e.ID = uuid.New()
+		}
+		t := derivedTarget(e)
+		if err := s.targetRepo.Create(t); err != nil {
+			return err
+		}
+		e.TargetID = t.ID
+	}
 	e.Status = deriveStatus(e)
 	return s.repo.Create(e)
+}
+
+// derivedTargetName is the deterministic name of the target hub derives for an
+// environment that was created without one (hub#117).
+func derivedTargetName(envID uuid.UUID) string {
+	return "env-" + envID.String()
+}
+
+// derivedTarget builds the registry row backing an environment. EnvType and
+// AccessMode follow the environment's access channel; CredentialRef carries the
+// kubeconfig credential so the exec path resolves it the same way it does for
+// a hand-registered target.
+func derivedTarget(e *models.Environment) *targetmodels.Target {
+	envType := targetmodels.EnvTypeKubernetes
+	var credRef *string
+	if e.Access == models.EnvAccessSSH {
+		envType = targetmodels.EnvTypeVM
+		if e.AccessConfig.SSHSecretRef != "" {
+			ref := e.AccessConfig.SSHSecretRef
+			credRef = &ref
+		}
+	} else if e.AccessConfig.KubeCredRef != "" {
+		ref := e.AccessConfig.KubeCredRef
+		credRef = &ref
+	}
+	return &targetmodels.Target{
+		BaseNoSoftDelete: common.BaseNoSoftDelete{ID: e.ID},
+		Name:             derivedTargetName(e.ID),
+		Vendor:           "derived",
+		Region:           "derived",
+		EnvType:          envType,
+		Status:           targetmodels.TargetStatusOnline,
+		AccessMode:       string(e.Access),
+		CredentialRef:    credRef,
+	}
 }
 
 func (s *EnvironmentService) Get(id uuid.UUID) (*models.Environment, error) {
@@ -117,6 +169,12 @@ func (s *EnvironmentService) Update(id uuid.UUID, e *models.Environment) error {
 		// 读取失败（id 不存在 / DB 错误）直接返回：继续落库会让 gorm Save 把
 		// 半截 payload 退化成 INSERT，绕过 Create 的 deriveStatus/校验造脏行。
 		return err
+	}
+	// hub#117：console 的 PUT 不再携带 targetId（目标是对接内部锚点）。缺省即沿用
+	// 已锚定的目标 —— 不补这一行会把 not null 列写成零 uuid，环境从此没有落点。
+	// 必须在 keyFieldChanged 之前：否则缺省会与旧值不等，被误判成 key 变更而重置验证态。
+	if e.TargetID == uuid.Nil {
+		e.TargetID = previous.TargetID
 	}
 	keyChanged := keyFieldChanged(previous, e)
 	e.ComponentID = previous.ComponentID

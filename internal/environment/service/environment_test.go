@@ -70,10 +70,31 @@ func (f *fakeEnvStore) Delete(id uuid.UUID) error {
 type fakeTargetLookup struct {
 	target *targetmodels.Target
 	err    error
+	// hub#117：Create 派生目标时写入这里；GetByID 先按 id 找派生行，再回落到 target。
+	created []*targetmodels.Target
 }
 
-func (f *fakeTargetLookup) GetByID(uuid.UUID) (*targetmodels.Target, error) {
+func (f *fakeTargetLookup) GetByID(id uuid.UUID) (*targetmodels.Target, error) {
+	for _, t := range f.created {
+		if t.ID == id {
+			return t, nil
+		}
+	}
 	return f.target, f.err
+}
+
+func (f *fakeTargetLookup) GetByName(name string) (*targetmodels.Target, error) {
+	for _, t := range f.created {
+		if t.Name == name {
+			return t, nil
+		}
+	}
+	return nil, common.ErrResourceNotFound
+}
+
+func (f *fakeTargetLookup) Create(t *targetmodels.Target) error {
+	f.created = append(f.created, t)
+	return nil
 }
 
 type fakeCounter struct {
@@ -413,5 +434,109 @@ func TestKeyFieldChangedIgnoresDisplayFields(t *testing.T) {
 	changed.Namespace = base.Namespace + "-v2"
 	if !keyFieldChanged(base, &changed) {
 		t.Error("a namespace change is a key change")
+	}
+}
+
+// ---- hub#117：环境是对接单元，目标由 hub 派生 ----
+
+// 没有 targetId 的环境在 Create 时由 hub 派生一条目标并回填锚点；派生名绑定环境 id，
+// 接入方式 / envType / 凭据引用随环境的 access 复制，exec 路径对手工登记与派生目标一视同仁。
+func TestCreate_DerivesTargetWhenOmitted(t *testing.T) {
+	store := newFakeEnvStore()
+	targets := &fakeTargetLookup{}
+	svc := NewEnvironmentService(store, targets, nil)
+
+	env := testEnv()
+	env.ID = uuid.Nil
+	env.TargetID = uuid.Nil
+	env.AccessConfig = models.EnvAccessConfig{KubeCredRef: "cred-7"}
+	if err := svc.Create(env); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	if len(targets.created) != 1 {
+		t.Fatalf("derived targets = %d, want 1", len(targets.created))
+	}
+	got := targets.created[0]
+	if got.Name != "env-"+env.ID.String() {
+		t.Errorf("derived name = %q, want env-<envID> (envID=%s)", got.Name, env.ID)
+	}
+	if env.TargetID == uuid.Nil || env.TargetID != got.ID {
+		t.Errorf("env.TargetID = %s, want derived target id %s", env.TargetID, got.ID)
+	}
+	if got.EnvType != targetmodels.EnvTypeKubernetes || got.AccessMode != targetmodels.TargetAccessModeKubeconfig {
+		t.Errorf("kubeconfig env must derive kubernetes/kubeconfig target, got %s/%s", got.EnvType, got.AccessMode)
+	}
+	if got.CredentialRef == nil || *got.CredentialRef != "cred-7" {
+		t.Errorf("derived target must carry the env's kubeCredRef, got %v", got.CredentialRef)
+	}
+	if len(store.created) != 1 || store.created[0].TargetID != got.ID {
+		t.Errorf("env persisted without the derived anchor: %+v", store.created)
+	}
+}
+
+// ssh 环境派生 vm/ssh 目标，凭据引用取 sshSecretRef。
+func TestCreate_DerivedTargetFollowsSSHAccess(t *testing.T) {
+	targets := &fakeTargetLookup{}
+	svc := NewEnvironmentService(newFakeEnvStore(), targets, nil)
+
+	env := testEnv()
+	env.ID = uuid.Nil
+	env.TargetID = uuid.Nil
+	env.Access = models.EnvAccessSSH
+	env.AccessConfig = models.EnvAccessConfig{SSHSecretRef: "ssh-cred-3"}
+	if err := svc.Create(env); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	got := targets.created[0]
+	if got.EnvType != targetmodels.EnvTypeVM || got.AccessMode != targetmodels.TargetAccessModeSSH {
+		t.Errorf("ssh env must derive vm/ssh target, got %s/%s", got.EnvType, got.AccessMode)
+	}
+	if got.CredentialRef == nil || *got.CredentialRef != "ssh-cred-3" {
+		t.Errorf("derived target must carry the env's sshSecretRef, got %v", got.CredentialRef)
+	}
+}
+
+// 调用方显式指定目标时不派生（向后兼容：手工登记的目标仍可被选用）。
+func TestCreate_KeepsExplicitTarget(t *testing.T) {
+	targets := &fakeTargetLookup{}
+	svc := NewEnvironmentService(newFakeEnvStore(), targets, nil)
+
+	env := testEnv() // TargetID 已随机
+	want := env.TargetID
+	if err := svc.Create(env); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if len(targets.created) != 0 {
+		t.Errorf("explicit target must not derive, got %d", len(targets.created))
+	}
+	if env.TargetID != want {
+		t.Errorf("TargetID = %s, want %s", env.TargetID, want)
+	}
+}
+
+// console 的 PUT 不再携带 targetId：缺省必须沿用已锚定的目标，且不得被当成 key 变更
+// 而把已验证环境打回 configured_unverified。
+func TestUpdate_OmittedTargetKeepsAnchorAndStatus(t *testing.T) {
+	stored := testEnv()
+	stored.Status = models.EnvStatusVerified
+	stored.LastTestResult = "pass"
+	store := newFakeEnvStore(stored)
+	svc := NewEnvironmentService(store, &fakeTargetLookup{}, nil)
+
+	next := cloneEnv(stored)
+	next.TargetID = uuid.Nil // console PUT 形态（hub#117）
+	if err := svc.Update(stored.ID, next); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	got := store.updated[len(store.updated)-1]
+	if got.TargetID != stored.TargetID {
+		t.Errorf("TargetID = %s, want kept %s", got.TargetID, stored.TargetID)
+	}
+	if got.Status != models.EnvStatusVerified {
+		t.Errorf("omitted targetId must not be a key change; status = %s, want %s", got.Status, models.EnvStatusVerified)
+	}
+	if got.LastTestResult != "pass" {
+		t.Errorf("omitted targetId must not clear the test result; got %q", got.LastTestResult)
 	}
 }
