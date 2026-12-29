@@ -12,11 +12,19 @@
 -- 无升级场景，不设备份步骤；若未来需要兼容存量库，先 pg_dump -t targets <db>。
 --
 -- 幂等：列不存在时为空操作。
+--
+-- 2026-12-29 更新（hub#117 PR-2，targets 退役）：targets 表已随 0031 删除，
+-- AutoMigrate 不再建它；全新安装上本文件为空操作（表不存在即跳过）。
 
 BEGIN;
 
-ALTER TABLE targets
-    DROP COLUMN IF EXISTS agent_version,
-    DROP COLUMN IF EXISTS last_heartbeat_at;
+DO $$
+BEGIN
+    IF to_regclass('public.targets') IS NOT NULL THEN
+        ALTER TABLE targets
+            DROP COLUMN IF EXISTS agent_version,
+            DROP COLUMN IF EXISTS last_heartbeat_at;
+    END IF;
+END $$;
 
 COMMIT;
