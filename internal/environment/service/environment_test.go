@@ -71,7 +71,9 @@ type fakeTargetLookup struct {
 	target *targetmodels.Target
 	err    error
 	// hub#117：Create 派生目标时写入这里；GetByID 先按 id 找派生行，再回落到 target。
-	created []*targetmodels.Target
+	created   []*targetmodels.Target
+	deleted   []uuid.UUID
+	deleteErr error
 }
 
 func (f *fakeTargetLookup) GetByID(id uuid.UUID) (*targetmodels.Target, error) {
@@ -94,6 +96,22 @@ func (f *fakeTargetLookup) GetByName(name string) (*targetmodels.Target, error) 
 
 func (f *fakeTargetLookup) Create(t *targetmodels.Target) error {
 	f.created = append(f.created, t)
+	return nil
+}
+
+func (f *fakeTargetLookup) Delete(id uuid.UUID) error {
+	if f.deleteErr != nil {
+		return f.deleteErr
+	}
+	kept := f.created[:0]
+	for _, t := range f.created {
+		if t.ID != id {
+			kept = append(kept, t)
+		} else {
+			f.deleted = append(f.deleted, id)
+		}
+	}
+	f.created = kept
 	return nil
 }
 
@@ -538,5 +556,58 @@ func TestUpdate_OmittedTargetKeepsAnchorAndStatus(t *testing.T) {
 	}
 	if got.LastTestResult != "pass" {
 		t.Errorf("omitted targetId must not clear the test result; got %q", got.LastTestResult)
+	}
+}
+
+// 删环境时连带清理 hub 派生的那一行目标（名字精确匹配 env-<id>）。
+func TestDelete_ReclaimsDerivedTarget(t *testing.T) {
+	store := newFakeEnvStore()
+	targets := &fakeTargetLookup{}
+	svc := NewEnvironmentService(store, targets, nil)
+
+	env := testEnv()
+	env.ID, env.TargetID = uuid.Nil, uuid.Nil
+	if err := svc.Create(env); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if len(targets.created) != 1 {
+		t.Fatalf("precondition: derived targets = %d", len(targets.created))
+	}
+	if err := svc.Delete(env.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if len(targets.created) != 0 || len(targets.deleted) != 1 || targets.deleted[0] != env.TargetID {
+		t.Errorf("derived target not reclaimed: created=%d deleted=%v", len(targets.created), targets.deleted)
+	}
+}
+
+// 手工登记的目标（名字不是 env-<id>）在环境删除后必须保留——它可能被别的环境引用。
+func TestDelete_KeepsHandRegisteredTarget(t *testing.T) {
+	stored := testEnv() // TargetID 随机，派生名查不到
+	store := newFakeEnvStore(stored)
+	hand := &targetmodels.Target{BaseNoSoftDelete: common.BaseNoSoftDelete{ID: stored.TargetID}, Name: "kind-e2e-01"}
+	targets := &fakeTargetLookup{target: hand}
+	svc := NewEnvironmentService(store, targets, nil)
+
+	if err := svc.Delete(stored.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if len(targets.deleted) != 0 {
+		t.Errorf("hand-registered target must survive env delete; deleted=%v", targets.deleted)
+	}
+}
+
+// 锚点清理失败不能让环境删除失败：环境已经删了，没有可回滚的东西。
+func TestDelete_TargetReclaimFailureDoesNotBlock(t *testing.T) {
+	stored := testEnv()
+	store := newFakeEnvStore(stored)
+	targets := &fakeTargetLookup{target: &targetmodels.Target{Name: derivedTargetName(stored.ID)}, deleteErr: errors.New("db down")}
+	svc := NewEnvironmentService(store, targets, nil)
+
+	if err := svc.Delete(stored.ID); err != nil {
+		t.Fatalf("env delete must not fail on target reclaim error: %v", err)
+	}
+	if len(store.deleted) != 1 {
+		t.Errorf("env was not deleted: %+v", store.deleted)
 	}
 }

@@ -36,6 +36,7 @@ type TargetStore interface {
 	GetByID(id uuid.UUID) (*targetmodels.Target, error)
 	GetByName(name string) (*targetmodels.Target, error)
 	Create(t *targetmodels.Target) error
+	Delete(id uuid.UUID) error
 }
 
 // ConfigOverrideCounter reports config-override rows scoped to an environment, so
@@ -205,7 +206,20 @@ func (s *EnvironmentService) Delete(id uuid.UUID) error {
 			applog.Warnf("environment: deleting env %s will cascade-remove %d environment config(s)", id, n)
 		}
 	}
-	return s.repo.Delete(id)
+	if err := s.repo.Delete(id); err != nil {
+		return err
+	}
+	// hub#117：环境是对接单元，派生目标只是它的内部锚点——环境没了锚点就没有
+	// 存在理由。只清理 hub 自己派生的那一行（名字精确匹配 env-<id>）；手工登记的
+	// 目标可能被别的环境引用，不碰。失败只记日志：环境已经删掉，不能为了锚点回滚它。
+	if s.targetRepo != nil {
+		if t, err := s.targetRepo.GetByName(derivedTargetName(id)); err == nil && t != nil {
+			if err := s.targetRepo.Delete(t.ID); err != nil {
+				applog.Warnf("environment: derived target %s for deleted env %s not reclaimed: %v", t.ID, id, err)
+			}
+		}
+	}
+	return nil
 }
 
 // TestItem is one row of the per-dimension connection checklist (§7.12.5).
