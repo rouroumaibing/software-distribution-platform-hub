@@ -39,7 +39,7 @@ func TestTriggerForbidRejectsSecondRun(t *testing.T) {
 	svc.pipelineRepo = policyPipelineDefStore{policy: pipelinemodels.ConcurrencyForbid}
 
 	pid := uuid.New()
-	req := &models.TriggerRequest{TargetIDs: []uuid.UUID{uuid.New()}, TriggeredBy: "tester"}
+	req := &models.TriggerRequest{EnvironmentIDs: []uuid.UUID{uuid.New()}, TriggeredBy: "tester"}
 	if _, err := svc.Trigger(pid, req); err != nil {
 		t.Fatalf("first trigger under forbid must succeed: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestTriggerForbidFallbackPathRejectsSecondRun(t *testing.T) {
 	svc.pipelineRepo = policyPipelineDefStore{policy: pipelinemodels.ConcurrencyForbid}
 
 	pid := uuid.New()
-	req := &models.TriggerRequest{TargetIDs: []uuid.UUID{uuid.New()}, TriggeredBy: "tester"}
+	req := &models.TriggerRequest{EnvironmentIDs: []uuid.UUID{uuid.New()}, TriggeredBy: "tester"}
 	if _, err := svc.Trigger(pid, req); err != nil {
 		t.Fatalf("first trigger under forbid must succeed: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestTriggerQueueParksAndPromotes(t *testing.T) {
 	svc.runConcurrencyLimit = 1
 
 	pid := uuid.New()
-	req := &models.TriggerRequest{TargetIDs: []uuid.UUID{uuid.New()}, TriggeredBy: "tester"}
+	req := &models.TriggerRequest{EnvironmentIDs: []uuid.UUID{uuid.New()}, TriggeredBy: "tester"}
 	first, err := svc.Trigger(pid, req)
 	if err != nil {
 		t.Fatalf("first trigger: %v", err)

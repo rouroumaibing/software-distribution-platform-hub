@@ -57,16 +57,16 @@ func controlServiceCAS(run *models.PipelineRun) (*PipelineRunService, *casRunSto
 	}
 	store := newFakeDispatchStore()
 	if run != nil {
-		_ = store.Create(&models.DispatchJob{PipelineRunID: run.ID, TargetID: run.TargetID,
+		_ = store.Create(&models.DispatchJob{PipelineRunID: run.ID, EnvironmentID: run.EnvironmentID,
 			Kind: models.DispatchKindApply, ExecKind: models.ExecKindKubernetes,
 			State:   models.DispatchJobCompleted,
 			Payload: []byte(`{"name":"pr","namespace":"sdp-runs","spec":{"pipelineRef":"p","tasks":[{"name":"build","type":"Build"}]}}`)})
 	}
 	return &PipelineRunService{
-		repo:         rs,
-		taskRepo:     taskRunStoreWithTask{},
-		dispatchRepo: store,
-		targetSvc:    fakeTargetStore{status: "online"},
+		repo:            rs,
+		taskRepo:        taskRunStoreWithTask{},
+		dispatchRepo:    store,
+		environmentMeta: anyEnvMeta{},
 	}, rs
 }
 

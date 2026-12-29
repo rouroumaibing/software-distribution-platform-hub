@@ -94,16 +94,15 @@ definitions:
         type: string
       environmentId:
         description: |-
-          EnvironmentID selects the environment (component + target + namespace
-          + credentials, hub#117) this run deploys to. Preferred over TargetID;
-          the namespace is taken from the environment row, so TargetNamespace is
-          ignored when this is set.
+          EnvironmentID selects the environment (component + namespace + access
+          channel + credentials, hub#117) this run deploys to. The namespace is
+          taken from the environment row.
         type: string
       environmentIds:
         description: |-
           EnvironmentIDs fans the trigger out to multiple environments: one
           independent PipelineRun per listed environment. When set, EnvironmentID
-          and TargetID(s) are ignored.
+          is ignored.
         items:
           type: string
         type: array
@@ -120,32 +119,6 @@ definitions:
         description: |-
           RepoURL/RepoRef/RepoPath describe the source checkout for script tasks.
           The hub resolves Ref to a concrete commit SHA at trigger time.
-        type: string
-      targetId:
-        description: |-
-          TargetID overrides target selection. If nil/empty, the hub picks the
-          first online target. Ignored when EnvironmentID(s) or TargetIDs is set.
-
-          Deprecated: targets are being retired (hub#117). Accepted for the
-          compatibility window; new callers send EnvironmentID.
-        type: string
-      targetIds:
-        description: |-
-          TargetIDs fans the trigger out to multiple environments: one independent
-          PipelineRun is created per listed target (each keeps the 1:1 run↔target
-          invariant). Targets only need to EXIST, not be online — the durable
-          dispatch queue delivers each run once its Runner reconnects.
-          When set, TargetID is ignored.
-
-          Deprecated: see TargetID.
-        items:
-          type: string
-        type: array
-      targetNamespace:
-        description: |-
-          TargetNamespace is the K8s namespace the runner creates Jobs in.
-          Defaults to "default" when empty. Ignored when EnvironmentID(s) is set
-          (the environment's own namespace wins).
         type: string
       timeoutSeconds:
         description: |-
@@ -1026,9 +999,8 @@ paths:
       consumes:
       - application/json
       description: Assembles a PipelineRunSpec from the pipeline's current stages/tasks
-        and dispatches it to a target Runner. Set targetIds to fan the same trigger
-        out to multiple environments (one independent run per target); ignored when
-        targetId is set.
+        and dispatches it to the named environment. Set environmentIds to fan the
+        same trigger out to multiple environments (one independent run per environment).
       parameters:
       - description: Pipeline ID (UUID)
         in: path

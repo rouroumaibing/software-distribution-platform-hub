@@ -87,13 +87,13 @@ func TestApplyApprovalPolicy_SeedsAssignee(t *testing.T) {
 	}, "u")
 
 	pa := &models.PipelineApproval{}
-	svc.applyApprovalPolicy(componentID, nil, pa)
+	svc.applyApprovalPolicy(componentID, uuid.Nil, pa)
 	if pa.Assignee != `["alice","bob"]` {
 		t.Fatalf("审批行应播种指派列表，得到 %q", pa.Assignee)
 	}
 	// 无策略组件 → 空（任意审批人）
 	pa2 := &models.PipelineApproval{}
-	svc.applyApprovalPolicy(uuid.New(), nil, pa2)
+	svc.applyApprovalPolicy(uuid.New(), uuid.Nil, pa2)
 	if pa2.Assignee != "" {
 		t.Fatalf("无策略应回退空指派，得到 %q", pa2.Assignee)
 	}
@@ -112,7 +112,7 @@ func TestApplyApprovalPolicy_EnvOverrideNotUsedWithoutBinding(t *testing.T) {
 	}, "u")
 
 	pa := &models.PipelineApproval{}
-	svc.applyApprovalPolicy(componentID, nil, pa)
+	svc.applyApprovalPolicy(componentID, uuid.Nil, pa)
 	if pa.Assignee != "" {
 		t.Fatalf("无环境绑定时环境覆盖行不应生效，得到 %q", pa.Assignee)
 	}
@@ -133,7 +133,7 @@ func TestApplyApprovalPolicy_EnvOverrideWinsWhenBound(t *testing.T) {
 	}, "u")
 
 	pa := &models.PipelineApproval{}
-	svc.applyApprovalPolicy(componentID, &envID, pa)
+	svc.applyApprovalPolicy(componentID, envID, pa)
 	if pa.Assignee != `["env-tier"]` {
 		t.Fatalf("绑定环境时应取环境覆盖档，得到 %q", pa.Assignee)
 	}
@@ -151,7 +151,7 @@ func TestApplyApprovalPolicy_EnvBoundFallsBackToDefault(t *testing.T) {
 	}, "u")
 
 	pa := &models.PipelineApproval{}
-	svc.applyApprovalPolicy(componentID, &envID, pa)
+	svc.applyApprovalPolicy(componentID, envID, pa)
 	if pa.Assignee != `["default-tier"]` {
 		t.Fatalf("环境无覆盖档应回退组件默认档，得到 %q", pa.Assignee)
 	}

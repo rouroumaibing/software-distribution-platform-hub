@@ -28,7 +28,7 @@ func TestBuildSpec_EmptyPipelineIsCoded400(t *testing.T) {
 		map[uuid.UUID][]pipelinemodels.PipelineTaskTemplate{s1: nil},
 	)
 
-	_, err := svc.buildSpec(pid, &models.TriggerRequest{TriggeredBy: "test"}, uuid.Nil, nil)
+	_, err := svc.buildSpec(pid, &models.TriggerRequest{TriggeredBy: "test"}, uuid.Nil, "default", nil)
 	if err == nil {
 		t.Fatal("buildSpec succeeded for a pipeline with no task templates; want coded 400")
 	}
@@ -49,7 +49,7 @@ func TestBuildSpec_EmptyPipelineIsCoded400(t *testing.T) {
 
 func TestBuildSpec_NoStagesIsCoded400(t *testing.T) {
 	svc := newSerialTestSvc(t, nil, nil)
-	_, err := svc.buildSpec(uuid.New(), &models.TriggerRequest{TriggeredBy: "test"}, uuid.Nil, nil)
+	_, err := svc.buildSpec(uuid.New(), &models.TriggerRequest{TriggeredBy: "test"}, uuid.Nil, "default", nil)
 	var ae *common.APIError
 	if !errors.As(err, &ae) || ae.Code != 400 {
 		t.Fatalf("err = %v, want coded 400 for a pipeline with no stages", err)

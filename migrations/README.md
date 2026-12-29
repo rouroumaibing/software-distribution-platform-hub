@@ -20,7 +20,7 @@ AutoMigrate 的特性决定了这条分工：**它只加不删**（不删列、�
 | 集合 | 文件 | 定位 | 能否在 AutoMigrate 建出的库上跑 |
 |---|---|---|---|
 | **引导集合** | `0001`–`0005` | 历史：P0 时代"用 SQL 从零建库"的产物 | ❌ **不能**。会报 `orgs already exists`、`column env_type already exists` 等 |
-| **运维集合** | `0006`–`0030` | 现行：在 AutoMigrate 之后应用的增量变更 | ✅ 可以，且**要求**先 AutoMigrate |
+| **运维集合** | `0006`–`0031` | 现行：在 AutoMigrate 之后应用的增量变更 | ✅ 可以，且**要求**先 AutoMigrate |
 
 实测记录（2026-09-23，PG 16.15）：
 
@@ -50,12 +50,12 @@ AutoMigrate 的特性决定了这条分工：**它只加不删**（不删列、�
 ### Path A —— 全新安装（= pytest 部署用例的实际路径）
 
 ```
-起 Postgres ──► 启动 hub（AutoMigrate 建表）──► psql 0006..0030（全部空操作）
+起 Postgres ──► 启动 hub（AutoMigrate 建表）──► psql 0006..0031（全部空操作）
                                                       └─ 也可跑 cmd/hub/conf/import.sh 灌演示数据
 ```
 
 pytest 部署用例本身**不跑 migrations**：全新库里 AutoMigrate 已经给出正确 schema，
-`0006`–`0030` 只是幂等的收敛脚本。
+`0006`–`0031` 只是幂等的收敛脚本。
 
 ### ~~Path B —— 老库升级~~（已移除）
 
@@ -91,10 +91,11 @@ pytest 部署用例本身**不跑 migrations**：全新库里 AutoMigrate 已经
 bash hack/migration-check.sh      # 需要 docker + go；不依赖本机 psql
 ```
 
-用一次性 Postgres 容器跑 Path A（AutoMigrate → `0006..0030`），并断言：
+用一次性 Postgres 容器跑 Path A（AutoMigrate → `0006..0031`），并断言：
 
 - 全部运维迁移执行成功
 - `targets` 表已无 `agent_version` / `last_heartbeat_at`（hub#102）
+- `targets` 表已删除、全库无 `target_id` 列、`pipeline_runs.environment_id` 为 `NOT NULL`（hub#117 PR-2）
 
 **这是迁移类改动的前置门禁。** `go build` / `go vet` / `go test` / GORM `DryRun`
 **看不到**任何上述缺陷 —— DryRun 只捕获 SQL 文本，不碰 Postgres。

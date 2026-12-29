@@ -411,9 +411,6 @@ func (s *PipelineRunService) refreshRunConfig(run *models.PipelineRun) (*refresh
 	if s.configPinner == nil {
 		return nil, badRequest("config pinning is not enabled on this hub")
 	}
-	if run.EnvironmentID == nil {
-		return nil, badRequest("run is not bound to an environment; there is no environment config to refresh")
-	}
 	componentID := run.PipelineID
 	if s.componentMeta != nil {
 		cid, _, err := s.componentMeta.ResolveComponentOrg(run.PipelineID)
@@ -422,7 +419,7 @@ func (s *PipelineRunService) refreshRunConfig(run *models.PipelineRun) (*refresh
 		}
 		componentID = cid
 	}
-	snapshotID, ok := s.configPinner.LatestConfig(componentID, *run.EnvironmentID)
+	snapshotID, ok := s.configPinner.LatestConfig(componentID, run.EnvironmentID)
 	if !ok {
 		return nil, badRequest("the bound environment has no saved config; save one before retrying with it")
 	}
@@ -436,14 +433,13 @@ func (s *PipelineRunService) refreshRunConfig(run *models.PipelineRun) (*refresh
 	if len(run.Params) > 0 {
 		_ = json.Unmarshal(run.Params, &req.Params)
 	}
-	req.TargetNamespace = run.CRNamespace
-	spec, err := s.buildSpec(run.PipelineID, &req, *run.EnvironmentID, &snapshotID)
+	spec, err := s.buildSpec(run.PipelineID, &req, run.EnvironmentID, run.CRNamespace, &snapshotID)
 	if err != nil {
 		return nil, err
 	}
 	run.ConfigSnapshotID = &snapshotID
 	run.PipelineVersion = p.Version
-	if eff := s.triggerParams(p, *run.EnvironmentID, req.Params); len(eff) > 0 {
+	if eff := s.triggerParams(p, run.EnvironmentID, req.Params); len(eff) > 0 {
 		if b, merr := json.Marshal(eff); merr == nil {
 			run.Params = datatypes.JSON(b)
 		}

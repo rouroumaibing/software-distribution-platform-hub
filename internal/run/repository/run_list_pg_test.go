@@ -98,7 +98,7 @@ func seedRun(t *testing.T, gdb *gorm.DB, seed *runListSeed, plID, compOrgID uuid
 	t.Helper()
 	id := uuid.New()
 	mustInsert(t, gdb, &runmodels.PipelineRun{
-		ID: id, PipelineID: plID, TargetID: uuid.New(), OrgID: &compOrgID,
+		ID: id, PipelineID: plID, EnvironmentID: uuid.New(), OrgID: &compOrgID,
 		CRName: "cr-" + id.String()[:8], CRNamespace: "default",
 		Phase: phase, PipelineVersion: 1,
 		CreatedAt: createdAt,

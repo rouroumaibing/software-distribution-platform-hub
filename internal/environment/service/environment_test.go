@@ -9,7 +9,6 @@ import (
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/environment/models"
-	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
 
 // fakeEnvStore is the DB-free stand-in for EnvironmentStore.
@@ -67,54 +66,6 @@ func (f *fakeEnvStore) Delete(id uuid.UUID) error {
 	return nil
 }
 
-type fakeTargetLookup struct {
-	target *targetmodels.Target
-	err    error
-	// hub#117：Create 派生目标时写入这里；GetByID 先按 id 找派生行，再回落到 target。
-	created   []*targetmodels.Target
-	deleted   []uuid.UUID
-	deleteErr error
-}
-
-func (f *fakeTargetLookup) GetByID(id uuid.UUID) (*targetmodels.Target, error) {
-	for _, t := range f.created {
-		if t.ID == id {
-			return t, nil
-		}
-	}
-	return f.target, f.err
-}
-
-func (f *fakeTargetLookup) GetByName(name string) (*targetmodels.Target, error) {
-	for _, t := range f.created {
-		if t.Name == name {
-			return t, nil
-		}
-	}
-	return nil, common.ErrResourceNotFound
-}
-
-func (f *fakeTargetLookup) Create(t *targetmodels.Target) error {
-	f.created = append(f.created, t)
-	return nil
-}
-
-func (f *fakeTargetLookup) Delete(id uuid.UUID) error {
-	if f.deleteErr != nil {
-		return f.deleteErr
-	}
-	kept := f.created[:0]
-	for _, t := range f.created {
-		if t.ID != id {
-			kept = append(kept, t)
-		} else {
-			f.deleted = append(f.deleted, id)
-		}
-	}
-	f.created = kept
-	return nil
-}
-
 type fakeCounter struct {
 	n     int64
 	err   error
@@ -131,7 +82,6 @@ func testEnv() *models.Environment {
 		ComponentID:  uuid.New(),
 		Key:          "prod",
 		Name:         "prod",
-		TargetID:     uuid.New(),
 		Namespace:    "org-comp-prod",
 		Type:         models.TypeTest,
 		Access:       models.EnvAccessKubeconfig,
@@ -141,7 +91,7 @@ func testEnv() *models.Environment {
 }
 
 func TestTypeValidation_RejectsLooseValues(t *testing.T) {
-	svc := NewEnvironmentService(newFakeEnvStore(), &fakeTargetLookup{}, nil)
+	svc := NewEnvironmentService(newFakeEnvStore(), nil)
 
 	loose := testEnv()
 	loose.Type = "dev"
@@ -151,7 +101,7 @@ func TestTypeValidation_RejectsLooseValues(t *testing.T) {
 
 	stored := testEnv()
 	store := newFakeEnvStore(stored)
-	updateSvc := NewEnvironmentService(store, &fakeTargetLookup{}, nil)
+	updateSvc := NewEnvironmentService(store, nil)
 	next := cloneEnv(stored)
 	next.Type = "dev"
 	if err := updateSvc.Update(stored.ID, next); err == nil {
@@ -160,7 +110,7 @@ func TestTypeValidation_RejectsLooseValues(t *testing.T) {
 }
 
 func TestAccessValidation_RejectsAgentAndUnknown(t *testing.T) {
-	svc := NewEnvironmentService(newFakeEnvStore(), &fakeTargetLookup{}, nil)
+	svc := NewEnvironmentService(newFakeEnvStore(), nil)
 
 	for _, bad := range []string{"agent", "", "carrier-pigeon"} {
 		env := testEnv()
@@ -172,7 +122,7 @@ func TestAccessValidation_RejectsAgentAndUnknown(t *testing.T) {
 
 	stored := testEnv()
 	store := newFakeEnvStore(stored)
-	updateSvc := NewEnvironmentService(store, &fakeTargetLookup{}, nil)
+	updateSvc := NewEnvironmentService(store, nil)
 	next := cloneEnv(stored)
 	next.Access = "agent"
 	if err := updateSvc.Update(stored.ID, next); err == nil {
@@ -186,7 +136,7 @@ func TestDelete_CountsOverridesButNeverBlocks(t *testing.T) {
 	env := testEnv()
 	store := newFakeEnvStore(env)
 	counter := &fakeCounter{n: 3}
-	svc := NewEnvironmentService(store, &fakeTargetLookup{}, counter)
+	svc := NewEnvironmentService(store, counter)
 
 	if err := svc.Delete(env.ID); err != nil {
 		t.Fatalf("Delete: %v", err)
@@ -206,7 +156,7 @@ func TestDelete_CounterFailureStillDeletes(t *testing.T) {
 	env := testEnv()
 	store := newFakeEnvStore(env)
 	counter := &fakeCounter{err: errors.New("count query blew up")}
-	svc := NewEnvironmentService(store, &fakeTargetLookup{}, counter)
+	svc := NewEnvironmentService(store, counter)
 
 	if err := svc.Delete(env.ID); err != nil {
 		t.Fatalf("Delete: %v", err)
@@ -219,7 +169,7 @@ func TestDelete_CounterFailureStillDeletes(t *testing.T) {
 func TestDelete_NilCounterIsSafe(t *testing.T) {
 	env := testEnv()
 	store := newFakeEnvStore(env)
-	svc := NewEnvironmentService(store, &fakeTargetLookup{}, nil)
+	svc := NewEnvironmentService(store, nil)
 
 	if err := svc.Delete(env.ID); err != nil {
 		t.Fatalf("Delete with no counter: %v", err)
@@ -232,7 +182,7 @@ func TestDelete_NilCounterIsSafe(t *testing.T) {
 func TestDelete_StoreFailureSurfaces(t *testing.T) {
 	store := newFakeEnvStore(testEnv())
 	store.deleteErr = errors.New("fk violation")
-	svc := NewEnvironmentService(store, &fakeTargetLookup{}, &fakeCounter{})
+	svc := NewEnvironmentService(store, &fakeCounter{})
 
 	if err := svc.Delete(uuid.New()); err == nil {
 		t.Fatal("a store failure must surface, not be swallowed")
@@ -243,7 +193,7 @@ func TestDelete_StoreFailureSurfaces(t *testing.T) {
 
 func TestCreate_DerivesStatusFromAccess(t *testing.T) {
 	store := newFakeEnvStore()
-	svc := NewEnvironmentService(store, &fakeTargetLookup{}, nil)
+	svc := NewEnvironmentService(store, nil)
 
 	configured := testEnv()
 	configured.ID = uuid.New()
@@ -267,10 +217,8 @@ func TestCreate_DerivesStatusFromAccess(t *testing.T) {
 }
 
 // cloneEnv copies an environment so a test can vary exactly one field while
-// keeping the identity fields (id / target / namespace) the key-field
-// comparison depends on. Building the "next" env with testEnv() instead
-// would randomize TargetID and make *every* update look like a key change —
-// which both false-failed one case and false-passed another.
+// keeping the identity fields (id / namespace) the key-field comparison
+// depends on.
 func cloneEnv(e *models.Environment) *models.Environment {
 	c := *e
 	return &c
@@ -278,7 +226,6 @@ func cloneEnv(e *models.Environment) *models.Environment {
 
 func TestUpdate_KeyFieldChangeDowngradesAndClearsTestResult(t *testing.T) {
 	cases := map[string]func(*models.Environment){
-		"target":       func(e *models.Environment) { e.TargetID = uuid.New() },
 		"namespace":    func(e *models.Environment) { e.Namespace = "other-ns" },
 		"access":       func(e *models.Environment) { e.Access = models.EnvAccessSSH },
 		"kubeCredRef":  func(e *models.Environment) { e.AccessConfig.KubeCredRef = "cred-2" },
@@ -291,7 +238,7 @@ func TestUpdate_KeyFieldChangeDowngradesAndClearsTestResult(t *testing.T) {
 			stored.LastTestAt = &lastTest
 			stored.LastTestResult = `{"status":"verified"}`
 			store := newFakeEnvStore(stored)
-			svc := NewEnvironmentService(store, &fakeTargetLookup{}, nil)
+			svc := NewEnvironmentService(store, nil)
 
 			next := cloneEnv(stored)
 			mutate(next)
@@ -318,7 +265,7 @@ func TestUpdate_NonKeyChangeKeepsVerification(t *testing.T) {
 	stored.LastTestAt = &lastTest
 	stored.LastTestResult = `{"status":"verified"}`
 	store := newFakeEnvStore(stored)
-	svc := NewEnvironmentService(store, &fakeTargetLookup{}, nil)
+	svc := NewEnvironmentService(store, nil)
 
 	next := cloneEnv(stored)
 	next.Name = "renamed" // display-only
@@ -341,12 +288,11 @@ func TestUpdate_PartialPayloadKeepsServerOwnedFields(t *testing.T) {
 	stored.Status = models.EnvStatusVerified
 	stored.LastTestResult = `{"status":"pass"}`
 	store := newFakeEnvStore(stored)
-	svc := NewEnvironmentService(store, &fakeTargetLookup{}, nil)
+	svc := NewEnvironmentService(store, nil)
 
 	partial := &models.Environment{
 		Name:         "renamed",
 		Type:         stored.Type,
-		TargetID:     stored.TargetID,
 		Namespace:    stored.Namespace,
 		Access:       stored.Access,
 		AccessConfig: stored.AccessConfig,
@@ -373,7 +319,7 @@ func TestUpdate_UnknownIDFailsWithoutWrite(t *testing.T) {
 	// full-struct Save would degrade into an INSERT built from the partial
 	// payload, bypassing Create's status derivation.
 	store := newFakeEnvStore()
-	svc := NewEnvironmentService(store, &fakeTargetLookup{}, nil)
+	svc := NewEnvironmentService(store, nil)
 
 	next := testEnv()
 	next.Status = models.EnvStatusVerified
@@ -387,28 +333,8 @@ func TestUpdate_UnknownIDFailsWithoutWrite(t *testing.T) {
 
 // --- connection checklist (§7.12.5) ---------------------------------------
 
-func TestTest_TargetLookupFailureIsToleratedNot500(t *testing.T) {
-	// The checklist evaluates configuration completeness only and never
-	// consumes the target row, so a failed target lookup must not surface as
-	// an error: the report is still produced and persisted.
-	env := testEnv()
-	store := newFakeEnvStore(env)
-	svc := NewEnvironmentService(store, &fakeTargetLookup{err: common.ErrResourceNotFound}, nil)
-
-	report, err := svc.Test(env.ID)
-	if err != nil {
-		t.Fatalf("Test: %v", err)
-	}
-	if report.Status != models.EnvStatusVerified {
-		t.Errorf("report status = %q, want verified", report.Status)
-	}
-	if env.LastTestResult == "" {
-		t.Error("lastTestResult must be persisted even when the target lookup fails")
-	}
-}
-
 func TestTest_MissingEnvironmentReturnsError(t *testing.T) {
-	svc := NewEnvironmentService(newFakeEnvStore(), &fakeTargetLookup{}, nil)
+	svc := NewEnvironmentService(newFakeEnvStore(), nil)
 
 	if _, err := svc.Test(uuid.New()); err == nil {
 		t.Fatal("testing a non-existent environment must return an error")
@@ -452,162 +378,5 @@ func TestKeyFieldChangedIgnoresDisplayFields(t *testing.T) {
 	changed.Namespace = base.Namespace + "-v2"
 	if !keyFieldChanged(base, &changed) {
 		t.Error("a namespace change is a key change")
-	}
-}
-
-// ---- hub#117：环境是对接单元，目标由 hub 派生 ----
-
-// 没有 targetId 的环境在 Create 时由 hub 派生一条目标并回填锚点；派生名绑定环境 id，
-// 接入方式 / envType / 凭据引用随环境的 access 复制，exec 路径对手工登记与派生目标一视同仁。
-func TestCreate_DerivesTargetWhenOmitted(t *testing.T) {
-	store := newFakeEnvStore()
-	targets := &fakeTargetLookup{}
-	svc := NewEnvironmentService(store, targets, nil)
-
-	env := testEnv()
-	env.ID = uuid.Nil
-	env.TargetID = uuid.Nil
-	env.AccessConfig = models.EnvAccessConfig{KubeCredRef: "cred-7"}
-	if err := svc.Create(env); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-
-	if len(targets.created) != 1 {
-		t.Fatalf("derived targets = %d, want 1", len(targets.created))
-	}
-	got := targets.created[0]
-	if got.Name != "env-"+env.ID.String() {
-		t.Errorf("derived name = %q, want env-<envID> (envID=%s)", got.Name, env.ID)
-	}
-	if env.TargetID == uuid.Nil || env.TargetID != got.ID {
-		t.Errorf("env.TargetID = %s, want derived target id %s", env.TargetID, got.ID)
-	}
-	if got.EnvType != targetmodels.EnvTypeKubernetes || got.AccessMode != targetmodels.TargetAccessModeKubeconfig {
-		t.Errorf("kubeconfig env must derive kubernetes/kubeconfig target, got %s/%s", got.EnvType, got.AccessMode)
-	}
-	if got.CredentialRef == nil || *got.CredentialRef != "cred-7" {
-		t.Errorf("derived target must carry the env's kubeCredRef, got %v", got.CredentialRef)
-	}
-	if len(store.created) != 1 || store.created[0].TargetID != got.ID {
-		t.Errorf("env persisted without the derived anchor: %+v", store.created)
-	}
-}
-
-// ssh 环境派生 vm/ssh 目标，凭据引用取 sshSecretRef。
-func TestCreate_DerivedTargetFollowsSSHAccess(t *testing.T) {
-	targets := &fakeTargetLookup{}
-	svc := NewEnvironmentService(newFakeEnvStore(), targets, nil)
-
-	env := testEnv()
-	env.ID = uuid.Nil
-	env.TargetID = uuid.Nil
-	env.Access = models.EnvAccessSSH
-	env.AccessConfig = models.EnvAccessConfig{SSHSecretRef: "ssh-cred-3"}
-	if err := svc.Create(env); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-	got := targets.created[0]
-	if got.EnvType != targetmodels.EnvTypeVM || got.AccessMode != targetmodels.TargetAccessModeSSH {
-		t.Errorf("ssh env must derive vm/ssh target, got %s/%s", got.EnvType, got.AccessMode)
-	}
-	if got.CredentialRef == nil || *got.CredentialRef != "ssh-cred-3" {
-		t.Errorf("derived target must carry the env's sshSecretRef, got %v", got.CredentialRef)
-	}
-}
-
-// 调用方显式指定目标时不派生（向后兼容：手工登记的目标仍可被选用）。
-func TestCreate_KeepsExplicitTarget(t *testing.T) {
-	targets := &fakeTargetLookup{}
-	svc := NewEnvironmentService(newFakeEnvStore(), targets, nil)
-
-	env := testEnv() // TargetID 已随机
-	want := env.TargetID
-	if err := svc.Create(env); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-	if len(targets.created) != 0 {
-		t.Errorf("explicit target must not derive, got %d", len(targets.created))
-	}
-	if env.TargetID != want {
-		t.Errorf("TargetID = %s, want %s", env.TargetID, want)
-	}
-}
-
-// console 的 PUT 不再携带 targetId：缺省必须沿用已锚定的目标，且不得被当成 key 变更
-// 而把已验证环境打回 configured_unverified。
-func TestUpdate_OmittedTargetKeepsAnchorAndStatus(t *testing.T) {
-	stored := testEnv()
-	stored.Status = models.EnvStatusVerified
-	stored.LastTestResult = "pass"
-	store := newFakeEnvStore(stored)
-	svc := NewEnvironmentService(store, &fakeTargetLookup{}, nil)
-
-	next := cloneEnv(stored)
-	next.TargetID = uuid.Nil // console PUT 形态（hub#117）
-	if err := svc.Update(stored.ID, next); err != nil {
-		t.Fatalf("Update: %v", err)
-	}
-	got := store.updated[len(store.updated)-1]
-	if got.TargetID != stored.TargetID {
-		t.Errorf("TargetID = %s, want kept %s", got.TargetID, stored.TargetID)
-	}
-	if got.Status != models.EnvStatusVerified {
-		t.Errorf("omitted targetId must not be a key change; status = %s, want %s", got.Status, models.EnvStatusVerified)
-	}
-	if got.LastTestResult != "pass" {
-		t.Errorf("omitted targetId must not clear the test result; got %q", got.LastTestResult)
-	}
-}
-
-// 删环境时连带清理 hub 派生的那一行目标（名字精确匹配 env-<id>）。
-func TestDelete_ReclaimsDerivedTarget(t *testing.T) {
-	store := newFakeEnvStore()
-	targets := &fakeTargetLookup{}
-	svc := NewEnvironmentService(store, targets, nil)
-
-	env := testEnv()
-	env.ID, env.TargetID = uuid.Nil, uuid.Nil
-	if err := svc.Create(env); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-	if len(targets.created) != 1 {
-		t.Fatalf("precondition: derived targets = %d", len(targets.created))
-	}
-	if err := svc.Delete(env.ID); err != nil {
-		t.Fatalf("Delete: %v", err)
-	}
-	if len(targets.created) != 0 || len(targets.deleted) != 1 || targets.deleted[0] != env.TargetID {
-		t.Errorf("derived target not reclaimed: created=%d deleted=%v", len(targets.created), targets.deleted)
-	}
-}
-
-// 手工登记的目标（名字不是 env-<id>）在环境删除后必须保留——它可能被别的环境引用。
-func TestDelete_KeepsHandRegisteredTarget(t *testing.T) {
-	stored := testEnv() // TargetID 随机，派生名查不到
-	store := newFakeEnvStore(stored)
-	hand := &targetmodels.Target{BaseNoSoftDelete: common.BaseNoSoftDelete{ID: stored.TargetID}, Name: "kind-e2e-01"}
-	targets := &fakeTargetLookup{target: hand}
-	svc := NewEnvironmentService(store, targets, nil)
-
-	if err := svc.Delete(stored.ID); err != nil {
-		t.Fatalf("Delete: %v", err)
-	}
-	if len(targets.deleted) != 0 {
-		t.Errorf("hand-registered target must survive env delete; deleted=%v", targets.deleted)
-	}
-}
-
-// 锚点清理失败不能让环境删除失败：环境已经删了，没有可回滚的东西。
-func TestDelete_TargetReclaimFailureDoesNotBlock(t *testing.T) {
-	stored := testEnv()
-	store := newFakeEnvStore(stored)
-	targets := &fakeTargetLookup{target: &targetmodels.Target{Name: derivedTargetName(stored.ID)}, deleteErr: errors.New("db down")}
-	svc := NewEnvironmentService(store, targets, nil)
-
-	if err := svc.Delete(stored.ID); err != nil {
-		t.Fatalf("env delete must not fail on target reclaim error: %v", err)
-	}
-	if len(store.deleted) != 1 {
-		t.Errorf("env was not deleted: %+v", store.deleted)
 	}
 }

@@ -22,7 +22,7 @@ func dispatchedJob(podRef string) models.DispatchJob {
 	j := models.DispatchJob{
 		ID:            uuid.New(),
 		PipelineRunID: uuid.New(),
-		TargetID:      uuid.New(),
+		EnvironmentID: uuid.New(),
 		State:         models.DispatchJobDispatched,
 		ExecKind:      models.ExecKindKubernetes,
 		ExecPodRef:    podRef,

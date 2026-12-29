@@ -68,19 +68,19 @@ func strBody(s string) io.Reader { return strings.NewReader(s) }
 
 func TestCallback_StatusFrameIdentityOverwritten(t *testing.T) {
 	runID := uuid.New()
-	targetID := uuid.New()
+	envID := uuid.New()
 	sink := &fakeSink{run: &runmodels.PipelineRun{
-		ID: runID, TargetID: targetID, CRName: "pr-hub-owned", CRNamespace: "ns-hub",
+		ID: runID, EnvironmentID: envID, CRName: "pr-hub-owned", CRNamespace: "ns-hub",
 	}}
 	cleaned := 0
 	h := NewCallbackHandler(sink, func(context.Context, uuid.UUID) error { cleaned++; return nil })
 
-	body := `{"kind":"status","status":{"targetID":"spoofed-target","pipelineRunName":"spoofed-cr","pipelineRunNamespace":"spoofed-ns","phase":"Succeeded","message":"done"}}`
+	body := `{"kind":"status","status":{"environmentId":"spoofed-env","pipelineRunName":"spoofed-cr","pipelineRunNamespace":"spoofed-ns","phase":"Succeeded","message":"done"}}`
 	w := postFrame(t, h, runID.String(), runID.String(), body, nil)
 	require.Equal(t, http.StatusNoContent, w.Code)
 	require.Len(t, sink.status, 1)
 	// Identity fields must come from the authenticated run row, not the frame.
-	require.Equal(t, targetID.String(), sink.status[0].TargetID)
+	require.Equal(t, envID.String(), sink.status[0].EnvironmentID)
 	require.Equal(t, "pr-hub-owned", sink.status[0].PipelineRunName)
 	require.Equal(t, "ns-hub", sink.status[0].PipelineRunNamespace)
 	require.Equal(t, 1, cleaned, "terminal frame triggers job cleanup")
@@ -88,7 +88,7 @@ func TestCallback_StatusFrameIdentityOverwritten(t *testing.T) {
 
 func TestCallback_TokenMismatchRejected(t *testing.T) {
 	runID := uuid.New()
-	sink := &fakeSink{run: &runmodels.PipelineRun{ID: runID, TargetID: uuid.New()}}
+	sink := &fakeSink{run: &runmodels.PipelineRun{ID: runID, EnvironmentID: uuid.New()}}
 	h := NewCallbackHandler(sink, nil)
 	body := `{"kind":"status","status":{"phase":"Running"}}`
 	w := postFrame(t, h, runID.String(), uuid.New().String(), body, nil)
@@ -113,7 +113,7 @@ func TestCallback_UnknownRunNotFound(t *testing.T) {
 
 func TestCallback_NonTerminalDoesNotCleanup(t *testing.T) {
 	runID := uuid.New()
-	sink := &fakeSink{run: &runmodels.PipelineRun{ID: runID, TargetID: uuid.New(), CRName: "pr", CRNamespace: "ns"}}
+	sink := &fakeSink{run: &runmodels.PipelineRun{ID: runID, EnvironmentID: uuid.New(), CRName: "pr", CRNamespace: "ns"}}
 	cleaned := 0
 	h := NewCallbackHandler(sink, func(context.Context, uuid.UUID) error { cleaned++; return nil })
 	w := postFrame(t, h, runID.String(), runID.String(), `{"kind":"status","status":{"phase":"Running"}}`, nil)
@@ -122,21 +122,21 @@ func TestCallback_NonTerminalDoesNotCleanup(t *testing.T) {
 	require.Len(t, sink.status, 1)
 }
 
-func TestCallback_LogFrameOverwritesTarget(t *testing.T) {
+func TestCallback_LogFrameOverwritesEnvironment(t *testing.T) {
 	runID := uuid.New()
-	targetID := uuid.New()
-	sink := &fakeSink{run: &runmodels.PipelineRun{ID: runID, TargetID: targetID}}
+	envID := uuid.New()
+	sink := &fakeSink{run: &runmodels.PipelineRun{ID: runID, EnvironmentID: envID}}
 	h := NewCallbackHandler(sink, nil)
-	w := postFrame(t, h, runID.String(), runID.String(), `{"kind":"log","log":{"targetID":"spoofed","pipelineRunName":"spoofed","chunk":"hello"}}`, nil)
+	w := postFrame(t, h, runID.String(), runID.String(), `{"kind":"log","log":{"environmentId":"spoofed","pipelineRunName":"spoofed","chunk":"hello"}}`, nil)
 	require.Equal(t, http.StatusNoContent, w.Code)
 	require.Len(t, sink.logs, 1)
-	require.Equal(t, targetID.String(), sink.logs[0].TargetID)
+	require.Equal(t, envID.String(), sink.logs[0].EnvironmentID)
 	require.Equal(t, "hello", sink.logs[0].Chunk)
 }
 
 func TestCallback_BadKindRejected(t *testing.T) {
 	runID := uuid.New()
-	sink := &fakeSink{run: &runmodels.PipelineRun{ID: runID, TargetID: uuid.New()}}
+	sink := &fakeSink{run: &runmodels.PipelineRun{ID: runID, EnvironmentID: uuid.New()}}
 	h := NewCallbackHandler(sink, nil)
 	w := postFrame(t, h, runID.String(), runID.String(), `{"kind":"meh"}`, nil)
 	require.Equal(t, http.StatusBadRequest, w.Code)
@@ -145,7 +145,7 @@ func TestCallback_BadKindRejected(t *testing.T) {
 func TestCallback_DuplicateSegmentDoneAdvancesOnce(t *testing.T) {
 	runID := uuid.New()
 	dispatchID := uuid.New()
-	sink := &fakeSink{run: &runmodels.PipelineRun{ID: runID, TargetID: uuid.New()}}
+	sink := &fakeSink{run: &runmodels.PipelineRun{ID: runID, EnvironmentID: uuid.New()}}
 	// Two hub replicas each handle a duplicate frame; the shared database CAS
 	// lets only the first one retire the segment and advance the run.
 	won := true

@@ -16,7 +16,6 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	pipelinemodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
-	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
 
 // 覆盖 backlog B-11 的两个子项（全部内存 fake，无需 Postgres / 集群）：
@@ -210,10 +209,10 @@ func timeoutFixture(t *testing.T, timeout int, age time.Duration) (*PipelineRunS
 
 	runs := newFakePipelineRunStore()
 	run := &models.PipelineRun{
-		PipelineID: uuid.New(),
-		TargetID:   uuid.New(),
-		CRName:     "pr-abc",
-		Phase:      runnerapi.PipelineRunWaitingApproval,
+		PipelineID:    uuid.New(),
+		EnvironmentID: uuid.New(),
+		CRName:        "pr-abc",
+		Phase:         runnerapi.PipelineRunWaitingApproval,
 	}
 	run.ID = runID
 	if err := runs.Create(run); err != nil {
@@ -241,7 +240,7 @@ func timeoutFixture(t *testing.T, timeout int, age time.Duration) (*PipelineRunS
 		t.Fatalf("seed apply: %v", err)
 	}
 	if err := dispatch.Create(&models.DispatchJob{
-		PipelineRunID: runID, TargetID: run.TargetID, Kind: models.DispatchKindApply,
+		PipelineRunID: runID, EnvironmentID: run.EnvironmentID, Kind: models.DispatchKindApply,
 		ExecKind: models.ExecKindKubernetes, State: models.DispatchJobCompleted,
 		Payload: datatypes.JSON(raw),
 	}); err != nil {
@@ -253,7 +252,6 @@ func timeoutFixture(t *testing.T, timeout int, age time.Duration) (*PipelineRunS
 		pipelineRepo:     fakePipelineDefStore{version: 1},
 		stageRepo:        stubStageStore{id: stageID},
 		taskTemplateRepo: stubTemplateStore{timeout: timeout, stageID: stageID},
-		targetSvc:        fakeTargetStore{status: targetmodels.TargetStatusOnline},
 		dispatchRepo:     dispatch,
 		approvalRepo:     approvals,
 	}, approvals
@@ -369,7 +367,7 @@ type stubProductionPolicy struct {
 	got  [][]uuid.UUID
 }
 
-func (s *stubProductionPolicy) ProductionTargets(ids []uuid.UUID) ([]uuid.UUID, error) {
+func (s *stubProductionPolicy) ProductionEnvironments(ids []uuid.UUID) ([]uuid.UUID, error) {
 	s.got = append(s.got, ids)
 	if s.err != nil {
 		return nil, s.err
@@ -404,13 +402,23 @@ func (gateTemplateStore) ListByPipelineID(uuid.UUID) (map[uuid.UUID][]pipelinemo
 	return map[uuid.UUID][]pipelinemodels.PipelineTaskTemplate{uuid.Nil: rows}, nil
 }
 
+// prodGuardFixture wires a full service whose environment meta knows one
+// environment bound to the pipeline's component, and returns both.
+func prodGuardFixture(store *fakeDispatchStore) (*PipelineRunService, *EnvironmentBinding) {
+	svc := newFullTestService(store)
+	componentID := uuid.New()
+	env := &EnvironmentBinding{ID: uuid.New(), ComponentID: componentID, Namespace: "ns", Access: "kubeconfig"}
+	svc.componentMeta = fakeComponentMeta{componentID: componentID, orgID: uuid.New()}
+	svc.environmentMeta = multiEnvMeta{envs: map[uuid.UUID]EnvironmentBinding{env.ID: *env}}
+	return svc, env
+}
+
 func TestProductionGuard_RefusesProductionTriggerWithoutApprovalGate(t *testing.T) {
 	store := newFakeDispatchStore()
-	svc := newFullTestService(store)
-	targetID := uuid.New()
-	svc.productionPolicy = &stubProductionPolicy{prod: []uuid.UUID{targetID}}
+	svc, env := prodGuardFixture(store)
+	svc.productionPolicy = &stubProductionPolicy{prod: []uuid.UUID{env.ID}}
 
-	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{TargetID: &targetID})
+	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{EnvironmentID: &env.ID})
 
 	if err == nil {
 		t.Fatalf("a production trigger without an approval gate must be refused")
@@ -436,12 +444,13 @@ func TestProductionGuard_RefusesProductionTriggerWithoutApprovalGate(t *testing.
 
 func TestProductionGuard_RefusesFanoutBeforeCreatingAnyRun(t *testing.T) {
 	store := newFakeDispatchStore()
-	svc := newFullTestService(store)
-	prod, other := uuid.New(), uuid.New()
-	svc.productionPolicy = &stubProductionPolicy{prod: []uuid.UUID{prod}}
+	svc, env := prodGuardFixture(store)
+	other := EnvironmentBinding{ID: uuid.New(), ComponentID: env.ComponentID, Namespace: "ns-b", Access: "kubeconfig"}
+	svc.environmentMeta = multiEnvMeta{envs: map[uuid.UUID]EnvironmentBinding{env.ID: *env, other.ID: other}}
+	svc.productionPolicy = &stubProductionPolicy{prod: []uuid.UUID{env.ID}}
 
-	if _, err := svc.Trigger(uuid.New(), &models.TriggerRequest{TargetIDs: []uuid.UUID{other, prod}}); err == nil {
-		t.Fatalf("one production target in a fan-out must refuse the whole trigger")
+	if _, err := svc.Trigger(uuid.New(), &models.TriggerRequest{EnvironmentIDs: []uuid.UUID{other.ID, env.ID}}); err == nil {
+		t.Fatalf("one production environment in a fan-out must refuse the whole trigger")
 	}
 	if len(store.all()) != 0 {
 		t.Fatalf("a refused fan-out must not leave partial runs/jobs behind")
@@ -450,11 +459,11 @@ func TestProductionGuard_RefusesFanoutBeforeCreatingAnyRun(t *testing.T) {
 
 func TestProductionGuard_AllowsProductionWithApprovalGate(t *testing.T) {
 	store := newFakeDispatchStore()
-	svc := approvalGateService(store)
-	targetID := uuid.New()
-	svc.productionPolicy = &stubProductionPolicy{prod: []uuid.UUID{targetID}}
+	svc, env := prodGuardFixture(store)
+	svc.taskTemplateRepo = gateTemplateStore{}
+	svc.productionPolicy = &stubProductionPolicy{prod: []uuid.UUID{env.ID}}
 
-	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{TargetID: &targetID})
+	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{EnvironmentID: &env.ID})
 	if err != nil {
 		t.Fatalf("a production pipeline WITH an approval gate must be allowed: %v", err)
 	}
@@ -464,27 +473,25 @@ func TestProductionGuard_AllowsProductionWithApprovalGate(t *testing.T) {
 }
 
 func TestProductionGuard_AllowsNonProductionWithoutGate(t *testing.T) {
-	svc := newFullTestService(newFakeDispatchStore())
-	targetID := uuid.New()
-	policy := &stubProductionPolicy{prod: nil} // 该 target 不是生产环境
+	svc, env := prodGuardFixture(newFakeDispatchStore())
+	policy := &stubProductionPolicy{prod: nil} // 该环境不是生产环境
 	svc.productionPolicy = policy
 
-	if _, err := svc.Trigger(uuid.New(), &models.TriggerRequest{TargetID: &targetID}); err != nil {
+	if _, err := svc.Trigger(uuid.New(), &models.TriggerRequest{EnvironmentID: &env.ID}); err != nil {
 		t.Fatalf("non-production triggers are unaffected: %v", err)
 	}
-	if len(policy.got) != 1 || len(policy.got[0]) != 1 || policy.got[0][0] != targetID {
-		t.Fatalf("the policy must be asked about the resolved target, got %v", policy.got)
+	if len(policy.got) != 1 || len(policy.got[0]) != 1 || policy.got[0][0] != env.ID {
+		t.Fatalf("the policy must be asked about the named environment, got %v", policy.got)
 	}
 }
 
 // 策略查询失败 ⇒ 拒绝（fail-closed）。放行一个本该被审批卡住的生产发布，代价远大于
 // 一次"稍后重试触发"。
 func TestProductionGuard_FailsClosedWhenPolicyLookupFails(t *testing.T) {
-	svc := newFullTestService(newFakeDispatchStore())
-	targetID := uuid.New()
+	svc, env := prodGuardFixture(newFakeDispatchStore())
 	svc.productionPolicy = &stubProductionPolicy{err: errors.New("db down")}
 
-	_, err := svc.Trigger(uuid.New(), &models.TriggerRequest{TargetID: &targetID})
+	_, err := svc.Trigger(uuid.New(), &models.TriggerRequest{EnvironmentID: &env.ID})
 	if err == nil {
 		t.Fatalf("a policy lookup failure must refuse the trigger, not allow it")
 	}
@@ -492,22 +499,21 @@ func TestProductionGuard_FailsClosedWhenPolicyLookupFails(t *testing.T) {
 
 // 未装配策略 = 没有平台级生产规则，触发照旧（与鉴权关闭时管理面裸挂同一口径）。
 func TestProductionGuard_NoPolicyWiredAllows(t *testing.T) {
-	svc := newFullTestService(newFakeDispatchStore())
-	targetID := uuid.New()
-	if _, err := svc.Trigger(uuid.New(), &models.TriggerRequest{TargetID: &targetID}); err != nil {
+	svc, env := prodGuardFixture(newFakeDispatchStore())
+	if _, err := svc.Trigger(uuid.New(), &models.TriggerRequest{EnvironmentID: &env.ID}); err != nil {
 		t.Fatalf("without a policy, triggers are unaffected: %v", err)
 	}
 }
 
-func TestProductionGuardTargets(t *testing.T) {
+func TestProductionGuardEnvironments(t *testing.T) {
 	a, b := uuid.New(), uuid.New()
-	if got := productionGuardTargets(a, nil); len(got) != 1 || got[0] != a {
-		t.Fatalf("single-target trigger must yield exactly that target, got %v", got)
+	if got := productionGuardEnvironments(a, nil); len(got) != 1 || got[0] != a {
+		t.Fatalf("single-environment trigger must yield exactly that environment, got %v", got)
 	}
-	if got := productionGuardTargets(a, []uuid.UUID{b}); len(got) != 1 || got[0] != b {
-		t.Fatalf("fan-out wins over the single field (TargetIDs overrides TargetID), got %v", got)
+	if got := productionGuardEnvironments(a, []uuid.UUID{b}); len(got) != 1 || got[0] != b {
+		t.Fatalf("fan-out wins over the single field, got %v", got)
 	}
-	if got := productionGuardTargets(uuid.Nil, nil); got != nil {
-		t.Fatalf("no target resolved = nothing to guard, got %v", got)
+	if got := productionGuardEnvironments(uuid.Nil, nil); got != nil {
+		t.Fatalf("no environment named = nothing to guard, got %v", got)
 	}
 }

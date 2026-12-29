@@ -27,7 +27,7 @@ func TestTaskRunRepository_SaveStatusKeepsHubOwnedRetryCount(t *testing.T) {
 
 	repo := NewTaskRunRepository(gdb)
 	runID := uuid.New()
-	if err := gdb.Create(&models.PipelineRun{ID: runID, CRName: "pr-rc", TargetID: uuid.New()}).Error; err != nil {
+	if err := gdb.Create(&models.PipelineRun{ID: runID, CRName: "pr-rc", EnvironmentID: uuid.New()}).Error; err != nil {
 		t.Fatalf("seed run: %v", err)
 	}
 

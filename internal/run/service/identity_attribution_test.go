@@ -63,9 +63,9 @@ func TestTriggerRequestSubNotClientSettable(t *testing.T) {
 func TestTriggerStampsTriggeredBySub(t *testing.T) {
 	store := newFakeDispatchStore()
 	svc := newFullTestService(store)
-	targetID := uuid.New()
+	envID := uuid.New()
 	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{
-		TargetID:        &targetID,
+		EnvironmentID:   &envID,
 		TriggeredBy:     "curl-direct", // 客户端兜底值
 		TriggeredBySub:  "u-123",       // handler 注入（token sub）
 		TriggeredByName: "Alice",       // handler 注入（preferred_username）
@@ -87,10 +87,10 @@ func TestTriggerIdentityAbsentFallsBackDisplay(t *testing.T) {
 	// 「我发起的」查不到属预期（身份未知），不回落展示名匹配（§3 空身份裁定）。
 	store := newFakeDispatchStore()
 	svc := newFullTestService(store)
-	targetID := uuid.New()
+	envID := uuid.New()
 	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{
-		TargetID:    &targetID,
-		TriggeredBy: "tester",
+		EnvironmentID: &envID,
+		TriggeredBy:   "tester",
 	})
 	if err != nil {
 		t.Fatalf("trigger: %v", err)
@@ -111,7 +111,7 @@ func TestSeedApprovalsInheritsSub(t *testing.T) {
 	}
 	run := &models.PipelineRun{
 		PipelineID:     uuid.New(),
-		TargetID:       uuid.New(),
+		EnvironmentID:  uuid.New(),
 		CRName:         "pr-identity",
 		TriggeredBy:    "cron:nightly",
 		TriggeredBySub: "svc:cron:nightly",

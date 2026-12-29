@@ -157,7 +157,7 @@ func (s *PipelineRunService) taskStates(runID uuid.UUID, spec *runnerapi.Pipelin
 func (s *PipelineRunService) enqueueSegment(run *models.PipelineRun, apply *runnerapi.ApplyPipelineRunPayload, resumeFrom []string) error {
 	next := *apply
 	next.ResumeFrom = append([]string(nil), resumeFrom...)
-	if err := s.enqueueDispatch(run.ID, run.TargetID, &next); err != nil {
+	if err := s.enqueueDispatch(run.ID, run.EnvironmentID, &next); err != nil {
 		return fmt.Errorf("orchestrator: enqueue resume segment for run %s: %w", run.ID, err)
 	}
 	if run.Phase != runnerapi.PipelineRunRunning {

@@ -62,7 +62,7 @@ func sampleExecJob() ExecutableJob {
 	return ExecutableJob{
 		JobID:         uuid.MustParse("11111111-1111-1111-1111-111111111111"),
 		PipelineRunID: uuid.MustParse("22222222-2222-2222-2222-222222222222"),
-		TargetID:      uuid.MustParse("33333333-3333-3333-3333-333333333333"),
+		EnvironmentID: uuid.MustParse("33333333-3333-3333-3333-333333333333"),
 		ExecKind:      runmodels.ExecKindKubernetes,
 		Payload:       []byte(`{"kind":"ApplyPipelineRunPayload"}`),
 		CallbackBase:  "https://www.sdpworkflow.com",

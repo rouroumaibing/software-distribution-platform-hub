@@ -11,37 +11,15 @@ import (
 // definition itself: which environment(s) to run on, the git source/ref to
 // check out, pipeline params, and who triggered it.
 type TriggerRequest struct {
-	// EnvironmentID selects the environment (component + target + namespace
-	// + credentials, hub#117) this run deploys to. Preferred over TargetID;
-	// the namespace is taken from the environment row, so TargetNamespace is
-	// ignored when this is set.
+	// EnvironmentID selects the environment (component + namespace + access
+	// channel + credentials, hub#117) this run deploys to. The namespace is
+	// taken from the environment row.
 	EnvironmentID *uuid.UUID `json:"environmentId,omitempty" swaggertype:"string,format:uuid"`
 
 	// EnvironmentIDs fans the trigger out to multiple environments: one
 	// independent PipelineRun per listed environment. When set, EnvironmentID
-	// and TargetID(s) are ignored.
+	// is ignored.
 	EnvironmentIDs []uuid.UUID `json:"environmentIds,omitempty" swaggertype:"array,string,format:uuid"`
-
-	// TargetID overrides target selection. If nil/empty, the hub picks the
-	// first online target. Ignored when EnvironmentID(s) or TargetIDs is set.
-	//
-	// Deprecated: targets are being retired (hub#117). Accepted for the
-	// compatibility window; new callers send EnvironmentID.
-	TargetID *uuid.UUID `json:"targetId,omitempty" swaggertype:"string,format:uuid"`
-
-	// TargetIDs fans the trigger out to multiple environments: one independent
-	// PipelineRun is created per listed target (each keeps the 1:1 run↔target
-	// invariant). Targets only need to EXIST, not be online — the durable
-	// dispatch queue delivers each run once its Runner reconnects.
-	// When set, TargetID is ignored.
-	//
-	// Deprecated: see TargetID.
-	TargetIDs []uuid.UUID `json:"targetIds,omitempty" swaggertype:"array,string,format:uuid"`
-
-	// TargetNamespace is the K8s namespace the runner creates Jobs in.
-	// Defaults to "default" when empty. Ignored when EnvironmentID(s) is set
-	// (the environment's own namespace wins).
-	TargetNamespace string `json:"targetNamespace,omitempty"`
 
 	// RepoURL/RepoRef/RepoPath describe the source checkout for script tasks.
 	// The hub resolves Ref to a concrete commit SHA at trigger time.

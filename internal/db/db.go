@@ -21,7 +21,6 @@ import (
 	pipelinemodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
 	platformmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/platform/models"
 	runmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
-	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -103,7 +102,6 @@ func Open(cfg Config) (*gorm.DB, error) {
 		&catalogmodels.Service{},
 		&componentmodels.Component{}, &componentmodels.ComponentEnvConfig{}, &componentmodels.ComponentChartValues{},
 		&componentmodels.VariableGroup{}, &componentmodels.ComponentVariableGroupBinding{},
-		&targetmodels.Target{},
 		&environmentmodels.Environment{},
 		&credentialmodels.Credential{},
 		&environmentgroupmodels.EnvironmentGroup{},

@@ -22,7 +22,7 @@ import (
 // control hub-owned rollouts. Kept as an interface so the service stays
 // testable without a live poller (nil = rollout control disabled).
 type RolloutDriver interface {
-	StartRollout(runID, taskRunID, targetID uuid.UUID, namespace string, spec runnerapi.RolloutSpec) error
+	StartRollout(runID, taskRunID, environmentID uuid.UUID, namespace string, spec runnerapi.RolloutSpec) error
 	ControlRollout(taskRunID uuid.UUID, action runnerapi.RolloutAction) error
 	StopRunRollouts(runID uuid.UUID)
 }
@@ -66,11 +66,11 @@ func (c *RolloutCoordinator) Run(ctx context.Context) { c.poller.Run(ctx) }
 
 // StartRollout registers a canary rollout with the poller. spec comes from the
 // trigger-time payload's Release task Canary sub-spec.
-func (c *RolloutCoordinator) StartRollout(runID, taskRunID, targetID uuid.UUID, namespace string, spec runnerapi.RolloutSpec) error {
+func (c *RolloutCoordinator) StartRollout(runID, taskRunID, environmentID uuid.UUID, namespace string, spec runnerapi.RolloutSpec) error {
 	if namespace == "" {
 		namespace = "default"
 	}
-	if err := c.poller.Start(taskRunID, targetID, namespace, spec); err != nil {
+	if err := c.poller.Start(taskRunID, environmentID, namespace, spec); err != nil {
 		return err
 	}
 	c.runTasksMu.Lock()

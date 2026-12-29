@@ -39,7 +39,7 @@ type RefluxSink interface {
 	Get(id uuid.UUID) (*models.PipelineRun, error)
 	// ApplyStatus / RecordLogChunk are the same sinks the gateway WS track
 	// uses — the executor callback is a transport, not a new state machine.
-	ApplyStatus(ctx context.Context, targetID uuid.UUID, payload *runnerapi.StatusUpdatePayload) error
+	ApplyStatus(ctx context.Context, environmentID uuid.UUID, payload *runnerapi.StatusUpdatePayload) error
 	RecordLogChunk(ctx context.Context, targetID uuid.UUID, payload *runnerapi.LogChunkPayload) error
 	// Advance re-enters the hub orchestrator after a segment completes.
 	Advance(ctx context.Context, runID uuid.UUID) error
@@ -123,10 +123,10 @@ func (h *CallbackHandler) Handle(c *gin.Context) {
 		}
 		// Identity is hub-owned: overwrite whatever the container claimed so
 		// the reflux sinks resolve exactly the token's own run row.
-		frame.Status.TargetID = run.TargetID.String()
+		frame.Status.EnvironmentID = run.EnvironmentID.String()
 		frame.Status.PipelineRunName = run.CRName
 		frame.Status.PipelineRunNamespace = run.CRNamespace
-		if err := h.sink.ApplyStatus(c.Request.Context(), run.TargetID, frame.Status); err != nil {
+		if err := h.sink.ApplyStatus(c.Request.Context(), run.EnvironmentID, frame.Status); err != nil {
 			applog.Infof("executor: callback status sink failed for run %s: %v", id, err)
 			c.JSON(http.StatusBadGateway, gin.H{"error": "status apply failed"})
 			return
@@ -143,8 +143,8 @@ func (h *CallbackHandler) Handle(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "log frame requires log payload"})
 			return
 		}
-		frame.Log.TargetID = run.TargetID.String()
-		if err := h.sink.RecordLogChunk(c.Request.Context(), run.TargetID, frame.Log); err != nil {
+		frame.Log.EnvironmentID = run.EnvironmentID.String()
+		if err := h.sink.RecordLogChunk(c.Request.Context(), run.EnvironmentID, frame.Log); err != nil {
 			applog.Infof("executor: callback log sink failed for run %s: %v", id, err)
 			c.JSON(http.StatusBadGateway, gin.H{"error": "log store failed"})
 			return

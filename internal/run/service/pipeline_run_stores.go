@@ -1,7 +1,6 @@
 package service
 
 import (
-	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,14 +11,6 @@ import (
 	pipelinemodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/repository"
-	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
-)
-
-// ErrNoOnlineTarget is returned by Trigger when no reachable online target
-// exists. It is a client-fixable precondition (register/bring a target online),
-// so it maps to 409 Conflict rather than 500 Internal Server Error.
-var ErrNoOnlineTarget = common.DomainError(
-	common.KindTarget, http.StatusConflict, 1, "no online target available to run this pipeline",
 )
 
 // DispatchJobStore is the narrow persistence surface the run service needs for
@@ -52,7 +43,7 @@ type PipelineRunStore interface {
 	Create(*models.PipelineRun) error
 	GetByID(id uuid.UUID) (*models.PipelineRun, error)
 	Update(*models.PipelineRun) error
-	GetByCRNameTarget(crName string, targetID uuid.UUID) (*models.PipelineRun, error)
+	GetByCRNameEnvironment(crName string, environmentID uuid.UUID) (*models.PipelineRun, error)
 	FindByPipelineID(pipelineID uuid.UUID, p common.Pagination) ([]models.PipelineRun, int64, error)
 	// FindAll 的过滤器见 repository.RunFilter（phase / componentID / createdAfter /
 	// triggeredBy 零值 = 不过滤；orgIDs 三态；assignee="me" + subject 走审批谓词）。
@@ -111,12 +102,6 @@ type TaskTemplateStore interface {
 	ListByPipelineID(pipelineID uuid.UUID) (map[uuid.UUID][]pipelinemodels.PipelineTaskTemplate, error)
 	// ListAll backs the P1 global key-scope bridge (runner-auth.md §4).
 	ListAll() ([]pipelinemodels.PipelineTaskTemplate, error)
-}
-
-// TargetStore resolves targets by id / lists online ones.
-type TargetStore interface {
-	Get(id uuid.UUID) (*targetmodels.Target, error)
-	List(p common.Pagination) ([]targetmodels.Target, int64, error)
 }
 
 // LogStore persists streamed log chunks for later retrieval by the G2
@@ -198,18 +183,10 @@ type ComponentMetaStore interface {
 // the namespace, the access channel (kubeconfig | ssh) and the owning
 // component. A missing environment is a caller error, surfaced as ok=false.
 //
-// UniqueByComponentTargetNamespace is the legacy path for triggers that still
-// name a target (deprecated TargetID / TargetIDs): it maps the trigger-time
-// (component, target, namespace) triple to the single matching environment.
-// ok=false = absent or ambiguous — the run row stays environment-less
-// (fail-open; ui-12 §5.1 环境覆盖档的执行前提：run 行反规范化 environment_id).
+// ok=false = the environment does not exist; the trigger path surfaces it
+// as 404 and never creates the run.
 type EnvironmentMetaStore interface {
 	GetEnvironment(id uuid.UUID) (EnvironmentBinding, bool)
-	// TargetOfEnvironment returns the target the environment was created
-	// against. PR-1 bridge (hub#117): run rows still route dispatch and
-	// status by target_id until PR-2 retires the targets table.
-	TargetOfEnvironment(id uuid.UUID) (targetID uuid.UUID, ok bool)
-	UniqueByComponentTargetNamespace(componentID, targetID uuid.UUID, namespace string) (envID uuid.UUID, ok bool)
 }
 
 // EnvironmentBinding is the minimal projection of an environment row the run

@@ -65,7 +65,7 @@ func (s *PipelineRunService) maybeStartRollout(ctx context.Context, run *models.
 		s.unmarkRolloutStarted(tr.ID)
 		return
 	}
-	if err := s.rolloutDriver.StartRollout(run.ID, tr.ID, run.TargetID, run.CRNamespace, *spec); err != nil {
+	if err := s.rolloutDriver.StartRollout(run.ID, tr.ID, run.EnvironmentID, run.CRNamespace, *spec); err != nil {
 		s.unmarkRolloutStarted(tr.ID)
 		applog.Warnf("run: start rollout poller for task %q run %s failed: %v", taskName, run.ID, err)
 		return

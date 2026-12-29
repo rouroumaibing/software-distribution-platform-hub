@@ -25,7 +25,7 @@ type ResultSink interface {
 
 // ClientFactory builds a TargetClient from a target's kubeconfig. Kept as a
 // func so tests can inject a fake without a real cluster.
-type ClientFactory func(targetID uuid.UUID) (TargetClient, error)
+type ClientFactory func(environmentID uuid.UUID) (TargetClient, error)
 
 // Poller owns one Controller per active rollout and ticks them on a single
 // goroutine. The hub starts it only on the master replica (coordGate), so
@@ -66,8 +66,8 @@ func NewPoller(factory ClientFactory, snapshots SnapshotSink, results ResultSink
 
 // Start adds or replaces a rollout under taskRunID. spec comes from the
 // trigger-time payload. Repeated Start is idempotent for the same task.
-func (p *Poller) Start(taskRunID, targetID uuid.UUID, namespace string, spec runnerapi.RolloutSpec) error {
-	client, err := p.factory(targetID)
+func (p *Poller) Start(taskRunID, environmentID uuid.UUID, namespace string, spec runnerapi.RolloutSpec) error {
+	client, err := p.factory(environmentID)
 	if err != nil {
 		return err
 	}

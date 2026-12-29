@@ -121,15 +121,16 @@ func (s *PipelineRunService) UpsertApprovalPolicy(p *models.ApprovalPolicy, subj
 }
 
 // applyApprovalPolicy stamps the policy's assignee list onto a freshly seeded
-// approval row. 两档解析（ui-12 §5.1）：run 已绑定环境且存在**环境覆盖档**时用
-// 覆盖档；否则回退组件默认档。Best-effort: policy store absence/misconfig
-// falls back to "any approver" (空指派) without failing the trigger.
-func (s *PipelineRunService) applyApprovalPolicy(componentID uuid.UUID, environmentID *uuid.UUID, pa *models.PipelineApproval) {
+// approval row. 两档解析（ui-12 §5.1）：存在**环境覆盖档**时用覆盖档；否则回退
+// 组件默认档（environmentID=uuid.Nil 时跳过覆盖档查询）。Best-effort: policy
+// store absence/misconfig falls back to "any approver" (空指派) without
+// failing the trigger.
+func (s *PipelineRunService) applyApprovalPolicy(componentID, environmentID uuid.UUID, pa *models.PipelineApproval) {
 	if s.approvalPolicyStore == nil {
 		return
 	}
-	if environmentID != nil {
-		if policy, err := s.approvalPolicyStore.PolicyFor(componentID, *environmentID); err == nil && policy != nil {
+	if environmentID != uuid.Nil {
+		if policy, err := s.approvalPolicyStore.PolicyFor(componentID, environmentID); err == nil && policy != nil {
 			pa.Assignee = policy.Assignees
 			return
 		}

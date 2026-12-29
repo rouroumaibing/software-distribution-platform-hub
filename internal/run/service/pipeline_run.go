@@ -20,10 +20,9 @@ import (
 	pipelinemodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/repository"
-	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
 
-// defaultTargetNamespace is where a run's task Jobs land when the trigger does
+// defaultTargetNamespace is where a run's task Jobs land when the environment
 // not name one. The platform owns no namespace on the target cluster; `default`
 // always exists, so a target never needs preparing for the platform's sake.
 // Must stay equal to execmode.segmentNS — the executor applies the same
@@ -31,13 +30,11 @@ import (
 const defaultTargetNamespace = "default"
 
 // Trigger assembles a PipelineRunSpec from the pipeline's current stages/tasks
-// and dispatches it. The environment path (hub#117) is primary: EnvironmentID
-// names the environment directly and every run input (namespace, access
-// channel, credentials) is read from that row. EnvironmentIDs fans out to one
-// independent PipelineRun per environment. The target path (TargetID /
-// TargetIDs) is the deprecated compatibility entry and still resolves the
-// environment from (component, target, namespace) so run rows keep carrying
-// environment_id.
+// and dispatches it. The environment (hub#117) is the sole integration unit:
+// EnvironmentID names it directly and every run input (namespace, access
+// channel, credentials) is read from that row; EnvironmentIDs fans out to one
+// independent PipelineRun per environment. A request naming no environment is
+// rejected — there is no implicit "first online target" any more.
 func (s *PipelineRunService) Trigger(pipelineID uuid.UUID, req *models.TriggerRequest) ([]*models.PipelineRun, error) {
 	// §5.1 变更窗口（平台级特性开关）：开启后仅允许窗口内触发。所有来源
 	// （manual/cron/webhook/event）同口径 —— 窗口挡的是"变更时机"，不分渠道。
@@ -52,42 +49,9 @@ func (s *PipelineRunService) Trigger(pipelineID uuid.UUID, req *models.TriggerRe
 	if req.EnvironmentID != nil {
 		return s.triggerByEnvironment(pipelineID, req, *req.EnvironmentID)
 	}
-	if len(req.TargetIDs) > 0 {
-		return s.triggerFanout(pipelineID, req)
-	}
-
-	targetID, err := s.selectTarget(req.TargetID)
-	if err != nil {
-		return nil, err
-	}
-	p, err := s.pipelineRepo.GetByID(pipelineID)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.assertTargetsMatchEnvType(p.EnvType, []uuid.UUID{targetID}); err != nil {
-		return nil, err
-	}
-	ns := req.TargetNamespace
-	if ns == "" {
-		ns = defaultTargetNamespace
-	}
-	envID := s.resolveTriggerEnvironment(pipelineID, targetID, ns)
-	spec, err := s.buildSpec(pipelineID, req, envID, nil)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.enforceProductionApproval(spec, productionGuardTargets(targetID, nil)); err != nil {
-		return nil, err
-	}
-	paramsJSON, err := json.Marshal(s.triggerParams(p, envID, req.Params))
-	if err != nil {
-		return nil, err
-	}
-	run, err := s.createRun(createRunInputs{pipelineID: pipelineID, targetID: targetID, spec: spec, ns: ns, paramsJSON: paramsJSON, version: p.Version, req: req})
-	if err != nil {
-		return nil, err
-	}
-	return []*models.PipelineRun{run}, nil
+	return nil, common.DomainErrorWithReasons(common.KindRun, http.StatusBadRequest, 6,
+		"Environment Required",
+		"trigger must name an environment (environmentId or environmentIds); the retired targetId path no longer selects one implicitly")
 }
 
 // resolveEnvironmentBinding loads the environment a trigger names and checks
@@ -121,10 +85,8 @@ func (s *PipelineRunService) resolveEnvironmentBinding(pipelineID, envID uuid.UU
 }
 
 // triggerByEnvironment creates one run bound to the named environment. The
-// namespace comes from the environment row (req.TargetNamespace is ignored on
-// this path): an environment IS its deployment target + namespace, so letting
-// the request override it would silently deploy somewhere other than where
-// the environment was configured to go.
+// namespace comes from the environment row: an environment IS its deployment
+// destination, so the request cannot override it.
 func (s *PipelineRunService) triggerByEnvironment(pipelineID uuid.UUID, req *models.TriggerRequest, envID uuid.UUID) ([]*models.PipelineRun, error) {
 	env, err := s.resolveEnvironmentBinding(pipelineID, envID)
 	if err != nil {
@@ -137,31 +99,22 @@ func (s *PipelineRunService) triggerByEnvironment(pipelineID uuid.UUID, req *mod
 	if err := s.assertEnvironmentMatchesPipeline(p.EnvType, env); err != nil {
 		return nil, err
 	}
-	// PR-1 keeps run.target_id as the dispatch/status-routing key (PR-2 retires
-	// it). The environment row still carries the target it was created against,
-	// so the run is anchored to that target and the rest of the pipeline —
-	// enqueueDispatch, ApplyStatus lookup by (cr_name, target_id), SDP_TARGET_ID
-	// — works unchanged.
-	targetID, err := s.targetOfEnvironment(env.ID)
-	if err != nil {
-		return nil, err
-	}
 	ns := env.Namespace
 	if ns == "" {
 		ns = defaultTargetNamespace
 	}
-	spec, err := s.buildSpec(pipelineID, req, env.ID, nil)
+	spec, err := s.buildSpec(pipelineID, req, env.ID, ns, nil)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.enforceProductionApproval(spec, productionGuardTargets(targetID, nil)); err != nil {
+	if err := s.enforceProductionApproval(spec, productionGuardEnvironments(env.ID, nil)); err != nil {
 		return nil, err
 	}
 	paramsJSON, err := json.Marshal(s.triggerParams(p, env.ID, req.Params))
 	if err != nil {
 		return nil, err
 	}
-	run, err := s.createRun(createRunInputs{pipelineID: pipelineID, targetID: targetID, envID: &env.ID, spec: spec, ns: ns, paramsJSON: paramsJSON, version: p.Version, req: req})
+	run, err := s.createRun(createRunInputs{pipelineID: pipelineID, environmentID: env.ID, spec: spec, ns: ns, paramsJSON: paramsJSON, version: p.Version, req: req})
 	if err != nil {
 		return nil, err
 	}
@@ -192,31 +145,22 @@ func (s *PipelineRunService) triggerFanoutByEnvironment(pipelineID uuid.UUID, re
 		}
 	}
 	firstEnv := envs[0]
-	firstTarget, err := s.targetOfEnvironment(firstEnv.ID)
+	firstSpec, err := s.buildSpec(pipelineID, req, firstEnv.ID, firstEnv.Namespace, nil)
 	if err != nil {
 		return nil, err
 	}
-	firstSpec, err := s.buildSpec(pipelineID, req, firstEnv.ID, nil)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.enforceProductionApproval(firstSpec, productionGuardTargets(firstTarget, nil)); err != nil {
+	if err := s.enforceProductionApproval(firstSpec, productionGuardEnvironments(firstEnv.ID, nil)); err != nil {
 		return nil, err
 	}
 
 	runs := make([]*models.PipelineRun, 0, len(envs))
 	for _, env := range envs {
-		targetID, err := s.targetOfEnvironment(env.ID)
-		if err != nil {
-			s.abortFanout(runs)
-			return nil, err
-		}
 		ns := env.Namespace
 		if ns == "" {
 			ns = defaultTargetNamespace
 		}
 		// 每个环境各自的 values 覆盖：spec 与 params 必须按环境独立构建。
-		spec, err := s.buildSpec(pipelineID, req, env.ID, nil)
+		spec, err := s.buildSpec(pipelineID, req, env.ID, ns, nil)
 		if err != nil {
 			s.abortFanout(runs)
 			return nil, err
@@ -226,7 +170,7 @@ func (s *PipelineRunService) triggerFanoutByEnvironment(pipelineID uuid.UUID, re
 			s.abortFanout(runs)
 			return nil, err
 		}
-		run, err := s.createRun(createRunInputs{pipelineID: pipelineID, targetID: targetID, envID: &env.ID, spec: spec, ns: ns, paramsJSON: paramsJSON, version: p.Version, req: req})
+		run, err := s.createRun(createRunInputs{pipelineID: pipelineID, environmentID: env.ID, spec: spec, ns: ns, paramsJSON: paramsJSON, version: p.Version, req: req})
 		if err != nil {
 			s.abortFanout(runs)
 			return nil, err
@@ -245,22 +189,6 @@ func (s *PipelineRunService) abortFanout(runs []*models.PipelineRun) {
 			applog.Warnf("run: fanout abort cancel failed for run %s: %v", done.ID, cerr)
 		}
 	}
-}
-
-// targetOfEnvironment returns the target an environment was created against.
-// PR-1 bridge (hub#117): run rows still carry target_id as the dispatch /
-// status-routing key; the environment row is the source of truth for it.
-func (s *PipelineRunService) targetOfEnvironment(envID uuid.UUID) (uuid.UUID, error) {
-	if s.environmentMeta == nil {
-		return uuid.Nil, common.ErrBadRequest.WithError(fmt.Errorf("environment attribution is not wired"))
-	}
-	tid, ok := s.environmentMeta.TargetOfEnvironment(envID)
-	if !ok {
-		return uuid.Nil, common.DomainErrorWithReasons(common.KindRun, http.StatusConflict, 5,
-			"Environment Has No Target",
-			fmt.Sprintf("environment %s is not bound to a deployment target; re-save its access configuration", envID))
-	}
-	return tid, nil
 }
 
 // assertEnvironmentMatchesPipeline rejects a trigger whose environment access
@@ -288,117 +216,6 @@ func (s *PipelineRunService) assertEnvironmentMatchesPipeline(envType string, en
 	return nil
 }
 
-// resolveTriggerEnvironment resolves the environment a (pipeline, target,
-// namespace) trigger binds to, so the trigger-time param resolution can
-// pull that environment's values overrides. Best-effort and identical in
-// order to denormalizeOwnership (component/org first, then the unique
-// environment match); an unresolved environment yields uuid.Nil and the
-// environment tier contributes no params.
-func (s *PipelineRunService) resolveTriggerEnvironment(pipelineID, targetID uuid.UUID, ns string) uuid.UUID {
-	if s.componentMeta == nil || s.environmentMeta == nil {
-		return uuid.Nil
-	}
-	componentID, _, err := s.componentMeta.ResolveComponentOrg(pipelineID)
-	if err != nil || componentID == uuid.Nil {
-		return uuid.Nil
-	}
-	envID, ok := s.environmentMeta.UniqueByComponentTargetNamespace(componentID, targetID, ns)
-	if !ok {
-		return uuid.Nil
-	}
-	return envID
-}
-
-// assertTargetsMatchEnvType rejects a trigger whose targets are not the
-// pipeline's environment kind. The pipeline's scope decides which task
-// fields are meaningful (vm tasks have no image / releaseConfig), so a
-// mismatched target would run a task whose configuration was silently
-// ignored — a 400 with the offending target named beats a confusing failure.
-func (s *PipelineRunService) assertTargetsMatchEnvType(envType string, targetIDs []uuid.UUID) error {
-	// Both columns default to kubernetes at the DB layer; treat an empty
-	// value the same way so pre-column fixtures compare correctly.
-	if envType == "" {
-		envType = pipelinemodels.PipelineEnvTypeKubernetes
-	}
-	for _, tid := range targetIDs {
-		tg, err := s.targetSvc.Get(tid)
-		if err != nil {
-			return fmt.Errorf("target %s not found: %w", tid, err)
-		}
-		tgEnv := tg.EnvType
-		if tgEnv == "" {
-			tgEnv = targetmodels.EnvTypeKubernetes
-		}
-		if tgEnv != envType {
-			return common.DomainErrorWithReasons(common.KindRun, http.StatusBadRequest, 1,
-				"Target Environment Type Mismatch",
-				fmt.Sprintf("流水线作用域为 %s，但目标 %q（%s）是 %s 类型", envType, tg.Name, tid, tgEnv))
-		}
-	}
-	return nil
-}
-
-// triggerFanout creates one independent PipelineRun per target environment.
-// Each environment keeps the 1:1 run↔target invariant, so all existing status
-// / TaskRun logic works unchanged. Targets only need to EXIST (not be
-// online): the durable dispatch queue delivers each run once its Runner
-// reconnects, so a momentarily-offline environment never fails the trigger.
-func (s *PipelineRunService) triggerFanout(pipelineID uuid.UUID, req *models.TriggerRequest) ([]*models.PipelineRun, error) {
-	p, err := s.pipelineRepo.GetByID(pipelineID)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.assertTargetsMatchEnvType(p.EnvType, req.TargetIDs); err != nil {
-		return nil, err
-	}
-
-	ns := req.TargetNamespace
-	if ns == "" {
-		ns = defaultTargetNamespace
-	}
-	// 生产强审批（B-11）：**先**判定再建任何 run —— 拒绝时不能留下半个 fan-out。
-	// 审批语义是流水线级的，用首个 target 的 spec 判定即可（各 target 的 spec
-	// 只在环境参数上不同，不影响审批门禁）。
-	firstSpec, err := s.buildSpec(pipelineID, req, s.resolveTriggerEnvironment(pipelineID, req.TargetIDs[0], ns), nil)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.enforceProductionApproval(firstSpec, productionGuardTargets(uuid.Nil, req.TargetIDs)); err != nil {
-		return nil, err
-	}
-
-	runs := make([]*models.PipelineRun, 0, len(req.TargetIDs))
-	for _, tid := range req.TargetIDs {
-		// 每个 target 绑定各自的环境，values 覆盖随之不同：spec 与 params
-		// 必须按 target 独立构建，不能共用一份。
-		envID := s.resolveTriggerEnvironment(pipelineID, tid, ns)
-		spec, err := s.buildSpec(pipelineID, req, envID, nil)
-		if err != nil {
-			return nil, err
-		}
-		paramsJSON, err := json.Marshal(s.triggerParams(p, envID, req.Params))
-		if err != nil {
-			return nil, err
-		}
-		run, err := s.createRun(createRunInputs{pipelineID: pipelineID, targetID: tid, spec: spec, ns: ns, paramsJSON: paramsJSON, version: p.Version, req: req})
-		if err != nil {
-			// Partial-fanout compensation: every run created before the
-			// failure is cancelled through the normal cancel path — queued /
-			// pending runs retire locally with their dispatch job, runs whose
-			// job already reached a runner receive the cancel command. No
-			// half-batch fan-out is left behind.
-			for _, done := range runs {
-				if cerr := s.CancelRun(context.Background(), done.ID, "system:fanout-abort"); cerr != nil {
-					applog.Warnf("run: fanout abort cancel failed for run %s: %v", done.ID, cerr)
-				}
-			}
-			return nil, err
-		}
-		runs = append(runs, run)
-	}
-	return runs, nil
-}
-
 // firstNonEmpty returns the first non-empty argument ("" when all are empty).
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
@@ -413,32 +230,29 @@ func firstNonEmpty(vals ...string) string {
 // durable execution row. Only a failure to persist the run/row itself is fatal:
 // the executor claims the row on its own cadence, so run creation is decoupled
 // from cluster availability.
-// createRunInputs bundles what the two trigger paths (single target and
-// fan-out) derive per target before a run row can be built. It exists so
+// createRunInputs bundles what the two trigger paths (single environment and
+// fan-out) derive per environment before a run row can be built. It exists so
 // createRun does not take seven positional arguments (#87).
 type createRunInputs struct {
-	pipelineID uuid.UUID
-	targetID   uuid.UUID
-	// envID is set when the trigger named the environment directly (hub#117);
-	// nil = legacy target path, where denormalizeOwnership resolves it.
-	envID      *uuid.UUID
-	spec       *runnerapi.PipelineRunSpec
-	ns         string
-	paramsJSON []byte
-	version    int
-	req        *models.TriggerRequest
+	pipelineID    uuid.UUID
+	environmentID uuid.UUID
+	spec          *runnerapi.PipelineRunSpec
+	ns            string
+	paramsJSON    []byte
+	version       int
+	req           *models.TriggerRequest
 }
 
 func (s *PipelineRunService) createRun(in createRunInputs) (*models.PipelineRun, error) {
-	pipelineID, targetID, spec, ns, paramsJSON, version, req :=
-		in.pipelineID, in.targetID, in.spec, in.ns, in.paramsJSON, in.version, in.req
+	pipelineID, environmentID, spec, ns, paramsJSON, version, req :=
+		in.pipelineID, in.environmentID, in.spec, in.ns, in.paramsJSON, in.version, in.req
 	policy, err := s.concurrencyPolicyOf(pipelineID)
 	if err != nil {
 		return nil, err
 	}
 	run := &models.PipelineRun{
 		PipelineID:      pipelineID,
-		TargetID:        targetID,
+		EnvironmentID:   environmentID,
 		CRName:          fmt.Sprintf("pr-%s", uuid.New().String()[:8]),
 		CRNamespace:     ns,
 		CommitSHA:       req.CommitSHA,
@@ -451,19 +265,11 @@ func (s *PipelineRunService) createRun(in createRunInputs) (*models.PipelineRun,
 		TriggeredBySub: req.TriggeredBySub,
 		TriggerSource:  triggerSourceOf(req),
 	}
-	componentID, orgID, haveMeta := s.denormalizeOwnership(pipelineID, targetID, ns, run)
-	// An environment-named trigger already knows its binding: stamp it instead
-	// of trusting the (component, target, ns) reverse lookup, which is
-	// best-effort and could leave the row environment-less on ambiguity.
-	if in.envID != nil {
-		eid := *in.envID
-		run.EnvironmentID = &eid
-	}
-	// Pin the config version whose overrides fed this run. Resolved after
-	// denormalizeOwnership so the environment binding is already on the row;
-	// an unpinned run (no config document / pinner not wired) is valid.
-	if s.configPinner != nil && haveMeta && run.EnvironmentID != nil {
-		if snapshotID, ok := s.configPinner.PinConfig(componentID, *run.EnvironmentID); ok {
+	componentID, orgID, haveMeta := s.denormalizeOwnership(pipelineID, run)
+	// Pin the config version whose overrides fed this run. An unpinned run
+	// (no config document / pinner not wired) is valid.
+	if s.configPinner != nil && haveMeta {
+		if snapshotID, ok := s.configPinner.PinConfig(componentID, run.EnvironmentID); ok {
 			run.ConfigSnapshotID = &snapshotID
 		}
 	}
@@ -528,7 +334,7 @@ func (s *PipelineRunService) createRun(in createRunInputs) (*models.PipelineRun,
 
 	// Wrap the resolved spec in the dispatch envelope carrying the CR
 	// name/namespace the Runner must use, so the status it streams back
-	// routes to this exact run row (ApplyStatus looks up by CRName+target).
+	// routes to this exact run row (ApplyStatus looks up by CRName+environment).
 	apply := &runnerapi.ApplyPipelineRunPayload{
 		Name:      run.CRName,
 		Namespace: run.CRNamespace,
@@ -540,7 +346,7 @@ func (s *PipelineRunService) createRun(in createRunInputs) (*models.PipelineRun,
 	// decouples run creation from cluster availability: the executor claims the
 	// row on its own cadence (with backoff after a failed launch), and the run
 	// stays Pending rather than failing the trigger.
-	if err := s.enqueueDispatch(run.ID, targetID, apply); err != nil {
+	if err := s.enqueueDispatch(run.ID, run.EnvironmentID, apply); err != nil {
 		msg := "failed to enqueue dispatch: " + err.Error()
 		if cas, ok := s.repo.(phaseCASStore); ok {
 			if _, uerr := cas.TransitionPhase(run.ID,
@@ -659,23 +465,18 @@ func resolveStartPhase(s *PipelineRunService, pipelineID uuid.UUID) (runnerapi.P
 	return phase, nil
 }
 
-// denormalizeOwnership fills run's denormalized ownership columns
-// (ui-12 §5.1 环境覆盖档 / §6.3 配额 org 维度，best-effort): org via
-// pipeline→component, environment by unique (component, target, namespace).
-// Resolution failure/ambiguity leaves columns empty instead of failing the
-// trigger; results are reused by seedApprovals to avoid a second query.
-func (s *PipelineRunService) denormalizeOwnership(pipelineID, targetID uuid.UUID, ns string, run *models.PipelineRun) (componentID, orgID uuid.UUID, haveMeta bool) {
+// denormalizeOwnership fills run's denormalized org column (ui-12 §6.3 配额 org
+// 维度，best-effort) via pipeline→component. Resolution failure leaves the
+// column empty instead of failing the trigger; results are reused by
+// seedApprovals to avoid a second query. The environment binding is already on
+// the row (the trigger named it), so no reverse lookup is needed.
+func (s *PipelineRunService) denormalizeOwnership(pipelineID uuid.UUID, run *models.PipelineRun) (componentID, orgID uuid.UUID, haveMeta bool) {
 	if s.componentMeta != nil {
 		if cid, oid, err := s.componentMeta.ResolveComponentOrg(pipelineID); err != nil {
 			applog.Warnf("run: cannot resolve component/org for pipeline %s: %v", pipelineID, err)
 		} else {
 			componentID, orgID, haveMeta = cid, oid, true
 			run.OrgID = &oid
-		}
-	}
-	if haveMeta && s.environmentMeta != nil {
-		if envID, ok := s.environmentMeta.UniqueByComponentTargetNamespace(componentID, targetID, ns); ok {
-			run.EnvironmentID = &envID
 		}
 	}
 	return componentID, orgID, haveMeta
@@ -685,10 +486,10 @@ func (s *PipelineRunService) denormalizeOwnership(pipelineID, targetID uuid.UUID
 // update for one of our runs. It advances the run's phase and upserts each
 // task's progress. Unknown runs (e.g. from a Runner that restarted) are
 // ignored so a stray message can't create orphan history.
-func (s *PipelineRunService) ApplyStatus(ctx context.Context, targetID uuid.UUID, payload *runnerapi.StatusUpdatePayload) error {
-	run, err := s.repo.GetByCRNameTarget(payload.PipelineRunName, targetID)
+func (s *PipelineRunService) ApplyStatus(ctx context.Context, environmentID uuid.UUID, payload *runnerapi.StatusUpdatePayload) error {
+	run, err := s.repo.GetByCRNameEnvironment(payload.PipelineRunName, environmentID)
 	if err != nil {
-		applog.Infof("run: status for unknown run %s on target %s (ignored): %v", payload.PipelineRunName, targetID, err)
+		applog.Infof("run: status for unknown run %s on environment %s (ignored): %v", payload.PipelineRunName, environmentID, err)
 		return nil
 	}
 
@@ -1010,16 +811,16 @@ func (s *PipelineRunService) ListTasks(runID uuid.UUID) ([]models.TaskRun, error
 }
 
 // RecordLogChunk persists a log chunk streamed from a Runner over
-// MessageLogChunk. It resolves the (target, pipelineRunName) pair to a hub
+// MessageLogChunk. It resolves the (environment, pipelineRunName) pair to a hub
 // PipelineRun (the same lookup ApplyStatus uses), then appends the chunk to
 // that run's task log. Chunks for unknown runs — e.g. a Runner that restarted
 // and replays stale output — are ignored so they can't create orphan log
 // rows. A run-level chunk (no task name) is stored under the RunLevelLogBucket
 // so the console can show init/teardown output that isn't tied to a DAG node.
-func (s *PipelineRunService) RecordLogChunk(ctx context.Context, targetID uuid.UUID, payload *runnerapi.LogChunkPayload) error {
-	run, err := s.repo.GetByCRNameTarget(payload.PipelineRunName, targetID)
+func (s *PipelineRunService) RecordLogChunk(ctx context.Context, environmentID uuid.UUID, payload *runnerapi.LogChunkPayload) error {
+	run, err := s.repo.GetByCRNameEnvironment(payload.PipelineRunName, environmentID)
 	if err != nil {
-		applog.Infof("run: log for unknown run %s on target %s (ignored): %v", payload.PipelineRunName, targetID, err)
+		applog.Infof("run: log for unknown run %s on environment %s (ignored): %v", payload.PipelineRunName, environmentID, err)
 		return nil
 	}
 	taskName := payload.TaskName
@@ -1056,62 +857,19 @@ func (s *PipelineRunService) StreamLogTail(runID uuid.UUID, since time.Time, lim
 	return s.logRepo.ListRunTail(runID, since, limit)
 }
 
-// targetDispatchable reports whether a target may receive dispatch. Liveness
-// is the operator-managed status field: hub-launched exec Jobs connect to the
-// target themselves, so there is no agent channel whose heartbeat could
-// second-guess it at selection time.
-func targetDispatchable(tg *targetmodels.Target) bool {
-	return tg.Status == targetmodels.TargetStatusOnline
-}
-
-// selectTarget resolves the destination target: an explicit targetId must be
-// online; otherwise the first online target is used. Errors if no target is
-// currently online.
-func (s *PipelineRunService) selectTarget(reqTargetID *uuid.UUID) (uuid.UUID, error) {
-	if reqTargetID != nil {
-		tg, err := s.targetSvc.Get(*reqTargetID)
-		if err != nil {
-			return uuid.Nil, err
-		}
-		if tg.Status != targetmodels.TargetStatusOnline {
-			return uuid.Nil, common.DomainErrorWithReasons(
-				common.KindTarget, http.StatusConflict, 2, "target is not online",
-				fmt.Sprintf("target %q is not online", tg.Name),
-			)
-		}
-		return tg.ID, nil
-	}
-	// Walk the online-target list page by page: a fixed first page silently
-	// hid every target beyond page 1 from automatic selection.
-	const page = 100
-	for pageNo := 1; ; pageNo++ {
-		online, total, err := s.targetSvc.List(common.Pagination{Page: pageNo, PageSize: page})
-		if err != nil {
-			return uuid.Nil, err
-		}
-		for _, tg := range online {
-			if targetDispatchable(&tg) {
-				return tg.ID, nil
-			}
-		}
-		if int64(pageNo*page) >= total {
-			break
-		}
-	}
-	return uuid.Nil, ErrNoOnlineTarget
-}
-
 // buildSpec materializes the pipeline's current stages + task templates into
 // a runnerapi.PipelineRunSpec, deriving DependsOn across stages per the
 // platform's DAG convention (every task in a later stage depends on every
 // task in the immediately preceding stage, unless hand-authored).
 // environmentID selects the environment-values tier of the trigger-time
 // param resolution (uuid.Nil = no environment bound, tier contributes nothing).
+// namespace is the environment's namespace and lands on spec.TargetNamespace,
+// which exec's job_builder reads to place task Jobs.
 // configSnapshotID selects which config version's overrides ride on Release
 // tasks as HelmValues: nil = the environment's latest (trigger time — the
 // run being created pins that very version next), non-nil = that pinned
 // version (a rerun reusing its config must deploy the values it launched with).
-func (s *PipelineRunService) buildSpec(pipelineID uuid.UUID, req *models.TriggerRequest, environmentID uuid.UUID, configSnapshotID *uuid.UUID) (*runnerapi.PipelineRunSpec, error) {
+func (s *PipelineRunService) buildSpec(pipelineID uuid.UUID, req *models.TriggerRequest, environmentID uuid.UUID, namespace string, configSnapshotID *uuid.UUID) (*runnerapi.PipelineRunSpec, error) {
 	p, err := s.pipelineRepo.GetByID(pipelineID)
 	if err != nil {
 		return nil, err
@@ -1134,9 +892,10 @@ func (s *PipelineRunService) buildSpec(pipelineID uuid.UUID, req *models.Trigger
 	}
 
 	spec := &runnerapi.PipelineRunSpec{
-		PipelineRef:     p.Name,
-		ProjectID:       p.ComponentID.String(),
-		TargetNamespace: req.TargetNamespace,
+		PipelineRef: p.Name,
+		ProjectID:   p.ComponentID.String(),
+		// 任务 Job 的落脚 ns 取自环境（hub#117）；exec 的 job_builder 以此为准。
+		TargetNamespace: namespace,
 		TriggeredBy:     req.TriggeredBy,
 		// O-39：触发请求可选携带运行级超时，0 = 不限（createRun 落
 		// pipeline_runs.timeout_seconds，SweepRunTimeouts 据此清扫）。
@@ -1310,7 +1069,7 @@ func templateToTaskSpec(tpl *pipelinemodels.PipelineTaskTemplate, params map[str
 // A mint failure, an unresolvable execution kind or a persist failure is fatal:
 // a row without a token or kind would be claimed and then rejected at callback
 // time, parking the run with no actionable signal.
-func (s *PipelineRunService) enqueueDispatch(runID, targetID uuid.UUID, apply *runnerapi.ApplyPipelineRunPayload) error {
+func (s *PipelineRunService) enqueueDispatch(runID, environmentID uuid.UUID, apply *runnerapi.ApplyPipelineRunPayload) error {
 	// runner-auth.md §3：per-run 短时效 token 在入队时铸造（所有 dispatch
 	// 调用方统一过这里），随 payload 固化、经 Job 注入（SDP_RUN_TOKEN）。
 	// 调用方已带 token（resume segment 透传）则不重铸；nil minter = 未接线。
@@ -1327,14 +1086,14 @@ func (s *PipelineRunService) enqueueDispatch(runID, targetID uuid.UUID, apply *r
 	}
 	job := &models.DispatchJob{
 		PipelineRunID: runID,
-		TargetID:      targetID,
+		EnvironmentID: environmentID,
 		Payload:       payload,
 		Kind:          models.DispatchKindApply,
 		// O-41：PendingQueue run 的首个 dispatch job 落 held 态，executor 不领取
 		// 它，直到 SweepQueued 唤醒 run 时释放为 pending。
 		State: s.dispatchStateForRun(runID),
 	}
-	kind, err := s.execKindFor(targetID)
+	kind, err := s.execKindForEnvironment(environmentID)
 	if err != nil {
 		return err
 	}
@@ -1350,25 +1109,24 @@ func (s *PipelineRunService) enqueueDispatch(runID, targetID uuid.UUID, apply *r
 	return nil
 }
 
-// execKindFor resolves the execution row stamp for a target: kubernetes
-// targets run via kubeconfig material, vm targets via ssh material. Any
-// other combination is rejected here, before the row is persisted — the
-// executor would otherwise reject it at launch time and the run would park
-// in Pending with no actionable signal.
-func (s *PipelineRunService) execKindFor(targetID uuid.UUID) (models.ExecKind, error) {
-	tg, err := s.targetSvc.Get(targetID)
+// execKindForEnvironment resolves the execution row stamp for an environment
+// (hub#117): kubeconfig-access environments run via kubeconfig material, ssh
+// environments via ssh material. Any other access channel is rejected here,
+// before the row is persisted — the executor would otherwise reject it at
+// launch time and the run would park in Pending with no actionable signal.
+func (s *PipelineRunService) execKindForEnvironment(environmentID uuid.UUID) (models.ExecKind, error) {
+	env, err := s.resolveEnvironmentBinding(uuid.Nil, environmentID)
 	if err != nil {
 		return "", err
 	}
-	switch {
-	case tg.AccessMode == targetmodels.TargetAccessModeKubeconfig && tg.EnvType == targetmodels.EnvTypeKubernetes:
+	switch env.Access {
+	case "kubeconfig":
 		return models.ExecKindKubernetes, nil
-	case tg.AccessMode == targetmodels.TargetAccessModeSSH && tg.EnvType == targetmodels.EnvTypeVM:
+	case "ssh":
 		return models.ExecKindVM, nil
 	}
 	return "", common.ErrBadRequest.WithError(
-		fmt.Errorf("target %q (access_mode %q, env_type %q) has no execution kind; want kubeconfig+kubernetes or ssh+vm",
-			tg.Name, tg.AccessMode, tg.EnvType))
+		fmt.Errorf("environment %s (access %q) has no execution kind; want kubeconfig or ssh", environmentID, env.Access))
 }
 
 // gated reports whether background sweeps may run on this instance.
@@ -1556,7 +1314,7 @@ func (s *PipelineRunService) Redispatch(ctx context.Context, runID uuid.UUID) (*
 		return nil, fmt.Errorf("redispatch %s: decode stored payload: %w", runID, err)
 	}
 	redispatchApply.RunToken = ""
-	if err := s.enqueueDispatch(runID, last.TargetID, &redispatchApply); err != nil {
+	if err := s.enqueueDispatch(runID, run.EnvironmentID, &redispatchApply); err != nil {
 		return nil, fmt.Errorf("redispatch %s: %w", runID, err)
 	}
 	fresh, ferr := s.dispatchRepo.LatestByRun(runID)

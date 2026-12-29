@@ -10,7 +10,7 @@
 #
 # 验证的路径:
 #   Path A 全新安装（= pytest 部署用例的实际路径）
-#     AutoMigrate ──► migrations/0006..0030（范围随 migrations/ 增长同步）
+#     AutoMigrate ──► migrations/0006..0031（范围随 migrations/ 增长同步）
 #
 #   2026-12-25 更新（hub#102，用户裁定「无 release 版本，不考虑兼容性」）：
 #   原 Path B「老库升级」路径及其两路径收敛断言已整体移除——那是兼容性测试，
@@ -98,7 +98,7 @@ run_automigrate() {
     fi
 }
 
-apply_ops_set() {   # 运维集合 0006..0030（范围随 migrations/ 增长同步）
+apply_ops_set() {   # 运维集合 0006..0031（范围随 migrations/ 增长同步）
     local db="$1" f b
     # 显式 glob + case 过滤而不用 brace 展开：bash 的 {06..29} 不做零填充（得 6..29 →
     # 006*.sql），与 zsh 行为不同，会在 set -u 下直接报 No such file。引导集合 0001..0005
@@ -118,7 +118,7 @@ apply_ops_set() {   # 运维集合 0006..0030（范围随 migrations/ 增长同�
 
 # ---------------------------------------------------------------- Path A
 echo
-echo "[migration-check] ===== Path A: 全新安装（AutoMigrate → 0006..0030）====="
+echo "[migration-check] ===== Path A: 全新安装（AutoMigrate → 0006..0031）====="
 freshdb sdp_patha
 run_automigrate sdp_patha 18071 "$LOGDIR/patha-hub.log"
 T_A="$(docker exec "$CT" psql -t -A -U postgresql -d sdp_patha -c \
@@ -137,6 +137,17 @@ assert_eq() { # $1=期望 $2=实际 $3=说明
 C_AGENT="$(docker exec "$CT" psql -t -A -U postgresql -d sdp_patha -c \
     "select count(*) from information_schema.columns where table_schema='public' and table_name='targets' and column_name in ('agent_version','last_heartbeat_at');")"
 assert_eq '0' "$C_AGENT" 'targets 表已无 agent_version / last_heartbeat_at 两列（hub#102）'
+# hub#117 PR-2：targets 领域整体退役——表不存在、三表无 target_id 列、
+# pipeline_runs.environment_id 已收紧为 NOT NULL。
+T_TARGETS="$(docker exec "$CT" psql -t -A -U postgresql -d sdp_patha -c \
+    "select coalesce(to_regclass('public.targets')::text,'absent');")"
+assert_eq 'absent' "$T_TARGETS" 'targets 表已删除（hub#117 PR-2）'
+C_TID="$(docker exec "$CT" psql -t -A -U postgresql -d sdp_patha -c \
+    "select count(*) from information_schema.columns where table_schema='public' and column_name='target_id';")"
+assert_eq '0' "$C_TID" '全库已无 target_id 列（hub#117 PR-2）'
+C_ENVNN="$(docker exec "$CT" psql -t -A -U postgresql -d sdp_patha -c \
+    "select is_nullable from information_schema.columns where table_schema='public' and table_name='pipeline_runs' and column_name='environment_id';")"
+assert_eq 'NO' "$C_ENVNN" 'pipeline_runs.environment_id 为 NOT NULL（hub#117 PR-2）'
 echo "    Path A 全绿"
 
 echo

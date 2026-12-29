@@ -13,7 +13,6 @@ import (
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
-	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
 
 // fakeDispatchStore is an in-memory DispatchJobStore for offline unit tests.
@@ -193,8 +192,8 @@ func (s *fakeDispatchStore) mustGet(t *testing.T, id uuid.UUID) *models.Dispatch
 
 func newTestService(store DispatchJobStore) *PipelineRunService {
 	return &PipelineRunService{
-		dispatchRepo: store,
-		targetSvc:    fakeTargetStore{status: targetmodels.TargetStatusOnline},
+		dispatchRepo:    store,
+		environmentMeta: anyEnvMeta{},
 	}
 }
 

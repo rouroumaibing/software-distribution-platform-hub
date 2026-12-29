@@ -277,7 +277,7 @@ func (e *Executor) launch(ctx context.Context, job runmodels.DispatchJob) error 
 	ref, err := e.driver.Launch(ctx, ExecutableJob{
 		JobID:         job.ID,
 		PipelineRunID: job.PipelineRunID,
-		TargetID:      job.TargetID,
+		EnvironmentID: job.EnvironmentID,
 		ExecKind:      job.ExecKind,
 		Payload:       json.RawMessage(job.Payload),
 		CallbackBase:  e.cfg.CallbackBase,

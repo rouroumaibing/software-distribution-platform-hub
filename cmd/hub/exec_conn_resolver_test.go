@@ -16,7 +16,6 @@ import (
 	envrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/environment/repository"
 	runmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 	runrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/repository"
-	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
 
 // sqlite tests do not AutoMigrate: the models' ID column carries the PG-only
@@ -42,14 +41,14 @@ func newResolverTestDB(t *testing.T) *gorm.DB {
 			id TEXT PRIMARY KEY,
 			created_at DATETIME, updated_at DATETIME, deleted_at DATETIME,
 			component_id TEXT NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL,
-			target_id TEXT NOT NULL, type TEXT NOT NULL, namespace TEXT NOT NULL,
+			type TEXT NOT NULL, namespace TEXT NOT NULL,
 			access TEXT NOT NULL, group_id TEXT, access_config TEXT,
 			status TEXT NOT NULL, last_test_at DATETIME, last_test_result TEXT
 		)`,
 		`CREATE TABLE pipeline_runs (
 			id TEXT PRIMARY KEY,
 			created_at DATETIME, updated_at DATETIME, deleted_at DATETIME,
-			environment_id TEXT
+			environment_id TEXT NOT NULL
 		)`,
 	} {
 		if err := db.Exec(ddl).Error; err != nil {
@@ -59,18 +58,18 @@ func newResolverTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
-// seedSSHRun inserts an environment carrying one ssh host and a run that
-// points at it, and returns the run's DispatchJob. The environment carries no
-// sshSecretRef, so resolveVM falls back to the target-level credential — the
-// credential-type dispatch under test.
-func seedSSHRun(t *testing.T, db *gorm.DB) runmodels.DispatchJob {
+// seedSSHRun inserts an ssh-access environment carrying one host and the given
+// environment-level secret ref, plus a run pointing at it, and returns the
+// run's DispatchJob.
+func seedSSHRun(t *testing.T, db *gorm.DB, secretRef string) runmodels.DispatchJob {
 	t.Helper()
 	env := &envmodels.Environment{
 		ID: uuid.New(), ComponentID: uuid.New(), Key: "test", Name: "test",
-		TargetID: uuid.New(), Type: "test", Namespace: "default", Access: "ssh",
+		Type: "test", Namespace: "default", Access: "ssh",
 		Status: "ready",
 		AccessConfig: envmodels.EnvAccessConfig{
-			SSHTargets: []envmodels.SSHEntry{{Host: "10.0.0.1", Port: 22, User: "root"}},
+			SSHSecretRef: secretRef,
+			SSHTargets:   []envmodels.SSHEntry{{Host: "10.0.0.1", Port: 22, User: "root"}},
 		},
 	}
 	if err := db.Create(env).Error; err != nil {
@@ -85,11 +84,12 @@ func seedSSHRun(t *testing.T, db *gorm.DB) runmodels.DispatchJob {
 	return runmodels.DispatchJob{PipelineRunID: runID}
 }
 
-// A vm target's connection material must land in the protocol field that
+// A vm environment's connection material must land in the protocol field that
 // matches the credential's declared type. Before this test the resolver wrote
 // every credential into SSHKey, so a password credential produced a PEM the
-// container could never parse and the target stayed "registered but unusable"
-// even though the write-time type check (console#29 / hub#113) had passed.
+// container could never parse and the environment stayed "registered but
+// unusable" even though the write-time type check (console#29 / hub#113) had
+// passed.
 func TestResolveVMPlacesMaterialByCredentialType(t *testing.T) {
 	db := newResolverTestDB(t)
 	credRepo := credrepo.NewCredentialRepository(db)
@@ -116,15 +116,17 @@ func TestResolveVMPlacesMaterialByCredentialType(t *testing.T) {
 	}{
 		{"ssh-key credential populates SSHKey", sshKey, "KEY", "", ""},
 		{"ssh-password credential populates SSHPassword and leaves SSHKey nil", sshPwd, "", "s3cret-pw", ""},
-		{"kubeconfig credential on a vm target is rejected, not coerced", kube, "", "", `has type "kubeconfig"`},
+		{"kubeconfig credential on a vm environment is rejected, not coerced", kube, "", "", `has type "kubeconfig"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			job := seedSSHRun(t, db)
-			ref := tc.credRef
+			job := seedSSHRun(t, db, tc.credRef)
 			r := &execConnResolver{credRepo: credRepo, envRepo: envRepo, runs: runs}
-			tg := &targetmodels.Target{CredentialRef: &ref}
-			conn, err := r.resolveVM(tg, job)
+			env, err := r.envForRun(job.PipelineRunID)
+			if err != nil {
+				t.Fatalf("envForRun: %v", err)
+			}
+			conn, err := r.resolveVM(env, job)
 
 			if tc.wantErrSub != "" {
 				if err == nil {
@@ -161,17 +163,41 @@ func TestResolveVMPlacesMaterialByCredentialType(t *testing.T) {
 	}
 }
 
-// With no credential reference and no environment-level secret the resolver
-// must fail at launch time rather than hand the container an empty material set.
+// With no credential reference at all the resolver must fail at launch time
+// rather than hand the container an empty material set.
 func TestResolveVMFailsWithoutAnyCredential(t *testing.T) {
 	db := newResolverTestDB(t)
-	job := seedSSHRun(t, db)
+	job := seedSSHRun(t, db, "")
 	r := &execConnResolver{envRepo: envrepo.NewEnvironmentRepository(db), runs: runrepo.NewPipelineRunRepository(db)}
-	_, err := r.resolveVM(&targetmodels.Target{}, job)
+	env, err := r.envForRun(job.PipelineRunID)
+	if err != nil {
+		t.Fatalf("envForRun: %v", err)
+	}
+	_, err = r.resolveVM(env, job)
 	if err == nil {
-		t.Fatal("want error for vm target without credential, got nil")
+		t.Fatal("want error for vm environment without credential, got nil")
 	}
 	if !strings.Contains(err.Error(), "no key or password material") {
 		t.Fatalf("error %q does not explain the missing material", err)
+	}
+}
+
+// ResolveConn resolves the environment through the run the job belongs to;
+// a job whose run has no environment row must fail before any credential is
+// touched.
+func TestResolveConnFailsWhenEnvironmentMissing(t *testing.T) {
+	db := newResolverTestDB(t)
+	runID := uuid.New()
+	orphan := uuid.New()
+	if err := db.Exec("INSERT INTO pipeline_runs (id, environment_id) VALUES (?, ?)", runID.String(), orphan.String()).Error; err != nil {
+		t.Fatalf("seed orphan run: %v", err)
+	}
+	r := &execConnResolver{envRepo: envrepo.NewEnvironmentRepository(db), runs: runrepo.NewPipelineRunRepository(db)}
+	_, err := r.ResolveConn(t.Context(), runmodels.DispatchJob{PipelineRunID: runID, ExecKind: runmodels.ExecKindVM})
+	if err == nil {
+		t.Fatal("want error for job whose environment is gone, got nil")
+	}
+	if !strings.Contains(err.Error(), "resolve environment") {
+		t.Fatalf("error %q does not explain the missing environment", err)
 	}
 }

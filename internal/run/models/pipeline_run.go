@@ -15,14 +15,16 @@ import (
 type PipelineRun struct {
 	ID         uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	PipelineID uuid.UUID `gorm:"type:uuid;not null;index" json:"pipelineId"`
-	TargetID   uuid.UUID `gorm:"type:uuid;not null" json:"targetId"`
 
-	// 反规范化归属（ui-12 §5.1 环境覆盖档 / §6.3 配额 org 维度）：触发时按
-	// (component, target, namespace) 三元组解析环境、沿 pipeline→component
-	// 解析 org；解析不到/歧义留空（fail-open——归属是统计与指派精度问题，
-	// 不挡触发）。见 run service 的 EnvironmentMetaStore。
-	OrgID         *uuid.UUID `gorm:"type:uuid;index" json:"orgId,omitempty"`
-	EnvironmentID *uuid.UUID `gorm:"type:uuid;index" json:"environmentId,omitempty"`
+	// EnvironmentID is the environment this run deploys to — the sole
+	// integration anchor since targets retired (hub#117). NOT NULL: a run
+	// always belongs to exactly one environment row.
+	EnvironmentID uuid.UUID `gorm:"type:uuid;not null;index;index:idx_pipeline_runs_cr_env,priority:2" json:"environmentId"`
+
+	// 反规范化归属（ui-12 §5.1 环境覆盖档 / §6.3 配额 org 维度）：触发时沿
+	// pipeline→component 解析 org；解析不到留空（fail-open——归属是统计与
+	// 指派精度问题，不挡触发）。见 run service 的 EnvironmentMetaStore。
+	OrgID *uuid.UUID `gorm:"type:uuid;index" json:"orgId,omitempty"`
 
 	// ConfigSnapshotID pins the component_env_configs version whose overrides
 	// fed this run at trigger time, so the run detail can show exactly which
@@ -32,10 +34,10 @@ type PipelineRun struct {
 	ConfigSnapshotID *uuid.UUID `gorm:"type:uuid;index" json:"configSnapshotId,omitempty"`
 
 	// Bridges this row to the live K8s object: kubectl get pipelinerun
-	// {CRName} -n {CRNamespace} --context {target}.
-	// (cr_name, target_id) 复合索引：GetByCRNameTarget 是每次 runner 状态
-	// 回流（ApplyStatus）的热点查询，无索引时退化为全表扫。
-	CRName      string `gorm:"size:256;not null;index:idx_pipeline_runs_cr_target,priority:1" json:"crName"`
+	// {CRName} -n {CRNamespace} --context {environment}.
+	// (cr_name, environment_id) 复合索引：GetByCRNameEnvironment 是每次 exec
+	// 状态回流（ApplyStatus）的热点查询，无索引时退化为全表扫。
+	CRName      string `gorm:"size:256;not null;index:idx_pipeline_runs_cr_env,priority:1" json:"crName"`
 	CRNamespace string `gorm:"size:128;not null" json:"crNamespace"`
 
 	CommitSHA string         `gorm:"size:64" json:"commitSha,omitempty"`

@@ -89,7 +89,7 @@ func Run(bi BuildInfo) int {
 	// Terminal report is unconditional: even on error the hub must absorb a
 	// final state (its CAS keeps Failed absorbing; reap/timeout owns resched).
 	term := &sdpv1.StatusUpdatePayload{
-		TargetID:             runID, // hub overwrites identity from the token's run
+		EnvironmentID:        runID, // hub overwrites identity from the token's run
 		PipelineRunName:      m.Payload.Name,
 		PipelineRunNamespace: m.Payload.Namespace,
 		Phase:                phase,

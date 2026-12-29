@@ -7,7 +7,10 @@ import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 // so the hub can keep its pipeline_runs / task_runs history rows in sync
 // without the runner shipping raw CRD objects over the wire.
 type StatusUpdatePayload struct {
-	TargetID             string                 `json:"targetID"`
+	// EnvironmentID identifies the environment the run deploys to (hub#117:
+	// environments are the sole integration unit; the retired targetID field
+	// is gone). Hub-owned: the hub overwrites whatever the container claims.
+	EnvironmentID        string                 `json:"environmentId"`
 	PipelineRunName      string                 `json:"pipelineRunName"`
 	PipelineRunNamespace string                 `json:"pipelineRunNamespace"`
 	Phase                PipelineRunPhase       `json:"phase"`
@@ -35,7 +38,7 @@ type StatusUpdatePayload struct {
 // LogChunkPayload is sent Runner -> Hub over MessageLogChunk. Live logs are
 // streamed per chunk rather than archived; the hub stores them for display.
 type LogChunkPayload struct {
-	TargetID        string `json:"targetID"`
+	EnvironmentID   string `json:"environmentId"`
 	PipelineRunName string `json:"pipelineRunName"`
 	TaskName        string `json:"taskName,omitempty"`
 	Stream          string `json:"stream,omitempty"` // "stdout" | "stderr"

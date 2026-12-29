@@ -248,7 +248,7 @@ func streamToChunks(wg *sync.WaitGroup, r io.Reader, stream, task string, p sdpv
 
 func chunkFrame(p sdpv1.ApplyPipelineRunPayload, task, stream string, b []byte) sdpv1.LogChunkPayload {
 	return sdpv1.LogChunkPayload{
-		TargetID:        p.RunID, // hub overwrites identity from the token's run
+		EnvironmentID:   p.RunID, // hub overwrites identity from the token's run
 		PipelineRunName: p.Name,
 		TaskName:        task,
 		Stream:          stream,
@@ -405,7 +405,7 @@ func (s *runSummary) statusFrame(p sdpv1.ApplyPipelineRunPayload, phase sdpv1.Pi
 		})
 	}
 	return &sdpv1.StatusUpdatePayload{
-		TargetID:             p.RunID, // hub overwrites identity from the token's run
+		EnvironmentID:        p.RunID, // hub overwrites identity from the token's run
 		PipelineRunName:      p.Name,
 		PipelineRunNamespace: p.Namespace,
 		Phase:                phase,

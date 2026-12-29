@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
@@ -12,17 +13,17 @@ import (
 )
 
 // hub#117 环境触发路径：EnvironmentID(s) 直接命名环境，run 行以它为锚；
-// namespace 取环境行；run.target_id 仍由环境绑定回填（PR-1 桥接）。
+// namespace 取环境行。PR-2 后 targets 领域已退役，不存在隐式选目标。
 
-func envTriggerFixture(t *testing.T, access, ns string) (*PipelineRunService, *EnvironmentBinding, uuid.UUID) {
+func envTriggerFixture(t *testing.T, access, ns string) (*PipelineRunService, *EnvironmentBinding) {
 	t.Helper()
 	store := newFakeDispatchStore()
 	svc := newFullTestService(store)
-	componentID, targetID := uuid.New(), uuid.New()
+	componentID := uuid.New()
 	env := &EnvironmentBinding{ID: uuid.New(), ComponentID: componentID, Namespace: ns, Access: access}
 	svc.componentMeta = fakeComponentMeta{componentID: componentID, orgID: uuid.New()}
-	svc.environmentMeta = fakeEnvMeta{env: env, targetID: targetID}
-	return svc, env, targetID
+	svc.environmentMeta = multiEnvMeta{envs: map[uuid.UUID]EnvironmentBinding{env.ID: *env}}
+	return svc, env
 }
 
 func apiStatus(t *testing.T, err error) int {
@@ -34,10 +35,9 @@ func apiStatus(t *testing.T, err error) int {
 	return ae.Code
 }
 
-func TestTriggerByEnvironment_StampsEnvironmentAndRoutesByTarget(t *testing.T) {
-	// 环境路径下 run.environment_id 必须 == 入参（不靠三元组反查），
-	// namespace 取环境行，target_id 由环境绑定回填供 dispatch/status 路由。
-	svc, env, targetID := envTriggerFixture(t, "kubeconfig", "team-prod")
+func TestTriggerByEnvironment_StampsEnvironmentAndNamespace(t *testing.T) {
+	// 环境路径下 run.environment_id 必须 == 入参，namespace 取环境行。
+	svc, env := envTriggerFixture(t, "kubeconfig", "team-prod")
 	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{
 		EnvironmentID: &env.ID,
 		TriggeredBy:   "tester",
@@ -49,30 +49,42 @@ func TestTriggerByEnvironment_StampsEnvironmentAndRoutesByTarget(t *testing.T) {
 		t.Fatalf("期望 1 个 run，得到 %d", len(runs))
 	}
 	run := runs[0]
-	if run.EnvironmentID == nil || *run.EnvironmentID != env.ID {
-		t.Fatalf("run.environment_id 应 == 入参环境，得到 %v", run.EnvironmentID)
-	}
-	if run.TargetID != targetID {
-		t.Fatalf("run.target_id 应由环境绑定回填为 %s，得到 %s", targetID, run.TargetID)
+	if run.EnvironmentID != env.ID {
+		t.Fatalf("run.environment_id 应 == 入参环境，得到 %s", run.EnvironmentID)
 	}
 	if run.CRNamespace != "team-prod" {
 		t.Fatalf("run 命名空间应取环境行 team-prod，得到 %q", run.CRNamespace)
 	}
 }
 
-func TestTriggerByEnvironment_RequestNamespaceIsIgnored(t *testing.T) {
-	// 环境即部署目标 + 命名空间：请求体不能把它改到别处。
-	svc, env, _ := envTriggerFixture(t, "kubeconfig", "team-prod")
-	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{
-		EnvironmentID:   &env.ID,
-		TargetNamespace: "somewhere-else",
-		TriggeredBy:     "tester",
-	})
+func TestTriggerByEnvironment_SpecNamespaceFollowsEnvironment(t *testing.T) {
+	// spec.TargetNamespace（exec job_builder 据此放 task Job）必须与环境一致，
+	// 否则 run.CRNamespace 与 task Job 落脚点会分叉（PR-1 遗留：曾回落 default）。
+	svc, env := envTriggerFixture(t, "kubeconfig", "team-prod")
+	store := svc.dispatchRepo.(*fakeDispatchStore)
+	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{EnvironmentID: &env.ID})
 	if err != nil {
 		t.Fatalf("trigger: %v", err)
 	}
-	if runs[0].CRNamespace != "team-prod" {
-		t.Fatalf("请求体 targetNamespace 不应覆盖环境命名空间，得到 %q", runs[0].CRNamespace)
+	var payload []byte
+	for _, j := range store.all() {
+		if j.PipelineRunID == runs[0].ID {
+			payload = j.Payload
+		}
+	}
+	if payload == nil {
+		t.Fatal("期望该 run 有 1 个 dispatch job，得到 0")
+	}
+	var apply struct {
+		Spec struct {
+			TargetNamespace string `json:"targetNamespace"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(payload, &apply); err != nil {
+		t.Fatalf("decode payload: %v", err)
+	}
+	if apply.Spec.TargetNamespace != "team-prod" {
+		t.Fatalf("spec.targetNamespace 应取环境 team-prod，得到 %q", apply.Spec.TargetNamespace)
 	}
 }
 
@@ -80,7 +92,7 @@ func TestTriggerByEnvironment_NotFoundIs404(t *testing.T) {
 	store := newFakeDispatchStore()
 	svc := newFullTestService(store)
 	// fake 没登记任何 env → GetEnvironment ok=false
-	svc.environmentMeta = fakeEnvMeta{}
+	svc.environmentMeta = multiEnvMeta{}
 	missing := uuid.New()
 	_, err := svc.Trigger(uuid.New(), &models.TriggerRequest{EnvironmentID: &missing})
 	if err == nil {
@@ -93,7 +105,7 @@ func TestTriggerByEnvironment_NotFoundIs404(t *testing.T) {
 
 func TestTriggerByEnvironment_ComponentMismatchIs400(t *testing.T) {
 	// 环境属于别的组件 → 400，且不建 run。
-	svc, env, _ := envTriggerFixture(t, "kubeconfig", "team-prod")
+	svc, env := envTriggerFixture(t, "kubeconfig", "team-prod")
 	otherComponent := uuid.New()
 	svc.componentMeta = fakeComponentMeta{componentID: otherComponent, orgID: uuid.New()}
 	_, err := svc.Trigger(uuid.New(), &models.TriggerRequest{EnvironmentID: &env.ID})
@@ -107,7 +119,7 @@ func TestTriggerByEnvironment_ComponentMismatchIs400(t *testing.T) {
 
 func TestTriggerByEnvironment_AccessMismatchIs400(t *testing.T) {
 	// 流水线是 kubernetes 作用域（fakePipelineDefStore 默认），环境是 ssh → 400。
-	svc, env, _ := envTriggerFixture(t, "ssh", "team-prod")
+	svc, env := envTriggerFixture(t, "ssh", "team-prod")
 	_, err := svc.Trigger(uuid.New(), &models.TriggerRequest{EnvironmentID: &env.ID})
 	if err == nil {
 		t.Fatal("接入方式与流水线作用域不匹配应被拒绝")
@@ -117,16 +129,19 @@ func TestTriggerByEnvironment_AccessMismatchIs400(t *testing.T) {
 	}
 }
 
-func TestTriggerByEnvironment_UnboundTargetIs409(t *testing.T) {
-	// 环境没有绑定目标（PR-1 迁移期可能出现）→ 409，提示重新保存对接配置。
-	svc, env, _ := envTriggerFixture(t, "kubeconfig", "team-prod")
-	svc.environmentMeta = fakeEnvMeta{env: env, targetID: uuid.Nil}
-	_, err := svc.Trigger(uuid.New(), &models.TriggerRequest{EnvironmentID: &env.ID})
+func TestTrigger_WithoutEnvironmentIs400(t *testing.T) {
+	// targets 退役后没有「默认选第一个在线目标」：不命名环境就是 400。
+	store := newFakeDispatchStore()
+	svc := newFullTestService(store)
+	_, err := svc.Trigger(uuid.New(), &models.TriggerRequest{})
 	if err == nil {
-		t.Fatal("未绑定目标的环境应报 409")
+		t.Fatal("不命名环境的触发应被拒绝")
 	}
-	if got := apiStatus(t, err); got != http.StatusConflict {
-		t.Fatalf("期望 409，得到 %d", got)
+	if got := apiStatus(t, err); got != http.StatusBadRequest {
+		t.Fatalf("期望 400，得到 %d", got)
+	}
+	if n := len(store.jobs); n != 0 {
+		t.Fatalf("被拒绝的触发不应留下 dispatch job，得到 %d 个", n)
 	}
 }
 
@@ -138,7 +153,6 @@ func TestTriggerFanoutByEnvironment_OneRunPerEnvironment(t *testing.T) {
 	svc.componentMeta = fakeComponentMeta{componentID: componentID, orgID: uuid.New()}
 	e1 := &EnvironmentBinding{ID: uuid.New(), ComponentID: componentID, Namespace: "ns-a", Access: "kubeconfig"}
 	e2 := &EnvironmentBinding{ID: uuid.New(), ComponentID: componentID, Namespace: "ns-b", Access: "kubeconfig"}
-	// fakeEnvMeta 只持有一个 env；这里用 multi fake
 	svc.environmentMeta = multiEnvMeta{envs: map[uuid.UUID]EnvironmentBinding{e1.ID: *e1, e2.ID: *e2}}
 
 	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{
@@ -153,13 +167,19 @@ func TestTriggerFanoutByEnvironment_OneRunPerEnvironment(t *testing.T) {
 	}
 	byEnv := map[uuid.UUID]string{}
 	for _, r := range runs {
-		if r.EnvironmentID == nil {
-			t.Fatal("fanout run 缺 environment_id")
-		}
-		byEnv[*r.EnvironmentID] = r.CRNamespace
+		byEnv[r.EnvironmentID] = r.CRNamespace
 	}
 	if byEnv[e1.ID] != "ns-a" || byEnv[e2.ID] != "ns-b" {
 		t.Fatalf("fanout run 命名空间应各取其环境，得到 %v", byEnv)
+	}
+	jobs := store.all()
+	if len(jobs) != 2 {
+		t.Fatalf("期望 2 个 dispatch job，得到 %d", len(jobs))
+	}
+	for _, j := range jobs {
+		if j.ExecKind != models.ExecKindKubernetes {
+			t.Fatalf("job %s exec kind = %q, want kubernetes", j.ID, j.ExecKind)
+		}
 	}
 }
 
@@ -195,15 +215,4 @@ type multiEnvMeta struct {
 func (m multiEnvMeta) GetEnvironment(id uuid.UUID) (EnvironmentBinding, bool) {
 	e, ok := m.envs[id]
 	return e, ok
-}
-
-func (m multiEnvMeta) TargetOfEnvironment(id uuid.UUID) (uuid.UUID, bool) {
-	if _, ok := m.envs[id]; !ok {
-		return uuid.Nil, false
-	}
-	return id, true // PR-1 桥接：测试只要求路由键非空且稳定
-}
-
-func (m multiEnvMeta) UniqueByComponentTargetNamespace(uuid.UUID, uuid.UUID, string) (uuid.UUID, bool) {
-	return uuid.Nil, false
 }

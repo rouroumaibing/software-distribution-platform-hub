@@ -1,18 +1,16 @@
 package main
 
 // execConnResolver assembles the decrypted, memory-only connection material
-// an execution Job needs to reach its target (RUNNER-INHUB design §3.4.2,
-// ruling 5). It mirrors agentOpPayloadAssembler: resolution happens at launch
-// time, not enqueue time — a dangling credential leaves the row queued and
-// the executor's retry budget eventually retires it as dead.
+// an execution Job needs to reach its environment (RUNNER-INHUB design §3.4.2,
+// ruling 5; hub#117: the environment is the sole integration unit). It mirrors
+// agentOpPayloadAssembler: resolution happens at launch time, not enqueue
+// time — a dangling credential leaves the row queued and the executor's retry
+// budget eventually retires it as dead.
 //
 // Resolution rules:
-//   - kubernetes: target.CredentialRef (kubeconfig credential) wins; a
-//     kubeconfig-access environment (run.EnvironmentID) is the fallback.
+//   - kubernetes: the environment's kubeCredRef names the kubeconfig credential.
 //   - vm: host inventory comes from the environment's sshTargets; the
-//     environment-level sshSecretRef (or the first host's secretRef) backs
-//     them; the target's own CredentialRef covers targets without an
-//     environment row.
+//     environment-level sshSecretRef (or the first host's secretRef) backs them.
 //   - CA: EXEC_CA_FILE (platform CA, sdp-ca) becomes the trust anchor the
 //     container uses for the https callback.
 
@@ -34,21 +32,18 @@ import (
 	envrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/environment/repository"
 	runmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 	runrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/run/repository"
-	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
-	targetsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/service"
 )
 
 type execConnResolver struct {
-	targets   *targetsvc.TargetService
 	envRepo   *envrepo.EnvironmentRepository
 	credRepo  *credrepo.CredentialRepository
 	runs      *runrepo.PipelineRunRepository
 	caContent []byte
 }
 
-func newExecConnResolver(cfg *config.Config, targets *targetsvc.TargetService, envRepo *envrepo.EnvironmentRepository,
+func newExecConnResolver(cfg *config.Config, envRepo *envrepo.EnvironmentRepository,
 	credRepo *credrepo.CredentialRepository, runs *runrepo.PipelineRunRepository) *execConnResolver {
-	r := &execConnResolver{targets: targets, envRepo: envRepo, credRepo: credRepo, runs: runs}
+	r := &execConnResolver{envRepo: envRepo, credRepo: credRepo, runs: runs}
 	if cfg.ExecCAFile != "" {
 		b, err := os.ReadFile(cfg.ExecCAFile)
 		if err != nil {
@@ -67,37 +62,29 @@ func newExecConnResolver(cfg *config.Config, targets *targetsvc.TargetService, e
 	return r
 }
 
-// ResolveConn satisfies executor.ConnResolver.
+// ResolveConn satisfies executor.ConnResolver. The environment is resolved
+// from the run the job belongs to (dispatch_jobs.environment_id mirrors
+// pipeline_runs.environment_id; the run row is the authoritative binding).
 func (r *execConnResolver) ResolveConn(_ context.Context, job runmodels.DispatchJob) (executor.TargetConn, error) {
-	tg, err := r.targets.Get(job.TargetID)
+	env, err := r.envForRun(job.PipelineRunID)
 	if err != nil {
-		return executor.TargetConn{}, fmt.Errorf("resolve target %s: %w", job.TargetID, err)
+		return executor.TargetConn{}, fmt.Errorf("resolve environment: %w", err)
 	}
 	switch job.ExecKind {
 	case runmodels.ExecKindKubernetes:
-		return r.resolveKubernetes(tg, job)
+		return r.resolveKubernetes(env, job)
 	case runmodels.ExecKindVM:
-		return r.resolveVM(tg, job)
+		return r.resolveVM(env, job)
 	default:
 		return executor.TargetConn{}, fmt.Errorf("unknown exec kind %q", job.ExecKind)
 	}
 }
 
-func (r *execConnResolver) resolveKubernetes(tg *targetmodels.Target, job runmodels.DispatchJob) (executor.TargetConn, error) {
+func (r *execConnResolver) resolveKubernetes(env *envmodels.Environment, job runmodels.DispatchJob) (executor.TargetConn, error) {
 	conn := executor.TargetConn{CA: r.caContent}
-	credRef := ""
-	if tg.CredentialRef != nil {
-		credRef = *tg.CredentialRef
-	}
+	credRef := env.AccessConfig.KubeCredRef
 	if credRef == "" {
-		env, err := r.envForRun(job.PipelineRunID)
-		if err != nil {
-			return conn, fmt.Errorf("kubernetes target %s has no credentialRef and no environment fallback: %w", tg.ID, err)
-		}
-		credRef = env.AccessConfig.KubeCredRef
-	}
-	if credRef == "" {
-		return conn, fmt.Errorf("kubernetes target %s: no kubeconfig credential reference", tg.ID)
+		return conn, fmt.Errorf("kubernetes environment %s: no kubeconfig credential reference", env.ID)
 	}
 	plain, _, err := r.credential(credRef)
 	if err != nil {
@@ -107,36 +94,22 @@ func (r *execConnResolver) resolveKubernetes(tg *targetmodels.Target, job runmod
 	return conn, nil
 }
 
-func (r *execConnResolver) resolveVM(tg *targetmodels.Target, job runmodels.DispatchJob) (executor.TargetConn, error) {
+func (r *execConnResolver) resolveVM(env *envmodels.Environment, job runmodels.DispatchJob) (executor.TargetConn, error) {
 	conn := executor.TargetConn{CA: r.caContent}
-	targetCred := ""
-	if tg.CredentialRef != nil {
-		targetCred = *tg.CredentialRef
-	}
-	env, envErr := r.envForRun(job.PipelineRunID)
-	if envErr != nil && targetCred == "" {
-		return conn, fmt.Errorf("vm target %s has no credentialRef and no environment fallback: %w", tg.ID, envErr)
-	}
 
 	var credRef string
 	var hosts []executor.SSHHost
-	if env != nil {
-		for _, e := range env.AccessConfig.SSHTargets {
-			port := e.Port
-			if port == 0 {
-				port = 22
-			}
-			hosts = append(hosts, executor.SSHHost{Host: e.Host, Port: port, User: e.User})
+	for _, e := range env.AccessConfig.SSHTargets {
+		port := e.Port
+		if port == 0 {
+			port = 22
 		}
-		// Per-host secretRef wins over the environment-level sshSecretRef;
-		// single-credential targets keep the target-level ref.
-		credRef = env.AccessConfig.SSHSecretRef
-		if len(env.AccessConfig.SSHTargets) > 0 && env.AccessConfig.SSHTargets[0].SecretRef != "" {
-			credRef = env.AccessConfig.SSHTargets[0].SecretRef
-		}
+		hosts = append(hosts, executor.SSHHost{Host: e.Host, Port: port, User: e.User})
 	}
-	if credRef == "" {
-		credRef = targetCred
+	// Per-host secretRef wins over the environment-level sshSecretRef.
+	credRef = env.AccessConfig.SSHSecretRef
+	if len(env.AccessConfig.SSHTargets) > 0 && env.AccessConfig.SSHTargets[0].SecretRef != "" {
+		credRef = env.AccessConfig.SSHTargets[0].SecretRef
 	}
 	if credRef != "" {
 		plain, credType, err := r.credential(credRef)
@@ -153,17 +126,17 @@ func (r *execConnResolver) resolveVM(tg *targetmodels.Target, job runmodels.Disp
 		case credmodels.CredTypeSSHKey:
 			conn.SSHKey = []byte(plain)
 		default:
-			return conn, fmt.Errorf("vm target %s: credential %s has type %q, want ssh-key or ssh-password", tg.ID, credRef, credType)
+			return conn, fmt.Errorf("vm environment %s: credential %s has type %q, want ssh-key or ssh-password", env.ID, credRef, credType)
 		}
 	}
 	if len(hosts) > 0 {
 		conn.SSHHosts = hosts
 	}
 	if len(conn.SSHHosts) == 0 {
-		return conn, fmt.Errorf("vm target %s: no ssh host inventory resolved", tg.ID)
+		return conn, fmt.Errorf("vm environment %s: no ssh host inventory resolved", env.ID)
 	}
 	if conn.SSHKey == nil && conn.SSHPassword == "" {
-		return conn, fmt.Errorf("vm target %s: no key or password material resolved", tg.ID)
+		return conn, fmt.Errorf("vm environment %s: no key or password material resolved", env.ID)
 	}
 	return conn, nil
 }
@@ -173,10 +146,7 @@ func (r *execConnResolver) envForRun(runID uuid.UUID) (*envmodels.Environment, e
 	if err != nil {
 		return nil, fmt.Errorf("resolve run: %w", err)
 	}
-	if run.EnvironmentID == nil {
-		return nil, fmt.Errorf("run %s has no environment reference", runID)
-	}
-	env, err := r.envRepo.GetByID(*run.EnvironmentID)
+	env, err := r.envRepo.GetByID(run.EnvironmentID)
 	if err != nil {
 		return nil, fmt.Errorf("resolve environment: %w", err)
 	}

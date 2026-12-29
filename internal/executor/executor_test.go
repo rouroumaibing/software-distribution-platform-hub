@@ -131,7 +131,7 @@ func execJob(mut func(*runmodels.DispatchJob)) runmodels.DispatchJob {
 	j := runmodels.DispatchJob{
 		ID:            uuid.New(),
 		PipelineRunID: uuid.New(),
-		TargetID:      uuid.New(),
+		EnvironmentID: uuid.New(),
 		State:         runmodels.DispatchJobPending,
 		ExecKind:      runmodels.ExecKindKubernetes,
 	}

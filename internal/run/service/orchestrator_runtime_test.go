@@ -12,7 +12,6 @@ import (
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
-	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
 
 type statefulTaskStore struct{ rows []models.TaskRun }
@@ -65,14 +64,14 @@ func (s *statefulApprovalStore) ListCenter(string, string, int) ([]models.Pipeli
 
 func orchestratorFixture(t *testing.T, status string) (*PipelineRunService, *fakeDispatchStore, *fakePipelineRunStore, uuid.UUID) {
 	t.Helper()
-	runID, targetID := uuid.New(), uuid.New()
+	runID, envID := uuid.New(), uuid.New()
 	runs := newFakePipelineRunStore()
 	run := &models.PipelineRun{
-		ID:          runID,
-		TargetID:    targetID,
-		CRName:      "pr-orch",
-		CRNamespace: "default",
-		Phase:       runnerapi.PipelineRunWaitingApproval,
+		ID:            runID,
+		EnvironmentID: envID,
+		CRName:        "pr-orch",
+		CRNamespace:   "default",
+		Phase:         runnerapi.PipelineRunWaitingApproval,
 	}
 	require.NoError(t, runs.Create(run))
 
@@ -98,7 +97,7 @@ func orchestratorFixture(t *testing.T, status string) (*PipelineRunService, *fak
 	require.NoError(t, err)
 	dispatch := newFakeDispatchStore()
 	require.NoError(t, dispatch.Create(&models.DispatchJob{
-		PipelineRunID: runID, TargetID: targetID,
+		PipelineRunID: runID, EnvironmentID: envID,
 		Payload: datatypes.JSON(raw), Kind: models.DispatchKindApply,
 		State: models.DispatchJobCompleted,
 	}))
@@ -106,10 +105,9 @@ func orchestratorFixture(t *testing.T, status string) (*PipelineRunService, *fak
 	svc := &PipelineRunService{
 		repo: runs, taskRepo: tasks, approvalRepo: approvals,
 		dispatchRepo: dispatch,
-		targetSvc: fakeTargetStore{targets: []targetmodels.Target{{
-			ID: targetID, EnvType: targetmodels.EnvTypeKubernetes,
-			AccessMode: targetmodels.TargetAccessModeKubeconfig,
-		}}},
+		environmentMeta: multiEnvMeta{envs: map[uuid.UUID]EnvironmentBinding{
+			envID: {ID: envID, Access: "kubeconfig"},
+		}},
 	}
 	return svc, dispatch, runs, runID
 }

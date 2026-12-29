@@ -33,18 +33,18 @@ func asCoded(err error) (int, bool) {
 // dispatch_jobs.id hits zero rows and strands the held row forever.
 func TestCancelRun_Queued_RetiresHeldJob(t *testing.T) {
 	run := &models.PipelineRun{
-		ID:          uuid.New(),
-		TargetID:    uuid.New(),
-		CRName:      "pr-q",
-		CRNamespace: "sdp-runs",
-		Phase:       models.PipelineRunPendingQueue,
+		ID:            uuid.New(),
+		EnvironmentID: uuid.New(),
+		CRName:        "pr-q",
+		CRNamespace:   "sdp-runs",
+		Phase:         models.PipelineRunPendingQueue,
 	}
 	svc, _ := controlServiceCAS(run)
 	store := svc.dispatchRepo.(*fakeDispatchStore)
 	held := &models.DispatchJob{
 		ID:            uuid.New(), // deliberately != run.ID
 		PipelineRunID: run.ID,
-		TargetID:      run.TargetID,
+		EnvironmentID: run.EnvironmentID,
 		Kind:          models.DispatchKindApply,
 		ExecKind:      models.ExecKindKubernetes,
 		State:         models.DispatchJobHeld,
@@ -72,11 +72,11 @@ func TestCancelRun_Queued_RetiresHeldJob(t *testing.T) {
 // surface the lost race, not report success for a run that is not Cancelled.
 func TestCancelRun_LostRace_ReturnsConflict(t *testing.T) {
 	run := &models.PipelineRun{
-		ID:          uuid.New(),
-		TargetID:    uuid.New(),
-		CRName:      "pr-race",
-		CRNamespace: "sdp-runs",
-		Phase:       runnerapi.PipelineRunRunning,
+		ID:            uuid.New(),
+		EnvironmentID: uuid.New(),
+		CRName:        "pr-race",
+		CRNamespace:   "sdp-runs",
+		Phase:         runnerapi.PipelineRunRunning,
 	}
 	svc, rs := controlServiceCAS(run)
 	// RerunTask / CancelRun reload the run before acting, so flipping the
@@ -107,7 +107,7 @@ func TestCancelRun_LostRace_ReturnsConflict(t *testing.T) {
 // the run row stays Failed forever (ApplyStatus drops frames on a terminal
 // run).
 func TestRerunTask_FailedRun_ReopensBeforeEnqueue(t *testing.T) {
-	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-reopen", Phase: runnerapi.PipelineRunFailed}
+	run := &models.PipelineRun{ID: uuid.New(), EnvironmentID: uuid.New(), CRName: "pr-reopen", Phase: runnerapi.PipelineRunFailed}
 	svc, _ := controlServiceCAS(run)
 
 	if err := svc.RerunTask(context.Background(), run.ID, "build", "alice", false); err != nil {
@@ -122,7 +122,7 @@ func TestRerunTask_FailedRun_ReopensBeforeEnqueue(t *testing.T) {
 // A rerun on a run that is no longer Failed must not be treated as a
 // reopen; on a Cancelled run it must not enqueue a resume segment at all.
 func TestRerunTask_CancelledRun_DoesNotReopen(t *testing.T) {
-	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-cas", Phase: runnerapi.PipelineRunCancelled}
+	run := &models.PipelineRun{ID: uuid.New(), EnvironmentID: uuid.New(), CRName: "pr-cas", Phase: runnerapi.PipelineRunCancelled}
 	svc, _ := controlServiceCAS(run)
 
 	_ = svc.RerunTask(context.Background(), run.ID, "build", "alice", false)
@@ -137,7 +137,7 @@ func TestRerunTask_CancelledRun_DoesNotReopen(t *testing.T) {
 
 // Mint failure on a Failed-run rerun surfaces as an error.
 func TestRerunTask_FailedRun_MintFailure(t *testing.T) {
-	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-mint", Phase: runnerapi.PipelineRunFailed}
+	run := &models.PipelineRun{ID: uuid.New(), EnvironmentID: uuid.New(), CRName: "pr-mint", Phase: runnerapi.PipelineRunFailed}
 	svc, _ := controlServiceCAS(run)
 	svc.runTokenMinter = runtoken.NewMinter([]byte{}, 0)
 
@@ -151,7 +151,7 @@ func TestRerunTask_FailedRun_MintFailure(t *testing.T) {
 // phase reopen, no resume segment. Silently falling back to the trigger-time
 // config would report a refresh that never happened.
 func TestRerunTask_UseLatestConfig_WithoutPinner_RejectsAndLeavesRunAlone(t *testing.T) {
-	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-latest", Phase: runnerapi.PipelineRunFailed}
+	run := &models.PipelineRun{ID: uuid.New(), EnvironmentID: uuid.New(), CRName: "pr-latest", Phase: runnerapi.PipelineRunFailed}
 	svc, _ := controlServiceCAS(run)
 
 	err := svc.RerunTask(context.Background(), run.ID, "build", "alice", true)

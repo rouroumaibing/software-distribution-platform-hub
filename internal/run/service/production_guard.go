@@ -12,14 +12,14 @@ import (
 )
 
 // ProductionPolicy is the environment-facing slice the mandatory-approval guard
-// needs: "which of these targets are production environments?".
+// needs: "which of these environments are production?".
 //
 // 抽成窄接口（而不是直接依赖 *environment/repository）与仓内既有手法一致，
 // 也让"拒 / 放"两条分支能脱离 Postgres 单测。
 type ProductionPolicy interface {
-	// ProductionTargets returns the subset of targetIDs that at least one
-	// environment marks type=production.
-	ProductionTargets(targetIDs []uuid.UUID) ([]uuid.UUID, error)
+	// ProductionEnvironments returns the subset of environmentIDs whose
+	// environment row is type=production.
+	ProductionEnvironments(environmentIDs []uuid.UUID) ([]uuid.UUID, error)
 }
 
 // The production-approval guard (B-11) reads s.productionPolicy, wired via
@@ -35,26 +35,26 @@ type ProductionPolicy interface {
 //
 // 判定分两层：
 //   - 纯逻辑 `HasApprovalGate`（无 DB、可单测）决定"这份定义有没有卡点"；
-//   - 窄接口查"这些 target 里哪些是生产"。
+//   - 窄接口查"这些环境里哪些是生产"。
 //
 // **失败即拒绝**（fail-closed）：策略查询报错时不放行。这里选保守方向，是因为
 // 放行一个本该被审批卡住的**生产**发布，代价远大于一次"稍后重试触发"。
-func (s *PipelineRunService) enforceProductionApproval(spec *runnerapi.PipelineRunSpec, targetIDs []uuid.UUID) error {
-	if s.productionPolicy == nil || len(targetIDs) == 0 {
+func (s *PipelineRunService) enforceProductionApproval(spec *runnerapi.PipelineRunSpec, environmentIDs []uuid.UUID) error {
+	if s.productionPolicy == nil || len(environmentIDs) == 0 {
 		return nil
 	}
 	if HasApprovalGate(spec.Tasks) {
 		return nil
 	}
-	prodTargets, err := s.productionPolicy.ProductionTargets(targetIDs)
+	prodEnvs, err := s.productionPolicy.ProductionEnvironments(environmentIDs)
 	if err != nil {
 		return fmt.Errorf("cannot evaluate the production approval policy (refusing to trigger): %w", err)
 	}
-	if len(prodTargets) == 0 {
+	if len(prodEnvs) == 0 {
 		return nil
 	}
-	names := make([]string, 0, len(prodTargets))
-	for _, id := range prodTargets {
+	names := make([]string, 0, len(prodEnvs))
+	for _, id := range prodEnvs {
 		names = append(names, id.String())
 	}
 	return common.DomainErrorWithReasons(common.KindPipeline, http.StatusConflict, 5,
@@ -62,8 +62,8 @@ func (s *PipelineRunService) enforceProductionApproval(spec *runnerapi.PipelineR
 		fmt.Sprintf("目标环境 %s 属于生产环境（type=production），流水线必须包含至少一个人工审核阶段", fmt.Sprint(names)))
 }
 
-// productionGuardTargets 收敛两种触发形态的 target 集合，让守卫只有一处调用点。
-func productionGuardTargets(single uuid.UUID, many []uuid.UUID) []uuid.UUID {
+// productionGuardEnvironments 收敛两种触发形态的环境集合，让守卫只有一处调用点。
+func productionGuardEnvironments(single uuid.UUID, many []uuid.UUID) []uuid.UUID {
 	if len(many) > 0 {
 		return many
 	}

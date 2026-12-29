@@ -211,11 +211,12 @@ func (r *PipelineRunRepository) FacetComponents(f RunFilter) ([]ComponentFacet, 
 	return rows, err
 }
 
-// GetByCRNameTarget finds a run by its in-cluster CR name + owning target,
-// used when a Runner reports status back over the gateway.
-func (r *PipelineRunRepository) GetByCRNameTarget(crName string, targetID uuid.UUID) (*models.PipelineRun, error) {
+// GetByCRNameEnvironment finds a run by its in-cluster CR name + owning
+// environment (hub#117), used when exec reports status back over the gateway.
+// Backed by idx_pipeline_runs_cr_env (cr_name, environment_id).
+func (r *PipelineRunRepository) GetByCRNameEnvironment(crName string, environmentID uuid.UUID) (*models.PipelineRun, error) {
 	var run models.PipelineRun
-	if err := r.DB.First(&run, "cr_name = ? AND target_id = ?", crName, targetID).Error; err != nil {
+	if err := r.DB.First(&run, "cr_name = ? AND environment_id = ?", crName, environmentID).Error; err != nil {
 		return nil, err
 	}
 	return &run, nil

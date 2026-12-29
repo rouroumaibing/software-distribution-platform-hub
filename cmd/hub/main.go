@@ -79,9 +79,6 @@ import (
 	searchrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/search/repository"
 	searchsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/search/service"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/session"
-	targethandler "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/handler"
-	targetrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/repository"
-	targetsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/service"
 )
 
 // Build identity, injected via -ldflags -X at package time (build/hub/build.sh).
@@ -166,7 +163,6 @@ func main() {
 	catalogRepo := catalogrepo.NewServiceRepository(gdb)
 	componentRepo := componentrepo.NewComponentRepository(gdb)
 	envConfigRepo := componentrepo.NewEnvConfigRepository(gdb)
-	targetRepo := targetrepo.NewTargetRepository(gdb)
 	envRepo := envrepo.NewEnvironmentRepository(gdb)
 	credRepo := credrepo.NewCredentialRepository(gdb)
 	envGroupRepo := envgrouprepo.NewEnvironmentGroupRepository(gdb)
@@ -277,18 +273,7 @@ func main() {
 	// 共享变量组（ui-12 §5.3 / N-26）：org 级变量组 + 组件绑定；触发时合并。
 	variableGroupRepo := componentrepo.NewVariableGroupRepository(gdb)
 	variableGroupSvc := componentsvc.NewVariableGroupService(variableGroupRepo)
-	// targetSvc 的凭据类型校验（console#29 / hub#111）：credentialRef 指向的凭据
-	// 类型必须能支撑该目标的 accessMode（kubeconfig↔kubeconfig，ssh↔ssh-key/
-	// ssh-password）。exec 连接器按 credentialRef 取解密凭据后按 accessMode 解释，
-	// 类型错配的目标能登记成功但永远不可用——在写入点拒绝。
-	targetSvc := targetsvc.NewTargetService(targetRepo, func(id uuid.UUID) (string, error) {
-		c, err := credRepo.GetByID(id)
-		if err != nil {
-			return "", err
-		}
-		return c.Type, nil
-	})
-	envSvc := envsvc.NewEnvironmentService(envRepo, targetRepo, envConfigRepo)
+	envSvc := envsvc.NewEnvironmentService(envRepo, envConfigRepo)
 	credSvc := credsvc.NewCredentialService(credRepo)
 	envGroupSvc := envgroupsvc.NewEnvironmentGroupService(envGroupRepo)
 	// versionSvc 是流水线定义历史的**唯一写者**：pipelines.version 的自增与
@@ -395,7 +380,6 @@ func main() {
 		pipelineRepo:     pipelineSvc,
 		stageRepo:        stageRepo,
 		taskTemplateRepo: taskTemplateRepo,
-		targetSvc:        targetSvc,
 		sweepGate:        coordGate(coord),
 		dispatchRepo:     dispatchJobRepo,
 		logRepo:          taskRunLogRepo,
@@ -451,7 +435,7 @@ func main() {
 	if execCfg.CallbackBase == "" {
 		execCfg.CallbackBase = cfg.PublicURL
 	}
-	execCleanup := executor.NewExecutor(dispatchJobRepo, newExecConnResolver(cfg, targetSvc, envRepo, credRepo, pipelineRunRepo), driver,
+	execCleanup := executor.NewExecutor(dispatchJobRepo, newExecConnResolver(cfg, envRepo, credRepo, pipelineRunRepo), driver,
 		func(ctx context.Context, job runmodels.DispatchJob) (string, error) {
 			return runTokenMinter.Mint(job.PipelineRunID, time.Now())
 		}, execCfg)
@@ -465,24 +449,24 @@ func main() {
 	applog.Infof("hub: in-hub executor started (namespace=%s image=%s callback=%s)", execCfg.Namespace, execCfg.Image, execCfg.CallbackBase)
 
 	// S3: hub-owned progressive-delivery poller. The target client is
-	// built from the target's kubeconfig credential at Start time
+	// built from the environment's kubeconfig credential at Start time
 	// (D-S3-1: user release task deploys the canary workloads; the hub
 	// only observes and patches weight). Master-gated like the sweep.
-	rolloutFactory := func(targetID uuid.UUID) (rollout.TargetClient, error) {
-		tg, gerr := targetSvc.Get(targetID)
+	rolloutFactory := func(environmentID uuid.UUID) (rollout.TargetClient, error) {
+		env, gerr := envSvc.Get(environmentID)
 		if gerr != nil {
-			return nil, fmt.Errorf("rollout target %s: %w", targetID, gerr)
+			return nil, fmt.Errorf("rollout environment %s: %w", environmentID, gerr)
 		}
-		if tg.CredentialRef == nil || *tg.CredentialRef == "" {
-			return nil, fmt.Errorf("rollout target %s has no kubeconfig credentialRef", targetID)
+		if env.AccessConfig.KubeCredRef == "" {
+			return nil, fmt.Errorf("rollout environment %s has no kubeconfig credential", environmentID)
 		}
-		credID, perr := uuid.Parse(*tg.CredentialRef)
+		credID, perr := uuid.Parse(env.AccessConfig.KubeCredRef)
 		if perr != nil {
-			return nil, fmt.Errorf("rollout target %s bad credentialRef: %w", targetID, perr)
+			return nil, fmt.Errorf("rollout environment %s bad kubeCredRef: %w", environmentID, perr)
 		}
 		cred, cerr := credSvc.Get(credID)
 		if cerr != nil || cred.Value == "" {
-			return nil, fmt.Errorf("rollout target %s credential: %v", targetID, cerr)
+			return nil, fmt.Errorf("rollout environment %s credential: %v", environmentID, cerr)
 		}
 		return rollout.NewKubeTargetClient([]byte(cred.Value))
 	}
@@ -517,7 +501,6 @@ func main() {
 	dependencySvc := componentsvc.NewDependencyService(componentrepo.NewDependencyRepository(gdb), componentSvc)
 	envConfigHandler := componenthandler.NewEnvConfigHandler(envConfigSvc)
 	variableGroupHandler := componenthandler.NewVariableGroupHandler(variableGroupSvc)
-	targetHandler := targethandler.NewTargetHandler(targetSvc)
 	envHandler := envhandler.NewEnvironmentHandler(envSvc)
 	credHandler := credhandler.NewCredentialHandler(credSvc)
 	envGroupHandler := envgrouphandler.NewEnvironmentGroupHandler(envGroupSvc)
@@ -687,7 +670,6 @@ func main() {
 	// Org / target / catalog / component management — no component-scoped
 	// permission check in this M1 wiring.
 	orgHandler.RegisterRoutes(api)
-	targetHandler.RegisterRoutes(api)
 	catalogHandler.RegisterRoutes(api)
 	componentHandler.RegisterRoutes(api)
 	variableGroupHandler.RegisterRoutes(api)

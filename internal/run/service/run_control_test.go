@@ -18,7 +18,6 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/runtoken"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
-	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
 
 // taskRunStoreWithTask returns a TaskRun for any name so the rerun precondition
@@ -53,16 +52,16 @@ func controlService(run *models.PipelineRun) *PipelineRunService {
 	// latestApply resolves. The row is completed, so it does not count as an
 	// active segment.
 	if run != nil {
-		_ = store.Create(&models.DispatchJob{PipelineRunID: run.ID, TargetID: run.TargetID,
+		_ = store.Create(&models.DispatchJob{PipelineRunID: run.ID, EnvironmentID: run.EnvironmentID,
 			Kind: models.DispatchKindApply, ExecKind: models.ExecKindKubernetes,
 			State:   models.DispatchJobCompleted,
 			Payload: datatypes.JSON(`{"name":"pr","namespace":"sdp-runs","spec":{"pipelineRef":"p","tasks":[{"name":"build","type":"Build"}]}}`)})
 	}
 	return &PipelineRunService{
-		repo:         rs,
-		taskRepo:     taskRunStoreWithTask{},
-		dispatchRepo: store,
-		targetSvc:    fakeTargetStore{status: targetmodels.TargetStatusOnline},
+		repo:            rs,
+		taskRepo:        taskRunStoreWithTask{},
+		dispatchRepo:    store,
+		environmentMeta: anyEnvMeta{},
 	}
 }
 
@@ -84,11 +83,11 @@ func firstControlJob(t *testing.T, svc *PipelineRunService) *models.DispatchJob 
 
 func TestCancelRunIsHubLocalTerminal(t *testing.T) {
 	run := &models.PipelineRun{
-		ID:          uuid.New(),
-		TargetID:    uuid.New(),
-		CRName:      "pr-1",
-		CRNamespace: "sdp-runs",
-		Phase:       runnerapi.PipelineRunRunning,
+		ID:            uuid.New(),
+		EnvironmentID: uuid.New(),
+		CRName:        "pr-1",
+		CRNamespace:   "sdp-runs",
+		Phase:         runnerapi.PipelineRunRunning,
 	}
 	svc := controlService(run)
 
@@ -113,7 +112,7 @@ func TestCancelRunRejectsTerminalRun(t *testing.T) {
 		runnerapi.PipelineRunFailed,
 		runnerapi.PipelineRunCancelled,
 	} {
-		run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr", CRNamespace: "ns", Phase: phase}
+		run := &models.PipelineRun{ID: uuid.New(), EnvironmentID: uuid.New(), CRName: "pr", CRNamespace: "ns", Phase: phase}
 		svc := controlService(run)
 
 		err := svc.CancelRun(context.Background(), run.ID, "alice")
@@ -127,7 +126,7 @@ func TestCancelRunRejectsTerminalRun(t *testing.T) {
 }
 
 func TestRerunTaskEnqueuesResumeSegment(t *testing.T) {
-	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-9", Phase: runnerapi.PipelineRunFailed}
+	run := &models.PipelineRun{ID: uuid.New(), EnvironmentID: uuid.New(), CRName: "pr-9", Phase: runnerapi.PipelineRunFailed}
 	svc := controlService(run)
 
 	if err := svc.RerunTask(context.Background(), run.ID, "build", "bob", false); err != nil {
@@ -144,7 +143,7 @@ func TestRerunTaskRejectsUnknownTask(t *testing.T) {
 		repo:     newFakePipelineRunStore(),
 		taskRepo: fakeTaskRunStore{}, // resolves nothing -> gorm.ErrRecordNotFound
 	}
-	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr"}
+	run := &models.PipelineRun{ID: uuid.New(), EnvironmentID: uuid.New(), CRName: "pr"}
 	_ = svc.repo.Create(run)
 
 	err := svc.RerunTask(context.Background(), run.ID, "ghost", "bob", false)
@@ -212,14 +211,14 @@ func (l *losingCASRunStore) TransitionPhase(uuid.UUID, []string, runnerapi.Pipel
 // outgoing generation of every task in the rerun closure (operator attributed)
 // before resetting the rows. The token must carry this run's identity.
 func TestRerunTaskMintsFreshTokenAndArchivesOutgoing(t *testing.T) {
-	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-d6", Phase: runnerapi.PipelineRunFailed}
+	run := &models.PipelineRun{ID: uuid.New(), EnvironmentID: uuid.New(), CRName: "pr-d6", Phase: runnerapi.PipelineRunFailed}
 	svc := controlService(run)
 	// Two-node spec so the rerun closure covers build and its dependent.
 	store0 := svc.dispatchRepo.(*fakeDispatchStore)
 	for _, j := range store0.all() {
 		_ = store0.MarkDead(j.ID, "reseed")
 	}
-	_ = store0.Create(&models.DispatchJob{PipelineRunID: run.ID, TargetID: run.TargetID,
+	_ = store0.Create(&models.DispatchJob{PipelineRunID: run.ID, EnvironmentID: run.EnvironmentID,
 		Kind: models.DispatchKindApply, ExecKind: models.ExecKindKubernetes,
 		State:   models.DispatchJobCompleted,
 		Payload: datatypes.JSON(`{"name":"pr","namespace":"sdp-runs","spec":{"pipelineRef":"p","tasks":[{"name":"build","type":"Build"},{"name":"deploy","type":"Deploy","dependsOn":["build"]}]}}`)})
@@ -285,7 +284,7 @@ func TestRerunTaskMintsFreshTokenAndArchivesOutgoing(t *testing.T) {
 // CAS on the run row is the only thing standing between two concurrent
 // requests and a double-enqueued resume segment.
 func TestRerunTaskConcurrentSecondRerunGets409(t *testing.T) {
-	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-race", Phase: runnerapi.PipelineRunRunning}
+	run := &models.PipelineRun{ID: uuid.New(), EnvironmentID: uuid.New(), CRName: "pr-race", Phase: runnerapi.PipelineRunRunning}
 	svc := controlService(run)
 	svc.runTokenMinter = runtoken.NewMinter([]byte("race-secret"), 0)
 	// The CAS wrapper always reports "lost" to emulate the other request
@@ -312,11 +311,11 @@ func TestRerunTaskConcurrentSecondRerunGets409(t *testing.T) {
 // still executing) refuses a second rerun with 409 and touches nothing:
 // two live segments would race for the same task rows.
 func TestRerunTaskRejectsRunWithActiveSegment(t *testing.T) {
-	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-active", Phase: runnerapi.PipelineRunRunning}
+	run := &models.PipelineRun{ID: uuid.New(), EnvironmentID: uuid.New(), CRName: "pr-active", Phase: runnerapi.PipelineRunRunning}
 	svc := controlService(run)
 	svc.runTokenMinter = runtoken.NewMinter([]byte("active-secret"), 0)
 	store := svc.dispatchRepo.(*fakeDispatchStore)
-	_ = store.Create(&models.DispatchJob{PipelineRunID: run.ID, TargetID: run.TargetID,
+	_ = store.Create(&models.DispatchJob{PipelineRunID: run.ID, EnvironmentID: run.EnvironmentID,
 		Kind: models.DispatchKindApply, ExecKind: models.ExecKindKubernetes,
 		State: models.DispatchJobDispatched})
 	tasks := &archiveTaskStore{rows: []models.TaskRun{
@@ -350,14 +349,14 @@ func TestRerunTaskRejectsRunWithActiveSegment(t *testing.T) {
 // must still accept a rerun: the window is the normal terminal path, not a
 // concurrent-execution conflict.
 func TestRerunTaskAcceptsFailedRunWithSegmentStillDispatched(t *testing.T) {
-	run := &models.PipelineRun{ID: uuid.New(), TargetID: uuid.New(), CRName: "pr-tail", Phase: runnerapi.PipelineRunFailed}
+	run := &models.PipelineRun{ID: uuid.New(), EnvironmentID: uuid.New(), CRName: "pr-tail", Phase: runnerapi.PipelineRunFailed}
 	svc := controlService(run)
 	svc.runTokenMinter = runtoken.NewMinter([]byte("tail-secret"), 0)
 	store := svc.dispatchRepo.(*fakeDispatchStore)
 	for _, j := range store.all() {
 		_ = store.MarkDead(j.ID, "reseed")
 	}
-	_ = store.Create(&models.DispatchJob{PipelineRunID: run.ID, TargetID: run.TargetID,
+	_ = store.Create(&models.DispatchJob{PipelineRunID: run.ID, EnvironmentID: run.EnvironmentID,
 		Kind: models.DispatchKindApply, ExecKind: models.ExecKindKubernetes,
 		State:   models.DispatchJobDispatched,
 		Payload: datatypes.JSON(`{"name":"pr","namespace":"sdp-runs","spec":{"pipelineRef":"p","tasks":[{"name":"build","type":"Build"}]}}`)})

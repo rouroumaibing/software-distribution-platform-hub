@@ -95,7 +95,6 @@ type PipelineRunService struct {
 	varSource        VarSource
 	stageRepo        StageStore
 	taskTemplateRepo TaskTemplateStore
-	targetSvc        TargetStore
 	dispatchRepo     DispatchJobStore
 	logRepo          LogStore
 	approvalRepo     PipelineApprovalStore
@@ -173,7 +172,6 @@ func NewPipelineRunServiceWithOptions(
 	pipelineRepo PipelineDefStore,
 	stageRepo StageStore,
 	taskTemplateRepo TaskTemplateStore,
-	targetSvc TargetStore,
 	dispatchRepo DispatchJobStore,
 	logRepo LogStore,
 	approvalRepo PipelineApprovalStore,
@@ -223,7 +221,6 @@ func NewPipelineRunServiceWithOptions(
 		pipelineRepo:        pipelineRepo,
 		stageRepo:           stageRepo,
 		taskTemplateRepo:    taskTemplateRepo,
-		targetSvc:           targetSvc,
 		dispatchRepo:        dispatchRepo,
 		logRepo:             logRepo,
 		approvalRepo:        approvalRepo,

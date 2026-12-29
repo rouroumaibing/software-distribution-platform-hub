@@ -64,10 +64,11 @@ type DispatchJob struct {
 	ID uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 
 	PipelineRunID uuid.UUID `gorm:"type:uuid;not null;index" json:"pipelineRunId"`
-	// TargetID is the target environment the execution round runs against.
-	// (target_id, state, created_at) 复合索引：按 target 定位活跃行的查询形状
+	// EnvironmentID is the environment the execution round runs against
+	// (hub#117: environments are the sole integration unit; targets retired).
+	// (environment_id, state, created_at) 复合索引：按环境定位活跃行的查询形状
 	// （ADR-002 §2 决策 B 按查询形状定索引的裁定）。
-	TargetID uuid.UUID `gorm:"type:uuid;not null;index;index:idx_dispatch_jobs_target_state_created,priority:1" json:"targetId"`
+	EnvironmentID uuid.UUID `gorm:"type:uuid;not null;index;index:idx_dispatch_jobs_env_state_created,priority:1" json:"environmentId"`
 
 	// Payload is the exact apply payload the Job must receive, stored so a
 	// re-launch needs no re-derivation.
@@ -78,7 +79,7 @@ type DispatchJob struct {
 
 	// (state, created_at) 复合索引：executor 领取扫描的查询形状
 	// （WHERE state IN (pending, failed-due) ORDER BY created_at）。
-	State DispatchJobState `gorm:"size:32;not null;default:pending;index;index:idx_dispatch_jobs_target_state_created,priority:2;index:idx_dispatch_jobs_state_created,priority:1" json:"state"`
+	State DispatchJobState `gorm:"size:32;not null;default:pending;index;index:idx_dispatch_jobs_env_state_created,priority:2;index:idx_dispatch_jobs_state_created,priority:1" json:"state"`
 
 	Attempts    int        `gorm:"not null;default:0" json:"attempts"`
 	LastError   string     `gorm:"size:512" json:"lastError,omitempty"`
@@ -97,7 +98,7 @@ type DispatchJob struct {
 	// the first claim; a re-claimed row keeps its latest claim time.
 	ClaimedAt *time.Time `json:"claimedAt,omitempty"`
 
-	CreatedAt time.Time `gorm:"index:idx_dispatch_jobs_target_state_created,priority:3;index:idx_dispatch_jobs_state_created,priority:2" json:"createdAt"`
+	CreatedAt time.Time `gorm:"index:idx_dispatch_jobs_env_state_created,priority:3;index:idx_dispatch_jobs_state_created,priority:2" json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 

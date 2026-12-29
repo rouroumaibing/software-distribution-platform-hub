@@ -1032,7 +1032,7 @@ const docTemplate = `{
                 }
             },
             "post": {
-                "description": "Assembles a PipelineRunSpec from the pipeline's current stages/tasks and dispatches it to a target Runner. Set targetIds to fan the same trigger out to multiple environments (one independent run per target); ignored when targetId is set.",
+                "description": "Assembles a PipelineRunSpec from the pipeline's current stages/tasks and dispatches it to the named environment. Set environmentIds to fan the same trigger out to multiple environments (one independent run per environment).",
                 "consumes": [
                     "application/json"
                 ],
@@ -2215,11 +2215,11 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "environmentId": {
-                    "description": "EnvironmentID selects the environment (component + target + namespace\n+ credentials, hub#117) this run deploys to. Preferred over TargetID;\nthe namespace is taken from the environment row, so TargetNamespace is\nignored when this is set.",
+                    "description": "EnvironmentID selects the environment (component + namespace + access\nchannel + credentials, hub#117) this run deploys to. The namespace is\ntaken from the environment row.",
                     "type": "string"
                 },
                 "environmentIds": {
-                    "description": "EnvironmentIDs fans the trigger out to multiple environments: one\nindependent PipelineRun per listed environment. When set, EnvironmentID\nand TargetID(s) are ignored.",
+                    "description": "EnvironmentIDs fans the trigger out to multiple environments: one\nindependent PipelineRun per listed environment. When set, EnvironmentID\nis ignored.",
                     "type": "array",
                     "items": {
                         "type": "string"
@@ -2240,21 +2240,6 @@ const docTemplate = `{
                 },
                 "repoUrl": {
                     "description": "RepoURL/RepoRef/RepoPath describe the source checkout for script tasks.\nThe hub resolves Ref to a concrete commit SHA at trigger time.",
-                    "type": "string"
-                },
-                "targetId": {
-                    "description": "TargetID overrides target selection. If nil/empty, the hub picks the\nfirst online target. Ignored when EnvironmentID(s) or TargetIDs is set.\n\nDeprecated: targets are being retired (hub#117). Accepted for the\ncompatibility window; new callers send EnvironmentID.",
-                    "type": "string"
-                },
-                "targetIds": {
-                    "description": "TargetIDs fans the trigger out to multiple environments: one independent\nPipelineRun is created per listed target (each keeps the 1:1 run↔target\ninvariant). Targets only need to EXIST, not be online — the durable\ndispatch queue delivers each run once its Runner reconnects.\nWhen set, TargetID is ignored.\n\nDeprecated: see TargetID.",
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "targetNamespace": {
-                    "description": "TargetNamespace is the K8s namespace the runner creates Jobs in.\nDefaults to \"default\" when empty. Ignored when EnvironmentID(s) is set\n(the environment's own namespace wins).",
                     "type": "string"
                 },
                 "timeoutSeconds": {

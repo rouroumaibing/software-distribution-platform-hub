@@ -32,7 +32,7 @@ func NewPipelineRunHandler(svc *service.PipelineRunService) *PipelineRunHandler 
 
 // Trigger godoc
 // @Summary Trigger a pipeline run
-// @Description Assembles a PipelineRunSpec from the pipeline's current stages/tasks and dispatches it to a target Runner. Set targetIds to fan the same trigger out to multiple environments (one independent run per target); ignored when targetId is set.
+// @Description Assembles a PipelineRunSpec from the pipeline's current stages/tasks and dispatches it to the named environment. Set environmentIds to fan the same trigger out to multiple environments (one independent run per environment).
 // @Tags runs
 // @Accept json
 // @Produce json

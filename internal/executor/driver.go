@@ -43,7 +43,7 @@ type TargetConn struct {
 type ExecutableJob struct {
 	JobID         uuid.UUID
 	PipelineRunID uuid.UUID
-	TargetID      uuid.UUID
+	EnvironmentID uuid.UUID
 	ExecKind      runmodels.ExecKind
 	Payload       json.RawMessage
 	CallbackBase  string // hub https base URL the container refluxes to

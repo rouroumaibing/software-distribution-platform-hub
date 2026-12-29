@@ -370,7 +370,6 @@ type runServiceDeps struct {
 	pipelineRepo     runsvc.PipelineDefStore
 	stageRepo        runsvc.StageStore
 	taskTemplateRepo runsvc.TaskTemplateStore
-	targetSvc        runsvc.TargetStore
 	dispatchRepo     runsvc.DispatchJobStore
 	logRepo          runsvc.LogStore
 	approvalRepo     runsvc.PipelineApprovalStore
@@ -439,7 +438,7 @@ func wirePipelineRuntime(ctx context.Context, cfg *config.Config, deps runServic
 		ConfigPinner:         deps.configPinner,
 	}
 	runSvc, err := runsvc.NewPipelineRunServiceWithOptions(deps.runRepo, deps.taskRepo,
-		deps.pipelineRepo, deps.stageRepo, deps.taskTemplateRepo, deps.targetSvc,
+		deps.pipelineRepo, deps.stageRepo, deps.taskTemplateRepo,
 		deps.dispatchRepo, deps.logRepo, deps.approvalRepo,
 		deps.componentMeta, opts)
 	if err != nil {

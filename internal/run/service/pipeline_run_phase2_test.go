@@ -19,7 +19,6 @@ import (
 	pipelinemodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/repository"
-	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
 
 // ---- in-memory fakes for the repository interfaces (no Postgres needed) ----
@@ -63,7 +62,7 @@ func (f *fakePipelineRunStore) Update(r *models.PipelineRun) error {
 	return nil
 }
 
-func (f *fakePipelineRunStore) GetByCRNameTarget(crName string, targetID uuid.UUID) (*models.PipelineRun, error) {
+func (f *fakePipelineRunStore) GetByCRNameEnvironment(crName string, targetID uuid.UUID) (*models.PipelineRun, error) {
 	return nil, gorm.ErrRecordNotFound
 }
 
@@ -216,32 +215,10 @@ func (s fakeTaskTemplateStore) ListByPipelineID(uuid.UUID) (map[uuid.UUID][]pipe
 	return map[uuid.UUID][]pipelinemodels.PipelineTaskTemplate{uuid.Nil: rows}, nil
 }
 
-type fakeTargetStore struct {
-	status  string
-	targets []targetmodels.Target // returned by List; overrides status when non-empty
-}
-
-func (f fakeTargetStore) Get(id uuid.UUID) (*targetmodels.Target, error) {
-	// 真实 repo 会把整行（含主键）读回来；fake 必须同样回填 ID，否则
-	// selectTarget 会返回零值 UUID，让"已解析出的 target"在下游变成空 —— 生产强
-	// 审批（B-11）按 target 判生产环境，就会因为这个假阴性被静默跳过。
-	for i := range f.targets {
-		if f.targets[i].ID == id {
-			return &f.targets[i], nil
-		}
-	}
-	return &targetmodels.Target{ID: id, Status: f.status,
-		EnvType: targetmodels.EnvTypeKubernetes, AccessMode: targetmodels.TargetAccessModeKubeconfig}, nil
-}
-func (f fakeTargetStore) List(p common.Pagination) ([]targetmodels.Target, int64, error) {
-	if f.targets != nil {
-		return f.targets, int64(len(f.targets)), nil
-	}
-	return nil, 0, nil
-}
-
 // newFullTestService wires the service with in-memory fakes so the full
-// Trigger (fan-out) / Redispatch paths run without a database.
+// Trigger (fan-out) / Redispatch paths run without a database. The
+// environment meta fake answers for any id (like the old target fake), so
+// tests may name arbitrary environment ids.
 func newFullTestService(store DispatchJobStore) *PipelineRunService {
 	return &PipelineRunService{
 		repo:             newFakePipelineRunStore(),
@@ -249,22 +226,32 @@ func newFullTestService(store DispatchJobStore) *PipelineRunService {
 		pipelineRepo:     fakePipelineDefStore{version: 1},
 		stageRepo:        fakeStageStore{},
 		taskTemplateRepo: fakeTaskTemplateStore{},
-		targetSvc:        fakeTargetStore{status: targetmodels.TargetStatusOnline},
+		environmentMeta:  anyEnvMeta{},
 		dispatchRepo:     store,
 	}
 }
 
-// TestTriggerFanoutCreatesOneRunPerTarget: a trigger with TargetIDs fans
-// out to one independent run per environment, each with a pending exec row
-// stamped for the in-hub executor (nothing is pushed at enqueue time).
-func TestTriggerFanoutCreatesOneRunPerTarget(t *testing.T) {
+// anyEnvMeta resolves every environment id to a kubeconfig binding in a
+// fixed namespace. Tests that need component ownership checks use
+// fakeEnvMeta / multiEnvMeta instead.
+type anyEnvMeta struct{}
+
+func (anyEnvMeta) GetEnvironment(id uuid.UUID) (EnvironmentBinding, bool) {
+	return EnvironmentBinding{ID: id, Namespace: "default", Access: "kubeconfig"}, true
+}
+
+// TestTriggerFanoutCreatesOneRunPerEnvironment: a trigger with
+// environmentIds fans out to one independent run per environment, each
+// with a pending exec row stamped for the in-hub executor (nothing is
+// pushed at enqueue time).
+func TestTriggerFanoutCreatesOneRunPerEnvironment(t *testing.T) {
 	store := newFakeDispatchStore()
 	c1, c2 := uuid.New(), uuid.New()
 	svc := newFullTestService(store)
 
 	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{
-		TargetIDs:   []uuid.UUID{c1, c2},
-		TriggeredBy: "tester",
+		EnvironmentIDs: []uuid.UUID{c1, c2},
+		TriggeredBy:    "tester",
 	})
 	if err != nil {
 		t.Fatalf("fanout trigger: %v", err)
@@ -283,7 +270,7 @@ func TestTriggerFanoutCreatesOneRunPerTarget(t *testing.T) {
 	}
 	seen := map[uuid.UUID]bool{}
 	for _, r := range runs {
-		seen[r.TargetID] = true
+		seen[r.EnvironmentID] = true
 	}
 	if !seen[c1] || !seen[c2] {
 		t.Fatalf("runs not assigned to both targets: %v", runs)
@@ -303,16 +290,16 @@ func TestTriggerFanoutPersistsDurableRows(t *testing.T) {
 	svc := newFullTestService(store)
 
 	c1, c2 := uuid.New(), uuid.New()
-	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{TargetIDs: []uuid.UUID{c1, c2}})
+	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{EnvironmentIDs: []uuid.UUID{c1, c2}})
 	if err != nil {
-		t.Fatalf("fanout with offline targets must not fail: %v", err)
+		t.Fatalf("fanout trigger must not fail: %v", err)
 	}
 	if len(runs) != 2 {
 		t.Fatalf("expected 2 runs, got %d", len(runs))
 	}
 	for _, r := range runs {
 		if r.Phase != runnerapi.PipelineRunPending {
-			t.Fatalf("run %s should stay Pending when Runner offline, got %s", r.ID, r.Phase)
+			t.Fatalf("run %s should stay Pending until claimed, got %s", r.ID, r.Phase)
 		}
 	}
 	jobs := store.all()
@@ -334,12 +321,12 @@ func TestRedispatchDeadJobRetriesAndDelivers(t *testing.T) {
 	svc := newFullTestService(store)
 
 	runID, targetID := uuid.New(), uuid.New()
-	if err := svc.repo.Create(&models.PipelineRun{ID: runID, TargetID: targetID, Phase: runnerapi.PipelineRunFailed}); err != nil {
+	if err := svc.repo.Create(&models.PipelineRun{ID: runID, EnvironmentID: targetID, Phase: runnerapi.PipelineRunFailed}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Create(&models.DispatchJob{
 		PipelineRunID: runID,
-		TargetID:      targetID,
+		EnvironmentID: targetID,
 		Payload:       mustMarshal(t, samplePayload()),
 		State:         models.DispatchJobDead,
 		Attempts:      MaxDispatchAttempts,
@@ -376,14 +363,14 @@ func TestRedispatchMintsFreshRunToken(t *testing.T) {
 	svc.runTokenMinter = minter
 
 	runID, targetID := uuid.New(), uuid.New()
-	if err := svc.repo.Create(&models.PipelineRun{ID: runID, TargetID: targetID, Phase: runnerapi.PipelineRunFailed}); err != nil {
+	if err := svc.repo.Create(&models.PipelineRun{ID: runID, EnvironmentID: targetID, Phase: runnerapi.PipelineRunFailed}); err != nil {
 		t.Fatal(err)
 	}
 	old := samplePayload()
 	old.RunToken = "sdp_run_old-generation-token"
 	if err := store.Create(&models.DispatchJob{
 		PipelineRunID: runID,
-		TargetID:      targetID,
+		EnvironmentID: targetID,
 		Payload:       mustMarshal(t, old),
 		State:         models.DispatchJobDead,
 		Attempts:      MaxDispatchAttempts,
@@ -423,13 +410,13 @@ func TestRedispatchFailsWhenTokenMintFails(t *testing.T) {
 	svc.runTokenMinter = runtoken.NewMinter([]byte{}, 0)
 
 	runID, targetID := uuid.New(), uuid.New()
-	if err := svc.repo.Create(&models.PipelineRun{ID: runID, TargetID: targetID, Phase: runnerapi.PipelineRunFailed}); err != nil {
+	if err := svc.repo.Create(&models.PipelineRun{ID: runID, EnvironmentID: targetID, Phase: runnerapi.PipelineRunFailed}); err != nil {
 		t.Fatal(err)
 	}
 	dead := samplePayload()
 	dead.RunToken = "sdp_run_old-generation-token"
 	if err := store.Create(&models.DispatchJob{
-		PipelineRunID: runID, TargetID: targetID,
+		PipelineRunID: runID, EnvironmentID: targetID,
 		Payload: mustMarshal(t, dead), State: models.DispatchJobDead, Attempts: MaxDispatchAttempts,
 	}); err != nil {
 		t.Fatal(err)
@@ -453,12 +440,12 @@ func TestRedispatchStaysPending(t *testing.T) {
 	svc := newFullTestService(store)
 
 	runID, targetID := uuid.New(), uuid.New()
-	if err := svc.repo.Create(&models.PipelineRun{ID: runID, TargetID: targetID, Phase: runnerapi.PipelineRunFailed}); err != nil {
+	if err := svc.repo.Create(&models.PipelineRun{ID: runID, EnvironmentID: targetID, Phase: runnerapi.PipelineRunFailed}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Create(&models.DispatchJob{
 		PipelineRunID: runID,
-		TargetID:      targetID,
+		EnvironmentID: targetID,
 		Payload:       mustMarshal(t, samplePayload()),
 		State:         models.DispatchJobFailed,
 		Attempts:      3,

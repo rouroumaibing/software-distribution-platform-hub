@@ -117,7 +117,7 @@ func TestApprovalTimeoutExecFailsRunLocally(t *testing.T) {
 
 	runs := newFakePipelineRunStore()
 	require.NoError(t, runs.Create(&models.PipelineRun{
-		ID: runID, PipelineID: uuid.New(), TargetID: targetID, CRName: "pr-timeout-exec",
+		ID: runID, PipelineID: uuid.New(), EnvironmentID: targetID, CRName: "pr-timeout-exec",
 		Phase: runnerapi.PipelineRunWaitingApproval,
 	}))
 	actualRunID := runID
@@ -142,7 +142,7 @@ func TestApprovalTimeoutExecFailsRunLocally(t *testing.T) {
 	require.NoError(t, err)
 	dispatch := newFakeDispatchStore()
 	require.NoError(t, dispatch.Create(&models.DispatchJob{
-		PipelineRunID: actualRunID, TargetID: targetID,
+		PipelineRunID: actualRunID, EnvironmentID: targetID,
 		Payload: datatypes.JSON(raw), Kind: models.DispatchKindApply,
 		State: models.DispatchJobCompleted,
 	}))

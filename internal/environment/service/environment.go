@@ -10,7 +10,6 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/environment/models"
-	targetmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/target/models"
 )
 
 // EnvironmentStore is the narrow persistence surface this service needs — the
@@ -28,17 +27,6 @@ type EnvironmentStore interface {
 	Delete(id uuid.UUID) error
 }
 
-// TargetStore is the target-registry surface this service needs: the connection
-// checklist reads the anchored target (§7.12.5), and Create derives one when the
-// caller (the console environment wizard, hub#117) does not pick a target — the
-// target is an internal anchor now, not something the user registers first.
-type TargetStore interface {
-	GetByID(id uuid.UUID) (*targetmodels.Target, error)
-	GetByName(name string) (*targetmodels.Target, error)
-	Create(t *targetmodels.Target) error
-	Delete(id uuid.UUID) error
-}
-
 // ConfigOverrideCounter reports config-override rows scoped to an environment, so
 // EnvironmentService.Delete can audit (not block) a delete (DELETE-CONTRACT §6.4 #8).
 type ConfigOverrideCounter interface {
@@ -48,12 +36,11 @@ type ConfigOverrideCounter interface {
 // EnvironmentService satisfies common.CRUDService[models.Environment].
 type EnvironmentService struct {
 	repo          EnvironmentStore
-	targetRepo    TargetStore
 	configCounter ConfigOverrideCounter
 }
 
-func NewEnvironmentService(repo EnvironmentStore, targetRepo TargetStore, configCounter ConfigOverrideCounter) *EnvironmentService {
-	return &EnvironmentService{repo: repo, targetRepo: targetRepo, configCounter: configCounter}
+func NewEnvironmentService(repo EnvironmentStore, configCounter ConfigOverrideCounter) *EnvironmentService {
+	return &EnvironmentService{repo: repo, configCounter: configCounter}
 }
 
 // validateType enforces the platform-policy tier domain (test | production);
@@ -87,57 +74,8 @@ func (s *EnvironmentService) Create(e *models.Environment) error {
 	if err := validateAccess(e); err != nil {
 		return err
 	}
-	// hub#117：环境是对接单元，目标是内部锚点。调用方不指定目标时由 hub 派生一条，
-	// 名字绑定环境 id（确定、全局唯一、PR-2 可按前缀识别）。指定了则沿用。
-	// 环境 id 必须在此处生成：派生名要用它，而列默认值 gen_random_uuid() 只在
-	// INSERT 时由 PG 填，Go 侧此时拿到的是 Nil —— 不先生成会让所有派生目标撞名。
-	if e.TargetID == uuid.Nil {
-		if e.ID == uuid.Nil {
-			e.ID = uuid.New()
-		}
-		t := derivedTarget(e)
-		if err := s.targetRepo.Create(t); err != nil {
-			return err
-		}
-		e.TargetID = t.ID
-	}
 	e.Status = deriveStatus(e)
 	return s.repo.Create(e)
-}
-
-// derivedTargetName is the deterministic name of the target hub derives for an
-// environment that was created without one (hub#117).
-func derivedTargetName(envID uuid.UUID) string {
-	return "env-" + envID.String()
-}
-
-// derivedTarget builds the registry row backing an environment. EnvType and
-// AccessMode follow the environment's access channel; CredentialRef carries the
-// kubeconfig credential so the exec path resolves it the same way it does for
-// a hand-registered target.
-func derivedTarget(e *models.Environment) *targetmodels.Target {
-	envType := targetmodels.EnvTypeKubernetes
-	var credRef *string
-	if e.Access == models.EnvAccessSSH {
-		envType = targetmodels.EnvTypeVM
-		if e.AccessConfig.SSHSecretRef != "" {
-			ref := e.AccessConfig.SSHSecretRef
-			credRef = &ref
-		}
-	} else if e.AccessConfig.KubeCredRef != "" {
-		ref := e.AccessConfig.KubeCredRef
-		credRef = &ref
-	}
-	return &targetmodels.Target{
-		BaseNoSoftDelete: common.BaseNoSoftDelete{ID: e.ID},
-		Name:             derivedTargetName(e.ID),
-		Vendor:           "derived",
-		Region:           "derived",
-		EnvType:          envType,
-		Status:           targetmodels.TargetStatusOnline,
-		AccessMode:       string(e.Access),
-		CredentialRef:    credRef,
-	}
 }
 
 func (s *EnvironmentService) Get(id uuid.UUID) (*models.Environment, error) {
@@ -161,7 +99,7 @@ func (s *EnvironmentService) Update(id uuid.UUID, e *models.Environment) error {
 	}
 	e.ID = id
 	// PUT payloads from the console carry only the editable fields (name / type /
-	// target / namespace / access / groupId / accessConfig). Everything else is
+	// namespace / access / groupId / accessConfig). Everything else is
 	// server-owned: copying a partial payload straight into a gorm Save would zero
 	// out key / status / lastTestResult on every save. Read-modify-write keeps the
 	// server-owned fields from the stored row.
@@ -171,12 +109,6 @@ func (s *EnvironmentService) Update(id uuid.UUID, e *models.Environment) error {
 		// 半截 payload 退化成 INSERT，绕过 Create 的 deriveStatus/校验造脏行。
 		return err
 	}
-	// hub#117：console 的 PUT 不再携带 targetId（目标是对接内部锚点）。缺省即沿用
-	// 已锚定的目标 —— 不补这一行会把 not null 列写成零 uuid，环境从此没有落点。
-	// 必须在 keyFieldChanged 之前：否则缺省会与旧值不等，被误判成 key 变更而重置验证态。
-	if e.TargetID == uuid.Nil {
-		e.TargetID = previous.TargetID
-	}
 	keyChanged := keyFieldChanged(previous, e)
 	e.ComponentID = previous.ComponentID
 	e.Key = previous.Key
@@ -184,7 +116,7 @@ func (s *EnvironmentService) Update(id uuid.UUID, e *models.Environment) error {
 	e.LastTestAt = previous.LastTestAt
 	e.LastTestResult = previous.LastTestResult
 	if keyChanged {
-		// Changing a key field (target / namespace / credential ref) drops the
+		// Changing a key field (namespace / access / credential ref) drops the
 		// env back to configured_unverified and clears the last test result (§7.12.6).
 		e.Status = models.EnvStatusConfiguredUnverified
 		e.LastTestAt = nil
@@ -206,20 +138,7 @@ func (s *EnvironmentService) Delete(id uuid.UUID) error {
 			applog.Warnf("environment: deleting env %s will cascade-remove %d environment config(s)", id, n)
 		}
 	}
-	if err := s.repo.Delete(id); err != nil {
-		return err
-	}
-	// hub#117：环境是对接单元，派生目标只是它的内部锚点——环境没了锚点就没有
-	// 存在理由。只清理 hub 自己派生的那一行（名字精确匹配 env-<id>）；手工登记的
-	// 目标可能被别的环境引用，不碰。失败只记日志：环境已经删掉，不能为了锚点回滚它。
-	if s.targetRepo != nil {
-		if t, err := s.targetRepo.GetByName(derivedTargetName(id)); err == nil && t != nil {
-			if err := s.targetRepo.Delete(t.ID); err != nil {
-				applog.Warnf("environment: derived target %s for deleted env %s not reclaimed: %v", t.ID, id, err)
-			}
-		}
-	}
-	return nil
+	return s.repo.Delete(id)
 }
 
 // TestItem is one row of the per-dimension connection checklist (§7.12.5).
@@ -248,12 +167,7 @@ func (s *EnvironmentService) Test(id uuid.UUID) (*TestReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	var target *targetmodels.Target
-	if t, err := s.targetRepo.GetByID(env.TargetID); err == nil {
-		target = t
-	}
-
-	report := buildTestReport(env, target)
+	report := buildTestReport(env)
 	now := time.Now()
 	status := models.EnvStatusVerified
 	for _, it := range report.Items {
@@ -282,7 +196,7 @@ func (s *EnvironmentService) Test(id uuid.UUID) (*TestReport, error) {
 	return report, nil
 }
 
-func buildTestReport(env *models.Environment, target *targetmodels.Target) *TestReport {
+func buildTestReport(env *models.Environment) *TestReport {
 	report := &TestReport{Access: env.Access, Items: []TestItem{}}
 	switch env.Access {
 	case models.EnvAccessKubeconfig:
@@ -349,8 +263,7 @@ func deriveStatus(e *models.Environment) string {
 }
 
 func keyFieldChanged(old, newEnv *models.Environment) bool {
-	return old.TargetID != newEnv.TargetID ||
-		old.Namespace != newEnv.Namespace ||
+	return old.Namespace != newEnv.Namespace ||
 		old.Access != newEnv.Access ||
 		old.AccessConfig.KubeCredRef != newEnv.AccessConfig.KubeCredRef ||
 		old.AccessConfig.SSHSecretRef != newEnv.AccessConfig.SSHSecretRef

@@ -126,25 +126,6 @@ func (r *environmentMetaResolver) GetEnvironment(id uuid.UUID) (runsvc.Environme
 	}, true
 }
 
-// TargetOfEnvironment implements runsvc.EnvironmentMetaStore: PR-1 bridge so
-// run rows keep routing dispatch/status by target_id until targets retire.
-func (r *environmentMetaResolver) TargetOfEnvironment(id uuid.UUID) (uuid.UUID, bool) {
-	env, err := r.envRepo.GetByID(id)
-	if err != nil || env.TargetID == uuid.Nil {
-		return uuid.Nil, false
-	}
-	return env.TargetID, true
-}
-
-func (r *environmentMetaResolver) UniqueByComponentTargetNamespace(componentID, targetID uuid.UUID, namespace string) (uuid.UUID, bool) {
-	envID, ok, err := r.envRepo.UniqueForComponentTargetNamespace(componentID, targetID, namespace)
-	if err != nil {
-		applog.Warnf("run: environment attribution lookup failed (component=%s target=%s ns=%s): %v", componentID, targetID, namespace, err)
-		return uuid.Nil, false
-	}
-	return envID, ok
-}
-
 // kubeconfigResolver implements k8srbac.KubeconfigResolver by composing the
 // environment + credential services: environment.KubeCredRef (string id of a
 // kubeconfig credential) → credentials table Value (plaintext kubeconfig).

@@ -8,15 +8,16 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 )
 
-// Environment hangs off a Component (beta/alpha/gamma/prod) and pins it to
-// a specific target + namespace. The access method (agent / kubeconfig / ssh)
-// and its non-secret configuration live in Access / AccessConfig.
+// Environment hangs off a Component (beta/alpha/gamma/prod) and pins it to a
+// namespace. The access method (kubeconfig / ssh) and its non-secret
+// configuration live in Access / AccessConfig. The environment is the sole
+// integration unit (hub#117): the retired targets registry no longer sits
+// between a component and the cluster/host it deploys to.
 type Environment struct {
 	common.BaseNoSoftDelete
 	ComponentID uuid.UUID `gorm:"type:uuid;not null;index" json:"componentId"`
 	Key         string    `gorm:"size:64;not null" json:"key"`
 	Name        string    `gorm:"size:128;not null" json:"name"`
-	TargetID    uuid.UUID `gorm:"type:uuid;not null;index" json:"targetId"`
 
 	// Type is the platform-policy tier ("test" or "production"); used for
 	// platform-level policy checks (e.g. mandatory approval before production

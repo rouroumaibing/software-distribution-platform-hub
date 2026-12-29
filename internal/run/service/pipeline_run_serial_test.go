@@ -80,7 +80,7 @@ func TestBuildSpec_SerialStageChainsTasks(t *testing.T) {
 		map[uuid.UUID][]pipelinemodels.PipelineTaskTemplate{s1: {serialTask("a"), serialTask("b"), serialTask("c")}},
 	)
 
-	spec, err := svc.buildSpec(pid, &models.TriggerRequest{TriggeredBy: "test"}, uuid.Nil, nil)
+	spec, err := svc.buildSpec(pid, &models.TriggerRequest{TriggeredBy: "test"}, uuid.Nil, "default", nil)
 	if err != nil {
 		t.Fatalf("buildSpec: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestBuildSpec_ParallelStageHasNoIntraStageDeps(t *testing.T) {
 		map[uuid.UUID][]pipelinemodels.PipelineTaskTemplate{s1: {serialTask("a"), serialTask("b")}},
 	)
 
-	spec, err := svc.buildSpec(pid, &models.TriggerRequest{TriggeredBy: "test"}, uuid.Nil, nil)
+	spec, err := svc.buildSpec(pid, &models.TriggerRequest{TriggeredBy: "test"}, uuid.Nil, "default", nil)
 	if err != nil {
 		t.Fatalf("buildSpec: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestBuildSpec_CrossStageDepWithSerialFirstStage(t *testing.T) {
 		},
 	)
 
-	spec, err := svc.buildSpec(pid, &models.TriggerRequest{TriggeredBy: "test"}, uuid.Nil, nil)
+	spec, err := svc.buildSpec(pid, &models.TriggerRequest{TriggeredBy: "test"}, uuid.Nil, "default", nil)
 	if err != nil {
 		t.Fatalf("buildSpec: %v", err)
 	}
