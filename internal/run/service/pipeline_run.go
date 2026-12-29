@@ -1114,10 +1114,20 @@ func (s *PipelineRunService) enqueueDispatch(runID, environmentID uuid.UUID, app
 // environments via ssh material. Any other access channel is rejected here,
 // before the row is persisted — the executor would otherwise reject it at
 // launch time and the run would park in Pending with no actionable signal.
+//
+// It reads only the environment row's access channel. Ownership (environment
+// belongs to the pipeline's component) is already enforced at the trigger
+// entry by resolveEnvironmentBinding; this path runs after the run row exists
+// and has no pipeline id to check against, so it must not call that helper.
 func (s *PipelineRunService) execKindForEnvironment(environmentID uuid.UUID) (models.ExecKind, error) {
-	env, err := s.resolveEnvironmentBinding(uuid.Nil, environmentID)
-	if err != nil {
-		return "", err
+	if s.environmentMeta == nil {
+		return "", common.ErrBadRequest.WithError(
+			fmt.Errorf("environment attribution is not wired; cannot resolve exec kind for environment %s", environmentID))
+	}
+	env, ok := s.environmentMeta.GetEnvironment(environmentID)
+	if !ok {
+		return "", common.DomainErrorWithReasons(common.KindRun, http.StatusNotFound, 3,
+			"Environment Not Found", fmt.Sprintf("environment %s does not exist", environmentID))
 	}
 	switch env.Access {
 	case "kubeconfig":

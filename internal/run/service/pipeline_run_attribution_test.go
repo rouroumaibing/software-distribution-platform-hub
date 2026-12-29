@@ -6,9 +6,11 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
+	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
 // run 行反规范化归属（ui-12 §5.1 环境覆盖档 / §6.3 配额 org 维度）：
@@ -155,5 +157,50 @@ func TestTriggerConfigSnapshot_StaysEmptyWithoutDocument(t *testing.T) {
 	}
 	if runs[0].ConfigSnapshotID != nil {
 		t.Fatalf("无配置文档时不应钉 config_snapshot_id，得到 %s", runs[0].ConfigSnapshotID)
+	}
+}
+
+// strictComponentMeta 对 uuid.Nil 返回 not found——建模真实 PG 的行为（pipeline id
+// 零值查不到行）。hub#117 PR-2 回归：execKindForEnvironment 曾以 uuid.Nil 调
+// resolveEnvironmentBinding，真库每次触发都在入队时 Failed，而宽松 fake 测不出。
+type strictComponentMeta struct {
+	componentID, orgID uuid.UUID
+}
+
+func (f strictComponentMeta) ResolveComponentOrg(pipelineID uuid.UUID) (uuid.UUID, uuid.UUID, error) {
+	if pipelineID == uuid.Nil {
+		return uuid.Nil, uuid.Nil, gorm.ErrRecordNotFound
+	}
+	return f.componentID, f.orgID, nil
+}
+
+// 触发后 dispatch 行必须盖 kubeconfig 执行种类的章，且入队不报错。
+func TestTrigger_EnqueuesKubeconfigExecKindWithoutPipelineOwnershipCheck(t *testing.T) {
+	store := newFakeDispatchStore()
+	svc := newFullTestService(store)
+	componentID, orgID, envID := uuid.New(), uuid.New(), uuid.New()
+	svc.componentMeta = strictComponentMeta{componentID: componentID, orgID: orgID}
+	svc.environmentMeta = fakeEnvMeta{env: &EnvironmentBinding{
+		ID: envID, ComponentID: componentID, Namespace: "default", Access: "kubeconfig",
+	}}
+
+	runs, err := svc.Trigger(uuid.New(), &models.TriggerRequest{
+		EnvironmentID: &envID, TriggeredBy: "tester",
+	})
+	if err != nil {
+		t.Fatalf("trigger: %v", err)
+	}
+	if got := runs[0].Phase; got != models.PipelineRunPendingQueue && got != runnerapi.PipelineRunPending {
+		t.Fatalf("触发后 run 应处于待执行态，得到 %s（message=%q）", got, runs[0].Message)
+	}
+	jobs := store.all()
+	if len(jobs) != 1 {
+		t.Fatalf("应入队恰好 1 个 dispatch，得到 %d", len(jobs))
+	}
+	if jobs[0].ExecKind != models.ExecKindKubernetes {
+		t.Fatalf("dispatch 行应盖 kubernetes 执行种类，得到 %q", jobs[0].ExecKind)
+	}
+	if jobs[0].EnvironmentID != envID {
+		t.Fatalf("dispatch 行 environment_id 应为 %s，得到 %s", envID, jobs[0].EnvironmentID)
 	}
 }
