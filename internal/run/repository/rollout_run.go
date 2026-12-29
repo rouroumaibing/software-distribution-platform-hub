@@ -129,6 +129,12 @@ func (r *RolloutRunRepository) UpsertSnapshot(taskRunID uuid.UUID, ts runnerapi.
 				CurrentWeight:    ts.CurrentWeight,
 				StartTime:        &at,
 			}
+			// A terminal first frame (e.g. a fast-failing rollout) must stamp
+			// completion_time on insert too; otherwise the row reads as never
+			// finished even though its phase is terminal.
+			if runnerapi.IsRolloutTerminal(ts.Phase) {
+				row.CompletionTime = &at
+			}
 			row.StepHistory = datatypes.JSON([]byte("[]"))
 			if err := tx.Create(&row).Error; err != nil {
 				return err
