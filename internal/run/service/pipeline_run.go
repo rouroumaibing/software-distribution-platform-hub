@@ -31,9 +31,13 @@ import (
 const defaultTargetNamespace = "default"
 
 // Trigger assembles a PipelineRunSpec from the pipeline's current stages/tasks
-// and dispatches it. If req.TargetIDs is set, the same trigger fans out to
-// every listed environment (one independent PipelineRun per target); otherwise
-// a single run is created on the auto/selected target.
+// and dispatches it. The environment path (hub#117) is primary: EnvironmentID
+// names the environment directly and every run input (namespace, access
+// channel, credentials) is read from that row. EnvironmentIDs fans out to one
+// independent PipelineRun per environment. The target path (TargetID /
+// TargetIDs) is the deprecated compatibility entry and still resolves the
+// environment from (component, target, namespace) so run rows keep carrying
+// environment_id.
 func (s *PipelineRunService) Trigger(pipelineID uuid.UUID, req *models.TriggerRequest) ([]*models.PipelineRun, error) {
 	// §5.1 变更窗口（平台级特性开关）：开启后仅允许窗口内触发。所有来源
 	// （manual/cron/webhook/event）同口径 —— 窗口挡的是"变更时机"，不分渠道。
@@ -41,6 +45,12 @@ func (s *PipelineRunService) Trigger(pipelineID uuid.UUID, req *models.TriggerRe
 		if err := s.changeWindowGuard(); err != nil {
 			return nil, err
 		}
+	}
+	if len(req.EnvironmentIDs) > 0 {
+		return s.triggerFanoutByEnvironment(pipelineID, req)
+	}
+	if req.EnvironmentID != nil {
+		return s.triggerByEnvironment(pipelineID, req, *req.EnvironmentID)
 	}
 	if len(req.TargetIDs) > 0 {
 		return s.triggerFanout(pipelineID, req)
@@ -78,6 +88,204 @@ func (s *PipelineRunService) Trigger(pipelineID uuid.UUID, req *models.TriggerRe
 		return nil, err
 	}
 	return []*models.PipelineRun{run}, nil
+}
+
+// resolveEnvironmentBinding loads the environment a trigger names and checks
+// it belongs to the pipeline's component. A pipeline may only deploy to its
+// own component's environments — otherwise any pipeline could target any
+// environment by id. Returns the pipeline's env type as well, so callers can
+// check the access channel matches the pipeline scope in one step.
+func (s *PipelineRunService) resolveEnvironmentBinding(pipelineID, envID uuid.UUID) (EnvironmentBinding, error) {
+	if s.environmentMeta == nil {
+		return EnvironmentBinding{}, common.ErrBadRequest.WithError(
+			fmt.Errorf("environment attribution is not wired; cannot trigger by environment"))
+	}
+	env, ok := s.environmentMeta.GetEnvironment(envID)
+	if !ok {
+		return EnvironmentBinding{}, common.DomainErrorWithReasons(common.KindRun, http.StatusNotFound, 3,
+			"Environment Not Found", fmt.Sprintf("environment %s does not exist", envID))
+	}
+	if s.componentMeta == nil {
+		return env, nil
+	}
+	componentID, _, err := s.componentMeta.ResolveComponentOrg(pipelineID)
+	if err != nil {
+		return EnvironmentBinding{}, fmt.Errorf("resolve pipeline %s component: %w", pipelineID, err)
+	}
+	if componentID != uuid.Nil && componentID != env.ComponentID {
+		return EnvironmentBinding{}, common.DomainErrorWithReasons(common.KindRun, http.StatusBadRequest, 4,
+			"Environment Component Mismatch",
+			fmt.Sprintf("environment %s belongs to component %s, but the pipeline belongs to component %s", envID, env.ComponentID, componentID))
+	}
+	return env, nil
+}
+
+// triggerByEnvironment creates one run bound to the named environment. The
+// namespace comes from the environment row (req.TargetNamespace is ignored on
+// this path): an environment IS its deployment target + namespace, so letting
+// the request override it would silently deploy somewhere other than where
+// the environment was configured to go.
+func (s *PipelineRunService) triggerByEnvironment(pipelineID uuid.UUID, req *models.TriggerRequest, envID uuid.UUID) ([]*models.PipelineRun, error) {
+	env, err := s.resolveEnvironmentBinding(pipelineID, envID)
+	if err != nil {
+		return nil, err
+	}
+	p, err := s.pipelineRepo.GetByID(pipelineID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.assertEnvironmentMatchesPipeline(p.EnvType, env); err != nil {
+		return nil, err
+	}
+	// PR-1 keeps run.target_id as the dispatch/status-routing key (PR-2 retires
+	// it). The environment row still carries the target it was created against,
+	// so the run is anchored to that target and the rest of the pipeline —
+	// enqueueDispatch, ApplyStatus lookup by (cr_name, target_id), SDP_TARGET_ID
+	// — works unchanged.
+	targetID, err := s.targetOfEnvironment(env.ID)
+	if err != nil {
+		return nil, err
+	}
+	ns := env.Namespace
+	if ns == "" {
+		ns = defaultTargetNamespace
+	}
+	spec, err := s.buildSpec(pipelineID, req, env.ID, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.enforceProductionApproval(spec, productionGuardTargets(targetID, nil)); err != nil {
+		return nil, err
+	}
+	paramsJSON, err := json.Marshal(s.triggerParams(p, env.ID, req.Params))
+	if err != nil {
+		return nil, err
+	}
+	run, err := s.createRun(createRunInputs{pipelineID: pipelineID, targetID: targetID, envID: &env.ID, spec: spec, ns: ns, paramsJSON: paramsJSON, version: p.Version, req: req})
+	if err != nil {
+		return nil, err
+	}
+	return []*models.PipelineRun{run}, nil
+}
+
+// triggerFanoutByEnvironment mirrors triggerFanout for the environment path:
+// one independent PipelineRun per environment, with the production approval
+// gate evaluated on the first spec BEFORE any run is created (B-11: a rejected
+// fan-out leaves nothing behind). A failure mid-loop cancels the runs already
+// created through the normal cancel path.
+func (s *PipelineRunService) triggerFanoutByEnvironment(pipelineID uuid.UUID, req *models.TriggerRequest) ([]*models.PipelineRun, error) {
+	envs := make([]EnvironmentBinding, 0, len(req.EnvironmentIDs))
+	for _, id := range req.EnvironmentIDs {
+		env, err := s.resolveEnvironmentBinding(pipelineID, id)
+		if err != nil {
+			return nil, err
+		}
+		envs = append(envs, env)
+	}
+	p, err := s.pipelineRepo.GetByID(pipelineID)
+	if err != nil {
+		return nil, err
+	}
+	for _, env := range envs {
+		if err := s.assertEnvironmentMatchesPipeline(p.EnvType, env); err != nil {
+			return nil, err
+		}
+	}
+	firstEnv := envs[0]
+	firstTarget, err := s.targetOfEnvironment(firstEnv.ID)
+	if err != nil {
+		return nil, err
+	}
+	firstSpec, err := s.buildSpec(pipelineID, req, firstEnv.ID, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.enforceProductionApproval(firstSpec, productionGuardTargets(firstTarget, nil)); err != nil {
+		return nil, err
+	}
+
+	runs := make([]*models.PipelineRun, 0, len(envs))
+	for _, env := range envs {
+		targetID, err := s.targetOfEnvironment(env.ID)
+		if err != nil {
+			s.abortFanout(runs)
+			return nil, err
+		}
+		ns := env.Namespace
+		if ns == "" {
+			ns = defaultTargetNamespace
+		}
+		// 每个环境各自的 values 覆盖：spec 与 params 必须按环境独立构建。
+		spec, err := s.buildSpec(pipelineID, req, env.ID, nil)
+		if err != nil {
+			s.abortFanout(runs)
+			return nil, err
+		}
+		paramsJSON, err := json.Marshal(s.triggerParams(p, env.ID, req.Params))
+		if err != nil {
+			s.abortFanout(runs)
+			return nil, err
+		}
+		run, err := s.createRun(createRunInputs{pipelineID: pipelineID, targetID: targetID, envID: &env.ID, spec: spec, ns: ns, paramsJSON: paramsJSON, version: p.Version, req: req})
+		if err != nil {
+			s.abortFanout(runs)
+			return nil, err
+		}
+		runs = append(runs, run)
+	}
+	return runs, nil
+}
+
+// abortFanout cancels every run a partially-built fan-out already created
+// (queued / pending runs retire locally with their dispatch job; runs whose
+// job already reached the executor receive the cancel command).
+func (s *PipelineRunService) abortFanout(runs []*models.PipelineRun) {
+	for _, done := range runs {
+		if cerr := s.CancelRun(context.Background(), done.ID, "system:fanout-abort"); cerr != nil {
+			applog.Warnf("run: fanout abort cancel failed for run %s: %v", done.ID, cerr)
+		}
+	}
+}
+
+// targetOfEnvironment returns the target an environment was created against.
+// PR-1 bridge (hub#117): run rows still carry target_id as the dispatch /
+// status-routing key; the environment row is the source of truth for it.
+func (s *PipelineRunService) targetOfEnvironment(envID uuid.UUID) (uuid.UUID, error) {
+	if s.environmentMeta == nil {
+		return uuid.Nil, common.ErrBadRequest.WithError(fmt.Errorf("environment attribution is not wired"))
+	}
+	tid, ok := s.environmentMeta.TargetOfEnvironment(envID)
+	if !ok {
+		return uuid.Nil, common.DomainErrorWithReasons(common.KindRun, http.StatusConflict, 5,
+			"Environment Has No Target",
+			fmt.Sprintf("environment %s is not bound to a deployment target; re-save its access configuration", envID))
+	}
+	return tid, nil
+}
+
+// assertEnvironmentMatchesPipeline rejects a trigger whose environment access
+// channel is not the pipeline's environment kind (kubeconfig ↔ kubernetes,
+// ssh ↔ vm). The pipeline's scope decides which task fields are meaningful
+// (vm tasks have no image / releaseConfig), so a mismatch would run a task
+// whose configuration was silently ignored.
+func (s *PipelineRunService) assertEnvironmentMatchesPipeline(envType string, env EnvironmentBinding) error {
+	if envType == "" {
+		envType = pipelinemodels.PipelineEnvTypeKubernetes
+	}
+	want := map[string]string{
+		"kubeconfig": pipelinemodels.PipelineEnvTypeKubernetes,
+		"ssh":        pipelinemodels.PipelineEnvTypeVM,
+	}[env.Access]
+	if want == "" {
+		return common.ErrBadRequest.WithError(
+			fmt.Errorf("environment %s has unsupported access channel %q", env.ID, env.Access))
+	}
+	if want != envType {
+		return common.DomainErrorWithReasons(common.KindRun, http.StatusBadRequest, 1,
+			"Target Environment Type Mismatch",
+			fmt.Sprintf("流水线作用域为 %s，但环境 %q（%s）是 %s 类型", envType, env.ID, env.Access, want))
+	}
+	return nil
 }
 
 // resolveTriggerEnvironment resolves the environment a (pipeline, target,
@@ -211,6 +419,9 @@ func firstNonEmpty(vals ...string) string {
 type createRunInputs struct {
 	pipelineID uuid.UUID
 	targetID   uuid.UUID
+	// envID is set when the trigger named the environment directly (hub#117);
+	// nil = legacy target path, where denormalizeOwnership resolves it.
+	envID      *uuid.UUID
 	spec       *runnerapi.PipelineRunSpec
 	ns         string
 	paramsJSON []byte
@@ -241,6 +452,13 @@ func (s *PipelineRunService) createRun(in createRunInputs) (*models.PipelineRun,
 		TriggerSource:  triggerSourceOf(req),
 	}
 	componentID, orgID, haveMeta := s.denormalizeOwnership(pipelineID, targetID, ns, run)
+	// An environment-named trigger already knows its binding: stamp it instead
+	// of trusting the (component, target, ns) reverse lookup, which is
+	// best-effort and could leave the row environment-less on ambiguity.
+	if in.envID != nil {
+		eid := *in.envID
+		run.EnvironmentID = &eid
+	}
 	// Pin the config version whose overrides fed this run. Resolved after
 	// denormalizeOwnership so the environment binding is already on the row;
 	// an unpinned run (no config document / pinner not wired) is valid.

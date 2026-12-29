@@ -110,6 +110,32 @@ type environmentMetaResolver struct {
 	envRepo *envrepo.EnvironmentRepository
 }
 
+// GetEnvironment implements runsvc.EnvironmentMetaStore (hub#117): the
+// environment-named trigger reads its binding straight from the row.
+func (r *environmentMetaResolver) GetEnvironment(id uuid.UUID) (runsvc.EnvironmentBinding, bool) {
+	env, err := r.envRepo.GetByID(id)
+	if err != nil {
+		applog.Warnf("run: environment lookup failed (environment=%s): %v", id, err)
+		return runsvc.EnvironmentBinding{}, false
+	}
+	return runsvc.EnvironmentBinding{
+		ID:          env.ID,
+		ComponentID: env.ComponentID,
+		Namespace:   env.Namespace,
+		Access:      env.Access,
+	}, true
+}
+
+// TargetOfEnvironment implements runsvc.EnvironmentMetaStore: PR-1 bridge so
+// run rows keep routing dispatch/status by target_id until targets retire.
+func (r *environmentMetaResolver) TargetOfEnvironment(id uuid.UUID) (uuid.UUID, bool) {
+	env, err := r.envRepo.GetByID(id)
+	if err != nil || env.TargetID == uuid.Nil {
+		return uuid.Nil, false
+	}
+	return env.TargetID, true
+}
+
 func (r *environmentMetaResolver) UniqueByComponentTargetNamespace(componentID, targetID uuid.UUID, namespace string) (uuid.UUID, bool) {
 	envID, ok, err := r.envRepo.UniqueForComponentTargetNamespace(componentID, targetID, namespace)
 	if err != nil {

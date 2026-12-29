@@ -2208,6 +2208,17 @@
                     "description": "CommitSHA records the resolved commit for audit display.",
                     "type": "string"
                 },
+                "environmentId": {
+                    "description": "EnvironmentID selects the environment (component + target + namespace\n+ credentials, hub#117) this run deploys to. Preferred over TargetID;\nthe namespace is taken from the environment row, so TargetNamespace is\nignored when this is set.",
+                    "type": "string"
+                },
+                "environmentIds": {
+                    "description": "EnvironmentIDs fans the trigger out to multiple environments: one\nindependent PipelineRun per listed environment. When set, EnvironmentID\nand TargetID(s) are ignored.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "params": {
                     "description": "Params are substituted into task command/args/env by the runner.",
                     "type": "array",
@@ -2226,18 +2237,18 @@
                     "type": "string"
                 },
                 "targetId": {
-                    "description": "TargetID overrides target selection. If nil/empty, the hub picks the\nfirst online target. Ignored when TargetIDs is set.",
+                    "description": "TargetID overrides target selection. If nil/empty, the hub picks the\nfirst online target. Ignored when EnvironmentID(s) or TargetIDs is set.\n\nDeprecated: targets are being retired (hub#117). Accepted for the\ncompatibility window; new callers send EnvironmentID.",
                     "type": "string"
                 },
                 "targetIds": {
-                    "description": "TargetIDs fans the trigger out to multiple environments: one independent\nPipelineRun is created per listed target (each keeps the 1:1 run↔target\ninvariant). Targets only need to EXIST, not be online — the durable\ndispatch queue delivers each run once its Runner reconnects.\nWhen set, TargetID is ignored.",
+                    "description": "TargetIDs fans the trigger out to multiple environments: one independent\nPipelineRun is created per listed target (each keeps the 1:1 run↔target\ninvariant). Targets only need to EXIST, not be online — the durable\ndispatch queue delivers each run once its Runner reconnects.\nWhen set, TargetID is ignored.\n\nDeprecated: see TargetID.",
                     "type": "array",
                     "items": {
                         "type": "string"
                     }
                 },
                 "targetNamespace": {
-                    "description": "TargetNamespace is the K8s namespace the runner creates Jobs in.\nDefaults to \"default\" when empty.",
+                    "description": "TargetNamespace is the K8s namespace the runner creates Jobs in.\nDefaults to \"default\" when empty. Ignored when EnvironmentID(s) is set\n(the environment's own namespace wins).",
                     "type": "string"
                 },
                 "timeoutSeconds": {

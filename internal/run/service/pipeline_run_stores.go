@@ -191,12 +191,36 @@ type ComponentMetaStore interface {
 	ResolveComponentOrg(pipelineID uuid.UUID) (componentID, orgID uuid.UUID, err error)
 }
 
-// EnvironmentMetaStore resolves the environment a run binds to, from the
-// trigger-time (component, target, namespace) triple. ok=false = absent or
-// ambiguous — the run row stays environment-less (fail-open; ui-12 §5.1
-// 环境覆盖档的执行前提：run 行反规范化 environment_id).
+// EnvironmentMetaStore resolves the environment a run binds to.
+//
+// GetEnvironment is the primary path (hub#117): the trigger names an
+// environment and the run reads everything it needs from that row —
+// the namespace, the access channel (kubeconfig | ssh) and the owning
+// component. A missing environment is a caller error, surfaced as ok=false.
+//
+// UniqueByComponentTargetNamespace is the legacy path for triggers that still
+// name a target (deprecated TargetID / TargetIDs): it maps the trigger-time
+// (component, target, namespace) triple to the single matching environment.
+// ok=false = absent or ambiguous — the run row stays environment-less
+// (fail-open; ui-12 §5.1 环境覆盖档的执行前提：run 行反规范化 environment_id).
 type EnvironmentMetaStore interface {
+	GetEnvironment(id uuid.UUID) (EnvironmentBinding, bool)
+	// TargetOfEnvironment returns the target the environment was created
+	// against. PR-1 bridge (hub#117): run rows still route dispatch and
+	// status by target_id until PR-2 retires the targets table.
+	TargetOfEnvironment(id uuid.UUID) (targetID uuid.UUID, ok bool)
 	UniqueByComponentTargetNamespace(componentID, targetID uuid.UUID, namespace string) (envID uuid.UUID, ok bool)
+}
+
+// EnvironmentBinding is the minimal projection of an environment row the run
+// service needs. Kept as a local type so run does not import
+// internal/environment (wire-boundary: run owns only its own models).
+type EnvironmentBinding struct {
+	ID          uuid.UUID
+	ComponentID uuid.UUID
+	Namespace   string
+	// Access is the live target-access channel: kubeconfig | ssh.
+	Access string
 }
 
 // ConfigPinner resolves the component_env_configs version a run should pin at

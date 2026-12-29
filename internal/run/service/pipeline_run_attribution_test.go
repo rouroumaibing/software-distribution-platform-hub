@@ -24,10 +24,29 @@ func (f fakeComponentMeta) ResolveComponentOrg(uuid.UUID) (uuid.UUID, uuid.UUID,
 type fakeEnvMeta struct {
 	envID uuid.UUID
 	ok    bool
+	// env 是 GetEnvironment 的返回源（hub#117 环境触发路径）。nil = 环境不存在。
+	env *EnvironmentBinding
+	// targetID 是 TargetOfEnvironment 的返回值（PR-1 桥接：run 行仍以
+	// target_id 路由 dispatch / status）。零值 = 该环境未绑定目标。
+	targetID uuid.UUID
 }
 
 func (f fakeEnvMeta) UniqueByComponentTargetNamespace(uuid.UUID, uuid.UUID, string) (uuid.UUID, bool) {
 	return f.envID, f.ok
+}
+
+func (f fakeEnvMeta) GetEnvironment(id uuid.UUID) (EnvironmentBinding, bool) {
+	if f.env == nil || f.env.ID != id {
+		return EnvironmentBinding{}, false
+	}
+	return *f.env, true
+}
+
+func (f fakeEnvMeta) TargetOfEnvironment(id uuid.UUID) (uuid.UUID, bool) {
+	if f.env == nil || f.env.ID != id || f.targetID == uuid.Nil {
+		return uuid.Nil, false
+	}
+	return f.targetID, true
 }
 
 func TestTriggerStampsOrgAndEnvironmentAttribution(t *testing.T) {
