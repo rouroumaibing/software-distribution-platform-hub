@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"testing"
@@ -230,4 +231,66 @@ func TestFacetComponents_IgnoresComponentID(t *testing.T) {
 		t.Fatalf("facet must ignore ComponentID and list both; got %v", ids)
 	}
 	_ = fmt.Sprintf("%v", ids)
+}
+
+// A zero-row page must serialize as `"items": []`, never `"items": null`.
+// GORM's Scan does not allocate the destination on zero rows, so a nil slice
+// used to leak through OKPaged and crash the console's `runRows.length`
+// render (Run Center went blank on a fresh install with no runs). The filter
+// below matches a uuid that was never seeded, so the result set is empty.
+func TestFindAll_ZeroRowsIsNonNilSlice(t *testing.T) {
+	gdb := pgRunListDB(t)
+	seed := &runListSeed{}
+	t.Cleanup(func() { seed.cleanup(gdb) })
+	repo := NewPipelineRunRepository(gdb)
+
+	ghost := uuid.New()
+	rows, total, err := repo.FindAll(common.Pagination{Page: 1, PageSize: 20}, RunFilter{ComponentID: ghost})
+	if err != nil {
+		t.Fatalf("FindAll: %v", err)
+	}
+	if total != 0 || len(rows) != 0 {
+		t.Fatalf("expected empty page, got total=%d len=%d", total, len(rows))
+	}
+	if rows == nil {
+		t.Fatal("FindAll returned a nil slice on zero rows; JSON would be null")
+	}
+	assertItemsSerializeAsEmptyArray(t, rows)
+}
+
+// Same contract for the facet dropdown (GET /runs/facets).
+func TestFacetComponents_ZeroRowsIsNonNilSlice(t *testing.T) {
+	gdb := pgRunListDB(t)
+	seed := &runListSeed{}
+	t.Cleanup(func() { seed.cleanup(gdb) })
+	repo := NewPipelineRunRepository(gdb)
+
+	ghost := uuid.New()
+	rows, err := repo.FacetComponents(RunFilter{ComponentID: ghost})
+	if err != nil {
+		t.Fatalf("FacetComponents: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("expected empty facets, got %d", len(rows))
+	}
+	if rows == nil {
+		t.Fatal("FacetComponents returned a nil slice on zero rows; JSON would be null")
+	}
+	assertItemsSerializeAsEmptyArray(t, rows)
+}
+
+// assertItemsSerializeAsEmptyArray wraps the slice the way common.OKPaged does
+// and asserts the wire form is an empty JSON array, not null.
+func assertItemsSerializeAsEmptyArray(t *testing.T, items any) {
+	t.Helper()
+	payload := struct {
+		Items any `json:"items"`
+	}{Items: items}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if string(b) != `{"items":[]}` {
+		t.Fatalf("items must serialize as [] on zero rows, got %s", b)
+	}
 }

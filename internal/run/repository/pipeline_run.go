@@ -149,8 +149,12 @@ func applyRunFilter(db *gorm.DB, f RunFilter) *gorm.DB {
 
 // FindAll lists runs across all pipelines (Run Center) with their ownership
 // names. See applyRunFilter for the filter semantics.
+//
+// A zero-row page is returned as a non-nil empty slice: GORM's Scan does not
+// allocate the destination on zero rows, so a nil slice would reach the JSON
+// envelope as `"items": null` and break the console's `T[]` list contract.
 func (r *PipelineRunRepository) FindAll(p common.Pagination, f RunFilter) ([]RunListRow, int64, error) {
-	var rows []RunListRow
+	rows := []RunListRow{}
 	var total int64
 	base := func(db *gorm.DB) *gorm.DB { return applyRunFilter(runOwnershipJoins(db), f) }
 	if err := base(r.DB.Model(&models.PipelineRun{})).Count(&total).Error; err != nil {
@@ -184,6 +188,10 @@ type ComponentFacet struct {
 // GROUP BY rather than SELECT DISTINCT: PostgreSQL requires every ORDER BY
 // expression of a DISTINCT query to appear in the select list, and the
 // display names are what we sort by.
+//
+// Zero matches are returned as a non-nil empty slice (same reason as FindAll:
+// GORM's Scan leaves a nil destination on zero rows, which would serialize as
+// `"items": null`).
 func (r *PipelineRunRepository) FacetComponents(f RunFilter) ([]ComponentFacet, error) {
 	f.ComponentID = uuid.Nil
 	cols := "COALESCE(c.id, '00000000-0000-0000-0000-000000000000'::uuid) AS component_id, " +
@@ -195,7 +203,7 @@ func (r *PipelineRunRepository) FacetComponents(f RunFilter) ([]ComponentFacet, 
 	group := "COALESCE(c.id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(c.name, ''), " +
 		"COALESCE(s.id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(s.name, ''), " +
 		"COALESCE(pipeline_runs.org_id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(o.name, '')"
-	var rows []ComponentFacet
+	rows := []ComponentFacet{}
 	err := applyRunFilter(runOwnershipJoins(r.DB.Model(&models.PipelineRun{})), f).
 		Select(cols).Group(group).
 		Order("org_name, service_name, component_name").
