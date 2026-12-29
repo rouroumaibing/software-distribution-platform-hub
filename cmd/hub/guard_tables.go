@@ -38,12 +38,8 @@ func domainRules() []middleware.DomainRule {
 		{Method: http.MethodDelete, Path: "/api/v1/variable-groups/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
 		{Method: http.MethodPost, Path: "/api/v1/releases", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
 		{Method: http.MethodPut, Path: "/api/v1/releases/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodDelete, Path: "/api/v1/releases/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		// —— 接入域（ops:ops:manage）：目标管理
-		{Method: http.MethodPost, Path: "/api/v1/targets", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
-		{Method: http.MethodPut, Path: "/api/v1/targets/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
-		{Method: http.MethodDelete, Path: "/api/v1/targets/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOpsManage},
-		// —— 组件域（两段式 ownership + RBAC）：组件 / 流水线 / 阶段 / 任务
+	{Method: http.MethodDelete, Path: "/api/v1/releases/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+	// —— 组件域（两段式 ownership + RBAC）：组件 / 流水线 / 阶段 / 任务
 		{Method: http.MethodPut, Path: "/api/v1/components/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionComponentUpdate, Resource: middleware.ResourceComponent, Param: "id"},
 		{Method: http.MethodDelete, Path: "/api/v1/components/:id", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionComponentDelete, Resource: middleware.ResourceComponent, Param: "id"},
 		{Method: http.MethodPost, Path: "/api/v1/pipelines", Kind: middleware.DomainKindComponent, Permission: permmodels.ActionPipelineCreate, Resource: middleware.ResourceComponent, BodyField: "componentId"},
