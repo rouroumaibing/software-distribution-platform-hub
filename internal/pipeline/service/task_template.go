@@ -156,6 +156,15 @@ func (s *TaskTemplateService) Update(id uuid.UUID, t *models.PipelineTaskTemplat
 	}
 
 	t.StageID = cur.StageID
+	// Name follows the same "unset means keep" contract as the JSON columns
+	// below: Save writes every column, so a partial PUT that omits name would
+	// otherwise blank it — and two blanked names in one stage collide on the
+	// (stage_id, name) unique index (hub#125). CreatedAt is a creation-time
+	// fact and is never taken from the body.
+	if t.Name == "" {
+		t.Name = cur.Name
+	}
+	t.CreatedAt = cur.CreatedAt
 	keep := func(dst *datatypes.JSON, curVal datatypes.JSON, def string) {
 		if len(*dst) == 0 {
 			if len(curVal) > 0 {
