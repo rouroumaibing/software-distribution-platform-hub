@@ -33,7 +33,7 @@ func mkState() *State {
 
 func TestEvaluateScalingTowardWeight(t *testing.T) {
 	s := mkState()
-	d := Evaluate(s, 0, 0, 4, true)
+	d := Evaluate(s, 0, 0, 4, true, time.Now())
 	if d.Phase != runnerapi.RolloutProgressing {
 		t.Fatalf("expected Progressing while scaling, got %s", d.Phase)
 	}
@@ -45,7 +45,7 @@ func TestEvaluateScalingTowardWeight(t *testing.T) {
 func TestEvaluateWaitingForPodsReady(t *testing.T) {
 	s := mkState()
 	s.Status.CurrentWeight = 50
-	d := Evaluate(s, 0, 2, 4, false)
+	d := Evaluate(s, 0, 2, 4, false, time.Now())
 	if d.ConsecutiveFailures != 0 {
 		t.Fatalf("pods-not-ready should not increment failures, got %d", d.ConsecutiveFailures)
 	}
@@ -57,7 +57,7 @@ func TestEvaluateWaitingForPodsReady(t *testing.T) {
 func TestEvaluateHealthFailureCounts(t *testing.T) {
 	s := mkState()
 	s.Status.CurrentWeight = 50
-	d := Evaluate(s, 2, 2, 4, false)
+	d := Evaluate(s, 2, 2, 4, false, time.Now())
 	if d.ConsecutiveFailures != 1 {
 		t.Fatalf("expected consecutive failures 1, got %d", d.ConsecutiveFailures)
 	}
@@ -67,7 +67,7 @@ func TestEvaluateHealthFailureTriggersRollback(t *testing.T) {
 	s := mkState()
 	s.Status.CurrentWeight = 50
 	s.Status.ConsecutiveFailures = 2
-	d := Evaluate(s, 2, 2, 4, false)
+	d := Evaluate(s, 2, 2, 4, false, time.Now())
 	if d.Phase != runnerapi.RolloutRollingBack {
 		t.Fatalf("expected RollingBack past threshold, got %s", d.Phase)
 	}
@@ -80,7 +80,7 @@ func TestEvaluateHealthFailureTriggersRollback(t *testing.T) {
 func TestEvaluateHealthyAdvances(t *testing.T) {
 	s := mkState()
 	s.Status.CurrentWeight = 50
-	d := Evaluate(s, 2, 2, 4, true)
+	d := Evaluate(s, 2, 2, 4, true, time.Now())
 	if d.CurrentStepIndex != 1 {
 		t.Fatalf("expected to advance to step index 1, got %d", d.CurrentStepIndex)
 	}
@@ -93,7 +93,7 @@ func TestEvaluateAllStepsComplete(t *testing.T) {
 	s := mkState()
 	s.Status.CurrentStepIndex = 1
 	s.Status.CurrentWeight = 50
-	d := Evaluate(s, 2, 2, 4, true)
+	d := Evaluate(s, 2, 2, 4, true, time.Now())
 	if d.Phase != runnerapi.RolloutHealthy {
 		t.Fatalf("expected Healthy when steps exhausted, got %s", d.Phase)
 	}
@@ -104,7 +104,7 @@ func TestHTTPProbeHealthCheckType(t *testing.T) {
 	s.Spec.HealthCheck.Type = runnerapi.HealthCheckHTTPProbe
 	s.Spec.HealthCheck.HTTPPath = "/healthz"
 	s.Status.CurrentWeight = 50
-	d := Evaluate(s, 2, 2, 4, false)
+	d := Evaluate(s, 2, 2, 4, false, time.Now())
 	if d.ConsecutiveFailures != 1 {
 		t.Fatalf("HTTPProbe failure should count, got %d", d.ConsecutiveFailures)
 	}
@@ -119,7 +119,7 @@ func TestTimedPauseHoldsUntilElapsed(t *testing.T) {
 	}
 	s.Status.CurrentStepIndex = 1
 	s.Status.CurrentWeight = 50
-	d := Evaluate(s, 2, 2, 4, true)
+	d := Evaluate(s, 2, 2, 4, true, time.Now())
 	if d.Phase != runnerapi.RolloutPaused {
 		t.Fatalf("fresh pause should stay Paused, got %s", d.Phase)
 	}
@@ -129,23 +129,23 @@ func TestTimedPauseHoldsUntilElapsed(t *testing.T) {
 	elapsed := metav1.NewTime(time.Now().Add(-time.Minute))
 	s.Status.PauseStartTime = &elapsed
 	s.Status.PauseStepIndex = 0
-	d = Evaluate(s, 2, 2, 4, true)
+	d = Evaluate(s, 2, 2, 4, true, time.Now())
 	if d.Phase != runnerapi.RolloutPaused {
 		t.Fatalf("cross-step clock must not advance the pause, got %s", d.Phase)
 	}
 	s.Status.PauseStepIndex = 1
-	d = Evaluate(s, 2, 2, 4, false)
+	d = Evaluate(s, 2, 2, 4, false, time.Now())
 	if d.Phase != runnerapi.RolloutPaused {
 		t.Fatalf("unhealthy pause must not advance, got %s", d.Phase)
 	}
 	recent := metav1.Now()
 	s.Status.PauseStartTime = &recent
-	d = Evaluate(s, 2, 2, 4, true)
+	d = Evaluate(s, 2, 2, 4, true, time.Now())
 	if d.Phase != runnerapi.RolloutPaused {
 		t.Fatalf("unelapsed pause must not advance, got %s", d.Phase)
 	}
 	s.Status.PauseStartTime = &elapsed
-	d = Evaluate(s, 2, 2, 4, true)
+	d = Evaluate(s, 2, 2, 4, true, time.Now())
 	if d.CurrentStepIndex != 2 {
 		t.Fatalf("elapsed pause should advance to step 2, got %d", d.CurrentStepIndex)
 	}
@@ -159,7 +159,7 @@ func TestEvaluateHealthFailureWithoutAutoRollbackFails(t *testing.T) {
 	s.Spec.AutoRollback = false
 	s.Status.CurrentWeight = 50
 	s.Status.ConsecutiveFailures = 2
-	d := Evaluate(s, 2, 2, 4, false)
+	d := Evaluate(s, 2, 2, 4, false, time.Now())
 	if d.Phase != runnerapi.RolloutFailed {
 		t.Fatalf("expected Failed past threshold without auto-rollback, got %s", d.Phase)
 	}
@@ -176,7 +176,7 @@ func TestEvaluateBelowThresholdWithoutAutoRollbackProgresses(t *testing.T) {
 	s.Spec.AutoRollback = false
 	s.Status.CurrentWeight = 50
 	s.Status.ConsecutiveFailures = 1
-	d := Evaluate(s, 2, 2, 4, false)
+	d := Evaluate(s, 2, 2, 4, false, time.Now())
 	if d.Phase != runnerapi.RolloutProgressing {
 		t.Fatalf("expected Progressing below threshold, got %s", d.Phase)
 	}
@@ -188,7 +188,7 @@ func TestRollbackHoldsUntilCanaryScaledDown(t *testing.T) {
 	s.Status.CurrentWeight = 50
 	s.Status.ConsecutiveFailures = 3
 
-	d := Evaluate(s, 1, 0, 4, false)
+	d := Evaluate(s, 1, 0, 4, false, time.Now())
 	if d.Phase != runnerapi.RolloutRollingBack {
 		t.Fatalf("mid-rollback must hold RollingBack, got %s", d.Phase)
 	}
@@ -199,7 +199,7 @@ func TestRollbackHoldsUntilCanaryScaledDown(t *testing.T) {
 		t.Fatalf("rollback hold must keep the failure count, got %d", d.ConsecutiveFailures)
 	}
 
-	d = Evaluate(s, 0, 0, 4, false)
+	d = Evaluate(s, 0, 0, 4, false, time.Now())
 	if d.Phase != runnerapi.RolloutRolledBack {
 		t.Fatalf("scaled-down canary must end RolledBack, got %s", d.Phase)
 	}
@@ -213,13 +213,13 @@ func TestLowWeightFloorsAtOneCanaryReplica(t *testing.T) {
 	s := mkState()
 	s.Spec.Steps = []runnerapi.CanaryStep{{SetWeight: &w}}
 
-	d := Evaluate(s, 0, 0, 2, false)
+	d := Evaluate(s, 0, 0, 2, false, time.Now())
 	if d.CurrentWeight != 5 || d.CanaryReplicas != 1 || d.StableReplicas != 1 {
 		t.Fatalf("5%% of 2 replicas must floor at 1 canary pod: %+v", d)
 	}
 
 	s.Status.CurrentWeight = 5
-	d = Evaluate(s, 1, 1, 2, true)
+	d = Evaluate(s, 1, 1, 2, true, time.Now())
 	if d.CurrentStepIndex != 1 {
 		t.Fatalf("healthy floored canary must advance, got step %d", d.CurrentStepIndex)
 	}
@@ -227,7 +227,7 @@ func TestLowWeightFloorsAtOneCanaryReplica(t *testing.T) {
 	zero := int32(0)
 	s.Status.CurrentWeight = 0
 	s.Spec.Steps = []runnerapi.CanaryStep{{SetWeight: &zero}}
-	d = Evaluate(s, 0, 0, 2, false)
+	d = Evaluate(s, 0, 0, 2, false, time.Now())
 	if d.CanaryReplicas != 0 {
 		t.Fatalf("weight 0 must keep 0 canary pods, got %d", d.CanaryReplicas)
 	}

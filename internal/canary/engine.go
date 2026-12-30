@@ -60,9 +60,15 @@ type Decision struct {
 	ConsecutiveFailures int32
 	RequeueAfter        time.Duration
 	Message             string
+	// PauseStarted is true only on the tick that FIRST lands on a
+	// Duration-carrying pause step (no clock armed yet). It tells the
+	// controller to arm the timed-pause clock — the engine is pure and has
+	// no clock of its own, so the controller owns "now" (hub#123).
+	PauseStarted bool
 }
 
-// Evaluate computes the next Decision for a rollout.
+// Evaluate computes the next Decision for a rollout. now is the current time
+// injected by the caller so timed-pause expiry is deterministic under test.
 //
 //	canaryReady   = canary Deployment's Status.AvailableReplicas
 //	canaryDesired = canary Deployment's Spec.Replicas (last scaled-to value)
@@ -75,7 +81,7 @@ type Decision struct {
 // canary pods Ready and healthy, then advance. Pause steps hold at the
 // current weight. AutoRollback reverts to 0% canary once health fails past
 // the threshold.
-func Evaluate(s *State, canaryReady, canaryDesired, totalReplicas int32, healthy bool) Decision {
+func Evaluate(s *State, canaryReady, canaryDesired, totalReplicas int32, healthy bool, now time.Time) Decision {
 	spec := s.Spec
 	status := s.Status
 
@@ -122,9 +128,13 @@ func Evaluate(s *State, canaryReady, canaryDesired, totalReplicas int32, healthy
 			with(runnerapi.RolloutPaused, "paused at step")
 		if step.Pause.Duration != nil {
 			d.RequeueAfter = step.Pause.Duration.Duration
-			if status.PauseStartTime != nil &&
-				status.PauseStepIndex == status.CurrentStepIndex &&
-				time.Since(status.PauseStartTime.Time) >= step.Pause.Duration.Duration && healthy {
+			// No clock armed for this step yet: signal the controller to arm
+			// one. The controller owns "now" so this engine stays pure.
+			if status.PauseStartTime == nil || status.PauseStepIndex != status.CurrentStepIndex {
+				d.PauseStarted = true
+				return d
+			}
+			if now.Sub(status.PauseStartTime.Time) >= step.Pause.Duration.Duration && healthy {
 				d.Phase = runnerapi.RolloutProgressing
 				d.CurrentStepIndex = status.CurrentStepIndex + 1
 				d.Message = "pause elapsed, advancing"

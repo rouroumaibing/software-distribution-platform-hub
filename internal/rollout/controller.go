@@ -185,8 +185,9 @@ func (c *Controller) Advance(ctx context.Context) (time.Duration, error) {
 	// total, and the total must be stable across ticks even though ApplyWeight
 	// mutates stable.spec.replicas below (hub#121).
 	total := c.resolveTotalReplicas(view.TotalReplicas)
-	d := canary.Evaluate(&c.state, view.CanaryReady, view.CanaryDesired, total, view.Healthy)
-	c.applyDecisionState(d)
+	now := time.Now()
+	d := canary.Evaluate(&c.state, view.CanaryReady, view.CanaryDesired, total, view.Healthy, now)
+	c.applyDecisionState(d, now)
 	if err := c.client.ApplyWeight(ctx, c.namespace, c.spec.WorkloadRef, d.CanaryReplicas, d.StableReplicas, d.CurrentWeight, &c.specView); err != nil {
 		return 0, fmt.Errorf("rollout apply weight %s: %w", c.spec.WorkloadRef, err)
 	}
@@ -208,7 +209,7 @@ func (c *Controller) Control(ctx context.Context, action ControlAction) error {
 		// Rollback overrides an operator hold: it is a safety action.
 		c.state.Status.OperatorPaused = false
 		d := canary.RollbackDecision(&c.state, c.currentTotal())
-		c.applyDecisionState(d)
+		c.applyDecisionState(d, time.Now())
 		if err := c.client.ApplyWeight(ctx, c.namespace, c.spec.WorkloadRef, d.CanaryReplicas, d.StableReplicas, d.CurrentWeight, &c.specView); err != nil {
 			return fmt.Errorf("rollout rollback apply: %w", err)
 		}
@@ -266,14 +267,34 @@ func (c *Controller) currentTotal() int32 {
 	return 2 // same fallback as canary engine when no live replicas are known
 }
 
-// applyDecisionState copies a decision into the mutable status.
-func (c *Controller) applyDecisionState(d canary.Decision) {
+// applyDecisionState copies a decision into the mutable status and owns the
+// timed-pause clock's lifecycle (hub#123):
+//
+//   - arm:   the engine signalled PauseStarted (first tick on a Duration
+//     pause step) -> stamp now and the step index.
+//   - clear: the step index moved (timed expiry, operator promote, or a
+//     skipped step) -> the clock belongs to the previous step and must
+//     not leak into the next one.
+//
+// The engine never reads a clock itself; this is the single place "now"
+// enters the decision state, which also keeps restore-after-failover
+// (hub#120b) the only other writer.
+func (c *Controller) applyDecisionState(d canary.Decision, now time.Time) {
+	stepMoved := d.CurrentStepIndex != c.state.Status.CurrentStepIndex
 	c.state.Status.Phase = d.Phase
 	c.state.Status.CurrentStepIndex = d.CurrentStepIndex
 	c.state.Status.CurrentWeight = d.CurrentWeight
 	c.state.Status.ConsecutiveFailures = d.ConsecutiveFailures
 	if d.Message != "" {
 		c.lastMessage = d.Message
+	}
+	if stepMoved {
+		c.state.Status.PauseStartTime = nil
+		c.state.Status.PauseStepIndex = 0
+	}
+	if d.PauseStarted {
+		c.state.Status.PauseStartTime = &metav1.Time{Time: now}
+		c.state.Status.PauseStepIndex = d.CurrentStepIndex
 	}
 }
 

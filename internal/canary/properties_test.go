@@ -53,7 +53,7 @@ func TestTimedPauseStatusClockInvariants(t *testing.T) {
 		s.Status.PauseStartTime = &started
 		s.Status.PauseStepIndex = idx
 
-		d := Evaluate(s, 0, 0, 4, healthy)
+		d := Evaluate(s, 0, 0, 4, healthy, time.Now())
 		wantAdvance := idx == s.Status.CurrentStepIndex && elapsed >= duration && healthy
 		gotAdvance := d.CurrentStepIndex == 1 && d.Phase == runnerapi.RolloutProgressing
 		if gotAdvance != wantAdvance {
