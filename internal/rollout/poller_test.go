@@ -2,6 +2,8 @@ package rollout
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -126,5 +128,101 @@ func TestPollerGateBlocksTick(t *testing.T) {
 	cancel()
 	if f.observeN != 0 {
 		t.Fatalf("standby instance must not tick, observed %d times", f.observeN)
+	}
+}
+
+// staticDiscoverer returns a fixed candidate list; tests mutate it to model
+// the database changing between ticks.
+type staticDiscoverer struct {
+	cands []RolloutCandidate
+	calls int
+}
+
+func (s *staticDiscoverer) DiscoverRollouts(context.Context) ([]RolloutCandidate, error) {
+	s.calls++
+	return s.cands, nil
+}
+
+func discoverablePoller(f TargetClient, gate func() bool) *Poller {
+	p := NewPoller(nil, &recordingSnapshots{}, &recordingResults{}, time.Millisecond, gate)
+	p.factory = func(uuid.UUID) (TargetClient, error) { return f, nil }
+	return p
+}
+
+// hub#119: a candidate with no live entry is registered exactly once, and
+// stays at one entry across repeated ticks (the DB row keeps existing, the
+// local entry is what says "already running").
+func TestPollerDiscoverRegistersOncePerCandidate(t *testing.T) {
+	f := &fakeTarget{view: WorkloadView{TotalReplicas: 4}, healthFn: func(_, _ int32) bool { return true }}
+	p := discoverablePoller(f, nil)
+	taskID := uuid.New()
+	d := &staticDiscoverer{cands: []RolloutCandidate{{
+		RunID: uuid.New(), TaskRunID: taskID, EnvironmentID: uuid.New(), Namespace: "ns", Spec: oneStepSpec(),
+	}}}
+	p.SetDiscoverer(d)
+
+	p.discover(context.Background())
+	p.discover(context.Background())
+	p.discover(context.Background())
+
+	if p.Len() != 1 {
+		t.Fatalf("entries after 3 discover ticks = %d, want exactly 1", p.Len())
+	}
+	if p.entry(taskID) == nil {
+		t.Fatal("the discovered task must have a live entry")
+	}
+}
+
+// hub#119 failover: a fresh poller (new master, empty entries) picks up
+// every in-flight candidate on its first tick — no process-local state
+// needs to survive the handover because the database is the source.
+func TestPollerDiscoverNewMasterAdoptsInFlight(t *testing.T) {
+	f := &fakeTarget{view: WorkloadView{TotalReplicas: 4}, healthFn: func(_, _ int32) bool { return true }}
+	old := discoverablePoller(f, nil)
+	taskID := uuid.New()
+	d := &staticDiscoverer{cands: []RolloutCandidate{{
+		RunID: uuid.New(), TaskRunID: taskID, EnvironmentID: uuid.New(), Namespace: "ns", Spec: oneStepSpec(),
+	}}}
+	old.SetDiscoverer(d)
+	old.discover(context.Background())
+
+	// The old master dies; the new one starts with nothing in memory.
+	fresh := discoverablePoller(f, nil)
+	fresh.SetDiscoverer(d)
+	fresh.discover(context.Background())
+
+	if fresh.Len() != 1 || fresh.entry(taskID) == nil {
+		t.Fatalf("new master must adopt the in-flight rollout, entries=%d", fresh.Len())
+	}
+}
+
+// A candidate whose kubeconfig cannot be resolved yet is skipped, not
+// cached as failed: the next tick retries it once the environment is ready.
+func TestPollerDiscoverRetriesAfterFactoryError(t *testing.T) {
+	p := discoverablePoller(&fakeTarget{}, nil)
+	taskID := uuid.New()
+	d := &staticDiscoverer{cands: []RolloutCandidate{{
+		RunID: uuid.New(), TaskRunID: taskID, EnvironmentID: uuid.New(), Namespace: "ns", Spec: oneStepSpec(),
+	}}}
+	p.SetDiscoverer(d)
+
+	var fail atomic.Bool
+	fail.Store(true)
+	p.factory = func(uuid.UUID) (TargetClient, error) {
+		if fail.Load() {
+			return nil, errors.New("kubeconfig not ready")
+		}
+		return &fakeTarget{}, nil
+	}
+
+	p.discover(context.Background())
+	if p.Len() != 0 {
+		t.Fatalf("a factory failure must not leave a half-built entry, got %d", p.Len())
+	}
+
+	fail.Store(false)
+	p.discover(context.Background())
+	if p.Len() != 1 {
+		t.Fatalf("the candidate must be retried on the next tick, entries=%d", p.Len())
 	}
 }

@@ -6,7 +6,6 @@ package service
 // 而不是错误码。
 
 import (
-	"context"
 	"testing"
 
 	"github.com/google/uuid"
@@ -71,7 +70,7 @@ func TestApplyStatus_StaleSegmentFrameDiscarded(t *testing.T) {
 	run := &models.PipelineRun{ID: uuid.New(), EnvironmentID: uuid.New(), CRName: "pr-gate", CRNamespace: "ns", Phase: runnerapi.PipelineRunRunning}
 	svc, tasks, old, _ := segmentGateService(t, run)
 
-	err := svc.ApplyStatus(context.Background(), run.EnvironmentID, segmentFrame(run, old.String(), runnerapi.PipelineRunFailed))
+	err := svc.ApplyStatus(run.EnvironmentID, segmentFrame(run, old.String(), runnerapi.PipelineRunFailed))
 	if err != nil {
 		t.Fatalf("stale frame must be discarded silently, got err=%v", err)
 	}
@@ -93,7 +92,7 @@ func TestApplyStatus_CurrentSegmentFrameApplied(t *testing.T) {
 	run := &models.PipelineRun{ID: uuid.New(), EnvironmentID: uuid.New(), CRName: "pr-gate", CRNamespace: "ns", Phase: runnerapi.PipelineRunRunning}
 	svc, tasks, _, latest := segmentGateService(t, run)
 
-	if err := svc.ApplyStatus(context.Background(), run.EnvironmentID, segmentFrame(run, latest.String(), runnerapi.PipelineRunFailed)); err != nil {
+	if err := svc.ApplyStatus(run.EnvironmentID, segmentFrame(run, latest.String(), runnerapi.PipelineRunFailed)); err != nil {
 		t.Fatalf("current frame: %v", err)
 	}
 	if len(tasks.saved) != 1 || tasks.saved[0].Phase != runnerapi.TaskRunFailed {

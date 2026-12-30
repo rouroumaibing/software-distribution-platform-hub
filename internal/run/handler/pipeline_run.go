@@ -480,7 +480,10 @@ func (h *PipelineRunHandler) ControlRollout(c *gin.Context) {
 	middleware.SetAuditReason(c, req.Reason, req.Ticket)
 
 	if err := h.svc.ControlRollout(c.Request.Context(), runID, taskName, runnerapi.RolloutAction(req.Action), operator); err != nil {
-		common.Fail(c, http.StatusInternalServerError, err)
+		// A standby replica refuses with a coded 409 that names the master
+		// (hub#119); let the APIError's own status through instead of the
+		// blanket 500 so the console can retry against the hinted replica.
+		common.AbortWithError(c, err)
 		return
 	}
 	common.OK(c, gin.H{"message": "rollout control dispatched", "taskName": taskName, "action": req.Action})

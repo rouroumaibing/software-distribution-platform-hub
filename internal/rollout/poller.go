@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"k8s.io/client-go/kubernetes"
 
+	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
@@ -27,18 +28,38 @@ type ResultSink interface {
 // func so tests can inject a fake without a real cluster.
 type ClientFactory func(environmentID uuid.UUID) (TargetClient, error)
 
+// Discoverer lists Release tasks that should have a live Controller. The
+// master tick calls it before advancing: any candidate without a local entry
+// is registered. Because only the master ticks, the local entries map is the
+// cluster truth — this is what makes hub#119's "one Controller per rollout"
+// hold without a cross-replica lock, and what lets a new master pick up every
+// in-flight rollout after a failover.
+type Discoverer interface {
+	DiscoverRollouts(ctx context.Context) ([]RolloutCandidate, error)
+}
+
+// RolloutCandidate is one rollout the poller may need to start.
+type RolloutCandidate struct {
+	RunID, TaskRunID, EnvironmentID uuid.UUID
+	Namespace                       string
+	Spec                            runnerapi.RolloutSpec
+}
+
 // Poller owns one Controller per active rollout and ticks them on a single
 // goroutine. The hub starts it only on the master replica (coordGate), so
 // there is exactly one decision-maker per rollout — no cross-replica CAS
 // needed for the in-memory state (the same pattern as the executor sweep).
+// Controller registration is ALSO master-only (hub#119): candidates come from
+// the database via Discoverer on each tick, never from the status callback.
 type Poller struct {
-	mu        sync.Mutex
-	entries   map[uuid.UUID]*entry
-	factory   ClientFactory
-	snapshots SnapshotSink
-	results   ResultSink
-	interval  time.Duration
-	gate      func() bool
+	mu         sync.Mutex
+	entries    map[uuid.UUID]*entry
+	factory    ClientFactory
+	snapshots  SnapshotSink
+	results    ResultSink
+	interval   time.Duration
+	gate       func() bool
+	discoverer Discoverer
 }
 
 type entry struct {
@@ -64,9 +85,19 @@ func NewPoller(factory ClientFactory, snapshots SnapshotSink, results ResultSink
 	}
 }
 
-// Start adds or replaces a rollout under taskRunID. spec comes from the
-// trigger-time payload. Repeated Start is idempotent for the same task.
+// SetDiscoverer injects the candidate source. Nil (the default) keeps the
+// poller in explicit-start mode, which is what the tests use.
+func (p *Poller) SetDiscoverer(d Discoverer) { p.discoverer = d }
+
+// Start registers a rollout under taskRunID unless one is already live.
+// spec comes from the trigger-time payload. Unlike the pre-#119 behaviour it
+// does NOT replace an existing entry: discovery calls Start every tick for
+// every candidate, and replacing would reset the Controller's step clock.
+// Cancel / rerun go through Stop, which is the only retire path.
 func (p *Poller) Start(taskRunID, environmentID uuid.UUID, namespace string, spec runnerapi.RolloutSpec) error {
+	if e := p.entry(taskRunID); e != nil {
+		return nil
+	}
 	client, err := p.factory(environmentID)
 	if err != nil {
 		return err
@@ -87,6 +118,38 @@ func (p *Poller) Start(taskRunID, environmentID uuid.UUID, namespace string, spe
 	p.entries[taskRunID] = &entry{controller: ctrl, client: client, next: time.Now()}
 	p.mu.Unlock()
 	return nil
+}
+
+// entry returns the live entry for taskRunID, or nil.
+func (p *Poller) entry(taskRunID uuid.UUID) *entry {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.entries[taskRunID]
+}
+
+// discover registers a Controller for every candidate that has none. Errors
+// from the source are logged and retried next tick; a candidate whose
+// kubeconfig cannot be resolved is skipped the same way (the environment may
+// not be ready yet) and will be re-attempted.
+func (p *Poller) discover(ctx context.Context) {
+	if p.discoverer == nil {
+		return
+	}
+	cands, err := p.discoverer.DiscoverRollouts(ctx)
+	if err != nil {
+		applog.Warnf("rollout: discover candidates: %v", err)
+		return
+	}
+	for _, c := range cands {
+		if p.entry(c.TaskRunID) != nil {
+			continue
+		}
+		if err := p.Start(c.TaskRunID, c.EnvironmentID, c.Namespace, c.Spec); err != nil {
+			applog.Warnf("rollout: start discovered task %s: %v", c.TaskRunID, err)
+			continue
+		}
+		applog.Infof("rollout: discovered and started task %s run %s workload %s", c.TaskRunID, c.RunID, c.Spec.WorkloadRef)
+	}
 }
 
 // Control routes an operator command to a live rollout.
@@ -140,6 +203,7 @@ func (p *Poller) Run(ctx context.Context) {
 			if p.gate != nil && !p.gate() {
 				continue
 			}
+			p.discover(ctx)
 			p.tick(ctx)
 		}
 	}

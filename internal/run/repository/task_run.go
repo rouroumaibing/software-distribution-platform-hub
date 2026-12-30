@@ -36,6 +36,24 @@ func (r *TaskRunRepository) GetByRunAndTaskName(runID uuid.UUID, taskName string
 	return &tr, err
 }
 
+// ListSucceededReleaseTasks feeds the master's rollout discovery tick
+// (hub#119): every Release-type task row in phase Succeeded, oldest first.
+// The caller decides which of them still need a Controller.
+func (r *TaskRunRepository) ListSucceededReleaseTasks() ([]models.TaskRun, error) {
+	var tasks []models.TaskRun
+	err := r.DB.Where("type = ? AND phase = ?", runnerapi.TaskTypeRelease, runnerapi.TaskRunSucceeded).
+		Order("created_at asc").Find(&tasks).Error
+	return tasks, err
+}
+
+// GetRolloutTask resolves a task row by primary key so the rollout terminal
+// callback can find its owning run without a process-local index.
+func (r *TaskRunRepository) GetRolloutTask(taskRunID uuid.UUID) (*models.TaskRun, error) {
+	var tr models.TaskRun
+	err := r.DB.First(&tr, "id = ?", taskRunID).Error
+	return &tr, err
+}
+
 // SaveStatus upserts a TaskRun row from a Runner status summary, matched by
 // (pipeline_run_id, task_name). On first sight it creates the row (filling
 // CRName from the summary); subsequent calls update phase/timing in place.

@@ -32,7 +32,7 @@ func (f *fakeSink) Get(id uuid.UUID) (*runmodels.PipelineRun, error) {
 	return f.run, nil
 }
 
-func (f *fakeSink) ApplyStatus(_ context.Context, _ uuid.UUID, p *runnerapi.StatusUpdatePayload) error {
+func (f *fakeSink) ApplyStatus(_ uuid.UUID, p *runnerapi.StatusUpdatePayload) error {
 	f.status = append(f.status, p)
 	return nil
 }

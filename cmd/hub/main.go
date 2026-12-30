@@ -472,9 +472,20 @@ func main() {
 	}
 	rolloutCoord := runsvc.NewRolloutCoordinator(rolloutFactory, rolloutRunRepo,
 		runSvc.FinishRolloutTask, 5*time.Second, coordGate(coord))
+	// hub#119: the poller discovers candidates from the database on every
+	// master tick instead of being started by the status callback. The
+	// candidate source is the run service itself (set after construction,
+	// same cycle as SetRolloutDriver).
+	rolloutCoord.SetCandidateSource(runSvc.ListRolloutCandidates)
 	runSvc.SetRolloutDriver(rolloutCoord)
+	// hub#119: a standby replica refuses rollout control with the master's
+	// address so the console can retry there. Coordination off = no hint,
+	// ControlRollout still gates on sweepGate (nil = always master).
+	if coord != nil {
+		runSvc.SetMasterHint(coord.MasterHint)
+	}
 	go rolloutCoord.Run(ctx)
-	applog.Infof("hub: rollout poller started (master-gated)")
+	applog.Infof("hub: rollout poller started (master-gated, discovery on each tick)")
 	// runner-auth.md §4 (#29-D)：签发端点仅装配 run 作用域校验面（窄接口
 	// 适配器，DeclaredKeysForRun 对齐 RunKeyScope）。全局声明集桥已移除，
 	// 无 run 身份的签发一律 403；artifact 域不 import run 栈。

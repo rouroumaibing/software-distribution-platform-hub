@@ -131,6 +131,10 @@ type PipelineRunService struct {
 	// 经 SetExecWake 注入（executor 依赖本服务的 token minter，构造顺序在后）。
 	execWake func()
 
+	// masterHint reports the presumed master PodIP so ControlRollout can
+	// redirect a standby's client (hub#119). Nil when coordination is off.
+	masterHint func() string
+
 	// policySummary is the effective policy captured at construction time.
 	policySummary string
 
@@ -234,9 +238,7 @@ func NewPipelineRunServiceWithOptions(
 		sweepGate:           opts.SweepGate,
 		execWake:            opts.ExecWake,
 		configPinner:        opts.ConfigPinner,
-		rolloutRuntimeState: rolloutRuntimeState{
-			rolloutStarted: map[uuid.UUID]uuid.UUID{},
-		},
+		rolloutRuntimeState: rolloutRuntimeState{},
 	}
 	if opts.RolloutRefluxEnabled {
 		s.rolloutStore = opts.RolloutStore
@@ -275,6 +277,11 @@ func NewPipelineRunServiceWithOptions(
 // executor depends on this service's token minter and is therefore built
 // later in main; this setter closes that cycle (#49).
 func (s *PipelineRunService) SetExecWake(fn func()) { s.execWake = fn }
+
+// SetMasterHint installs the coordinator's master-address lookup after
+// construction (hub#119). ControlRollout uses it to tell a client which
+// replica to retry on when this instance is a standby.
+func (s *PipelineRunService) SetMasterHint(fn func() string) { s.masterHint = fn }
 
 // wakeExecutor pokes the executor after a dispatch row becomes claimable.
 // Safe to call with the hook unset (test fixtures) and never blocks.

@@ -42,6 +42,26 @@ func (s *statefulTaskStore) ListByPipelineRunID(uuid.UUID) ([]models.TaskRun, er
 	return append([]models.TaskRun(nil), s.rows...), nil
 }
 
+// rolloutCandidateSource double for the master discovery tick (hub#119).
+func (s *statefulTaskStore) ListSucceededReleaseTasks() ([]models.TaskRun, error) {
+	var out []models.TaskRun
+	for _, r := range s.rows {
+		if r.Type == runnerapi.TaskTypeRelease && r.Phase == runnerapi.TaskRunSucceeded {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func (s *statefulTaskStore) GetRolloutTask(id uuid.UUID) (*models.TaskRun, error) {
+	for i := range s.rows {
+		if s.rows[i].ID == id {
+			return &s.rows[i], nil
+		}
+	}
+	return nil, gorm.ErrRecordNotFound
+}
+
 type statefulApprovalStore struct{ rows []models.PipelineApproval }
 
 func (s *statefulApprovalStore) Create(*models.PipelineApproval) error { return nil }

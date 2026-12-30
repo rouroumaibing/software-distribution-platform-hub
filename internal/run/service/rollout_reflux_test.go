@@ -5,7 +5,6 @@ package service
 // 无快照 → 不调用；store 失败 → 状态回写不受影响（best-effort）。
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -89,7 +88,7 @@ func TestApplyStatus_ReflexRolloutSnapshotUpserts(t *testing.T) {
 	store := &recordingRolloutStore{}
 	svc := refluxService(run, store)
 
-	if err := svc.ApplyStatus(context.Background(), run.EnvironmentID, refluxPayload(run, 30, true)); err != nil {
+	if err := svc.ApplyStatus(run.EnvironmentID, refluxPayload(run, 30, true)); err != nil {
 		t.Fatalf("ApplyStatus: %v", err)
 	}
 	if store.calls != 1 {
@@ -105,7 +104,7 @@ func TestApplyStatus_NoRolloutFieldSkipsStore(t *testing.T) {
 	store := &recordingRolloutStore{}
 	svc := refluxService(run, store)
 
-	if err := svc.ApplyStatus(context.Background(), run.EnvironmentID, refluxPayload(run, 0, false)); err != nil {
+	if err := svc.ApplyStatus(run.EnvironmentID, refluxPayload(run, 0, false)); err != nil {
 		t.Fatalf("ApplyStatus: %v", err)
 	}
 	if store.calls != 0 {
@@ -118,7 +117,7 @@ func TestApplyStatus_RolloutStoreFailureDoesNotBreakStatusWrite(t *testing.T) {
 	store := &recordingRolloutStore{fail: errors.New("db down")}
 	svc := refluxService(run, store)
 
-	if err := svc.ApplyStatus(context.Background(), run.EnvironmentID, refluxPayload(run, 50, true)); err != nil {
+	if err := svc.ApplyStatus(run.EnvironmentID, refluxPayload(run, 50, true)); err != nil {
 		t.Fatalf("快照落库失败必须不影响状态回写，got %v", err)
 	}
 	if run.Phase != runnerapi.PipelineRunRunning {

@@ -1,15 +1,17 @@
 package service
 
-// Hub-side rollout runtime glue (PLANS #41 S3). The run service starts a
-// progressive-delivery poller when a Release task's deployment Job reports
-// Succeeded (the user's helm/kubectl Job has deployed stable+canary workloads),
-// maps the terminal rollout back onto the task phase, and re-enters the
-// orchestrator so downstream tasks advance. All target I/O lives in
-// internal/rollout; this file only bridges hub tables and callbacks.
+// Hub-side rollout runtime glue (PLANS #41 S3, hub#119). The hub-side poller is
+// started by the master replica's tick loop, NOT by the status callback: a
+// Release task's deployment Job reports Succeeded through exec-callback, which
+// only writes the task row. Every master tick then scans for Release tasks
+// that are Succeeded with a RolloutSpec but have no live Controller, resolves
+// the canary plan from the dispatch payload, and registers them. Because only
+// the master ticks, the local entries map IS the cluster truth — no cross-
+// replica lock is needed. All target I/O lives in internal/rollout; this file
+// only bridges hub tables and callbacks.
 
 import (
 	"context"
-	"sync"
 
 	"github.com/google/uuid"
 
@@ -29,69 +31,85 @@ func (s *PipelineRunService) SetRolloutDriver(d RolloutDriver) {
 	s.rolloutDriver = d
 }
 
-// maybeStartRollout starts the canary poller once, when a Release task with
-// a Canary spec first reports Succeeded. Called from ApplyStatus after the
-// task status write. No-op unless a driver is wired.
-func (s *PipelineRunService) maybeStartRollout(ctx context.Context, run *models.PipelineRun, taskName string, phase runnerapi.TaskRunPhase) {
-	if s.rolloutDriver == nil || phase != runnerapi.TaskRunSucceeded {
-		return
-	}
-	tr, err := s.taskRepo.GetByRunAndTaskName(run.ID, taskName)
-	if err != nil || tr == nil || tr.Type != runnerapi.TaskTypeRelease {
-		return
-	}
-	s.rolloutStartedMu.Lock()
-	if _, ok := s.rolloutStarted[tr.ID]; ok {
-		s.rolloutStartedMu.Unlock()
-		return
-	}
-	s.rolloutStarted[tr.ID] = run.ID
-	s.rolloutStartedMu.Unlock()
-
-	apply, aerr := s.latestApply(run.ID)
-	if aerr != nil {
-		s.unmarkRolloutStarted(tr.ID)
-		return
-	}
-	var spec *runnerapi.RolloutSpec
-	for i := range apply.Spec.Tasks {
-		t := &apply.Spec.Tasks[i]
-		if t.Name == taskName {
-			// The canary plan lives on the task's top-level RolloutSpec
-			// (buildSpec fills it from the template's rolloutConfig, and
-			// jobbuild keys the Release+Canary branch off the same field).
-			// ReleaseSpec.Canary was a duplicate with no writer anywhere.
-			spec = t.RolloutSpec
-			break
-		}
-	}
-	if spec == nil {
-		s.unmarkRolloutStarted(tr.ID)
-		return
-	}
-	if err := s.rolloutDriver.StartRollout(run.ID, tr.ID, run.EnvironmentID, run.CRNamespace, *spec); err != nil {
-		s.unmarkRolloutStarted(tr.ID)
-		applog.Warnf("run: start rollout poller for task %q run %s failed: %v", taskName, run.ID, err)
-		return
-	}
-	applog.Infof("run: rollout poller started for task %q run %s workload %s", taskName, run.ID, spec.WorkloadRef)
+// RolloutCandidate is one Release task the master should consider starting a
+// Controller for. The service layer fills every field from hub-owned tables so
+// the poller package needs no run-layer imports.
+type RolloutCandidate struct {
+	RunID         uuid.UUID
+	TaskRunID     uuid.UUID
+	EnvironmentID uuid.UUID
+	Namespace     string
+	Spec          runnerapi.RolloutSpec
 }
 
-func (s *PipelineRunService) unmarkRolloutStarted(taskRunID uuid.UUID) {
-	s.rolloutStartedMu.Lock()
-	delete(s.rolloutStarted, taskRunID)
-	s.rolloutStartedMu.Unlock()
+// rolloutCandidateSource is the optional persistence surface the master tick
+// uses to discover Succeeded Release tasks. Discovered by type assertion so
+// test doubles that never exercise the rollout path keep compiling.
+type rolloutCandidateSource interface {
+	// ListSucceededReleaseTasks returns Release-type task rows in phase
+	// Succeeded, oldest first. The caller filters by spec / liveness.
+	ListSucceededReleaseTasks() ([]models.TaskRun, error)
+	// GetRolloutTask resolves a task row by primary key so the terminal
+	// callback can find its owning run without any process-local index.
+	GetRolloutTask(taskRunID uuid.UUID) (*models.TaskRun, error)
+}
+
+// ListRolloutCandidates implements the master tick's discovery step: every
+// Succeeded Release task whose dispatch payload carries a RolloutSpec is a
+// candidate. Liveness (already has a Controller) is the poller's concern.
+func (s *PipelineRunService) ListRolloutCandidates(ctx context.Context) ([]RolloutCandidate, error) {
+	if s.rolloutDriver == nil {
+		return nil, nil
+	}
+	src, ok := s.taskRepo.(rolloutCandidateSource)
+	if !ok {
+		return nil, nil
+	}
+	rows, err := src.ListSucceededReleaseTasks()
+	if err != nil {
+		return nil, err
+	}
+	var out []RolloutCandidate
+	for i := range rows {
+		tr := &rows[i]
+		run, err := s.repo.GetByID(tr.PipelineRunID)
+		if err != nil || run == nil {
+			continue
+		}
+		apply, aerr := s.latestApply(run.ID)
+		if aerr != nil {
+			applog.Warnf("run: rollout candidate task %s run %s: %v", tr.ID, run.ID, aerr)
+			continue
+		}
+		var spec *runnerapi.RolloutSpec
+		for j := range apply.Spec.Tasks {
+			if apply.Spec.Tasks[j].Name == tr.TaskName {
+				// The canary plan lives on the task's top-level RolloutSpec
+				// (buildSpec fills it from the template's rolloutConfig).
+				spec = apply.Spec.Tasks[j].RolloutSpec
+				break
+			}
+		}
+		if spec == nil {
+			continue
+		}
+		out = append(out, RolloutCandidate{
+			RunID:         run.ID,
+			TaskRunID:     tr.ID,
+			EnvironmentID: run.EnvironmentID,
+			Namespace:     run.CRNamespace,
+			Spec:          *spec,
+		})
+	}
+	return out, nil
 }
 
 // FinishRolloutTask is the coordinator's terminal callback. It writes the
 // release task's phase and re-enters the orchestrator. Wired via a closure in
-// cmd/hub so the coordinator need not know the service.
+// cmd/hub so the coordinator need not know the service. The owning run is
+// resolved from the task row itself — there is no process-local task→run
+// index, so the callback works on whichever replica holds the Controller.
 func (s *PipelineRunService) FinishRolloutTask(taskRunID uuid.UUID, phase runnerapi.RolloutPhase, message string) error {
-	s.rolloutStartedMu.Lock()
-	runID, tracked := s.rolloutStarted[taskRunID]
-	delete(s.rolloutStarted, taskRunID)
-	s.rolloutStartedMu.Unlock()
-
 	// Outcome mapping derives from runnerapi.RolloutSucceeded so the task row
 	// and every other terminal-phase consumer agree on what "finished OK"
 	// means (#83). A non-terminal phase here is a programming error upstream;
@@ -102,25 +120,20 @@ func (s *PipelineRunService) FinishRolloutTask(taskRunID uuid.UUID, phase runner
 	} else {
 		taskPhase = runnerapi.TaskRunFailed
 	}
-	// Resolve the task row via the tracked run (rerun may have new rows, so
-	// match by the polled taskRunID through a full scan of the run's tasks).
-	if tracked {
-		rows, err := s.taskRepo.ListByPipelineRunID(runID)
-		if err == nil {
-			for i := range rows {
-				if rows[i].ID == taskRunID {
-					rows[i].Phase = taskPhase
-					rows[i].Message = message
-					if uerr := s.taskRepo.Upsert(&rows[i]); uerr != nil {
-						return uerr
-					}
-					break
-				}
-			}
-		}
-		return s.Advance(context.Background(), runID)
+	src, ok := s.taskRepo.(rolloutCandidateSource)
+	if !ok {
+		return nil
 	}
-	return nil
+	tr, err := src.GetRolloutTask(taskRunID)
+	if err != nil || tr == nil {
+		return err
+	}
+	tr.Phase = taskPhase
+	tr.Message = message
+	if err := s.taskRepo.Upsert(tr); err != nil {
+		return err
+	}
+	return s.Advance(context.Background(), tr.PipelineRunID)
 }
 
 // StopRollouts stops all canary pollers of a run (cancel / rerun).
@@ -129,19 +142,10 @@ func (s *PipelineRunService) StopRollouts(runID uuid.UUID) {
 		return
 	}
 	s.rolloutDriver.StopRunRollouts(runID)
-	s.rolloutStartedMu.Lock()
-	for tid, rid := range s.rolloutStarted {
-		if rid == runID {
-			delete(s.rolloutStarted, tid)
-		}
-	}
-	s.rolloutStartedMu.Unlock()
 }
 
 // rolloutRuntimeState holds the per-run bookkeeping used by the glue. It is
 // embedded in PipelineRunService alongside the existing fields.
 type rolloutRuntimeState struct {
-	rolloutDriver    RolloutDriver
-	rolloutStarted   map[uuid.UUID]uuid.UUID // taskRunID → runID
-	rolloutStartedMu sync.Mutex
+	rolloutDriver RolloutDriver
 }

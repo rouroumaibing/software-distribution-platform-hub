@@ -36,6 +36,9 @@ type RolloutCoordinator struct {
 	snapshotStore RolloutSnapshotStore
 	// finishTask marks the release task Succeeded/Failed and re-enters advance.
 	finishTask func(taskRunID uuid.UUID, phase runnerapi.RolloutPhase, message string) error
+	// candidates is the run service's discovery query (set after construction
+	// via SetCandidateSource because of the service→driver→service cycle).
+	candidates func(ctx context.Context) ([]RolloutCandidate, error)
 
 	// runTasks tracks taskRunIDs per run so a cancelled run can stop its canaries.
 	runTasksMu sync.Mutex
@@ -61,11 +64,56 @@ func NewRolloutCoordinator(
 	return c
 }
 
+// SetCandidateSource wires the run service's discovery query into the poller.
+// Must be called before Run; nil leaves the poller in explicit-start mode.
+func (c *RolloutCoordinator) SetCandidateSource(fn func(ctx context.Context) ([]RolloutCandidate, error)) {
+	c.candidates = fn
+	c.poller.SetDiscoverer(c)
+}
+
+// trackRun indexes taskRunID under runID so StopRunRollouts can find every
+// canary of a cancelled run. Both the explicit StartRollout path and the
+// discovery path go through here.
+func (c *RolloutCoordinator) trackRun(runID, taskRunID uuid.UUID) {
+	c.runTasksMu.Lock()
+	if c.runTasks[runID] == nil {
+		c.runTasks[runID] = map[uuid.UUID]struct{}{}
+	}
+	c.runTasks[runID][taskRunID] = struct{}{}
+	c.runTasksMu.Unlock()
+}
+
+// DiscoverRollouts implements rollout.Discoverer: hand the run service's
+// candidates straight through, translating the type so the rollout package
+// stays free of run-layer imports. Every candidate is indexed under its run
+// before the poller decides whether to start it, so a cancel that races the
+// discovery tick still finds the task.
+func (c *RolloutCoordinator) DiscoverRollouts(ctx context.Context) ([]rollout.RolloutCandidate, error) {
+	if c.candidates == nil {
+		return nil, nil
+	}
+	in, err := c.candidates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]rollout.RolloutCandidate, 0, len(in))
+	for _, rc := range in {
+		c.trackRun(rc.RunID, rc.TaskRunID)
+		out = append(out, rollout.RolloutCandidate{
+			RunID: rc.RunID, TaskRunID: rc.TaskRunID, EnvironmentID: rc.EnvironmentID,
+			Namespace: rc.Namespace, Spec: rc.Spec,
+		})
+	}
+	return out, nil
+}
+
 // Run starts the poller tick loop. Call on the goroutine that should own it.
 func (c *RolloutCoordinator) Run(ctx context.Context) { c.poller.Run(ctx) }
 
 // StartRollout registers a canary rollout with the poller. spec comes from the
-// trigger-time payload's Release task Canary sub-spec.
+// trigger-time payload's Release task Canary sub-spec. Only tests and
+// legacy callers use this directly; in production the master's discovery
+// tick registers every candidate.
 func (c *RolloutCoordinator) StartRollout(runID, taskRunID, environmentID uuid.UUID, namespace string, spec runnerapi.RolloutSpec) error {
 	if namespace == "" {
 		namespace = "default"
@@ -73,12 +121,7 @@ func (c *RolloutCoordinator) StartRollout(runID, taskRunID, environmentID uuid.U
 	if err := c.poller.Start(taskRunID, environmentID, namespace, spec); err != nil {
 		return err
 	}
-	c.runTasksMu.Lock()
-	if c.runTasks[runID] == nil {
-		c.runTasks[runID] = map[uuid.UUID]struct{}{}
-	}
-	c.runTasks[runID][taskRunID] = struct{}{}
-	c.runTasksMu.Unlock()
+	c.trackRun(runID, taskRunID)
 	return nil
 }
 

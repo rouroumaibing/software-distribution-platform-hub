@@ -486,7 +486,7 @@ func (s *PipelineRunService) denormalizeOwnership(pipelineID uuid.UUID, run *mod
 // update for one of our runs. It advances the run's phase and upserts each
 // task's progress. Unknown runs (e.g. from a Runner that restarted) are
 // ignored so a stray message can't create orphan history.
-func (s *PipelineRunService) ApplyStatus(ctx context.Context, environmentID uuid.UUID, payload *runnerapi.StatusUpdatePayload) error {
+func (s *PipelineRunService) ApplyStatus(environmentID uuid.UUID, payload *runnerapi.StatusUpdatePayload) error {
 	run, err := s.repo.GetByCRNameEnvironment(payload.PipelineRunName, environmentID)
 	if err != nil {
 		applog.Infof("run: status for unknown run %s on environment %s (ignored): %v", payload.PipelineRunName, environmentID, err)
@@ -587,10 +587,10 @@ func (s *PipelineRunService) ApplyStatus(ctx context.Context, environmentID uuid
 		if err := s.taskRepo.SaveStatus(run.ID, ts); err != nil {
 			return err
 		}
-		// S3: exec-mode Release task with a Canary sub-spec — the deployment
-		// Job succeeding means stable+canary workloads are in place; start the
-		// hub rollout poller (idempotent). No runner reflux in exec mode.
-		s.maybeStartRollout(ctx, run, ts.Name, ts.Phase)
+		// hub#119: the status callback only writes task fields. Starting a
+		// rollout Controller is a control-plane decision owned by the master
+		// replica's tick (Poller.discover), never by whichever replica the
+		// callback happened to land on.
 		// G-2：任务 Succeeded 且模板声明了 Produces → 登记制品行，前端制品
 		// Tab 才有数据。Best-effort，失败不影响状态回写。
 		s.registerProducedArtifacts(run, ts)
@@ -739,6 +739,21 @@ func (s *PipelineRunService) ControlRollout(ctx context.Context, runID uuid.UUID
 	// instead of a no-op.
 	if s.rolloutDriver == nil {
 		return fmt.Errorf("rollout control %s for run %s task %q: rollout driver not wired", action, runID, taskName)
+	}
+	// hub#119: Controllers live only on the master (discovery is master-
+	// gated), so a standby replica has nothing to route to. Refuse with the
+	// master's address instead of a bare 500 so the console can retry there —
+	// the same 409-plus-hint shape coordination's report endpoint uses.
+	if !s.gated() {
+		hint := "unknown"
+		if s.masterHint != nil {
+			if h := s.masterHint(); h != "" {
+				hint = h
+			}
+		}
+		return common.DomainErrorWithReasons(common.KindRun, http.StatusConflict, 6,
+			"rollout control must be sent to the master replica",
+			"master="+hint)
 	}
 	if err := s.rolloutDriver.ControlRollout(tr.ID, action); err != nil {
 		return fmt.Errorf("rollout control %s for run %s task %q: %w", action, runID, taskName, err)
