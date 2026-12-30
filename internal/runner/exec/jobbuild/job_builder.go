@@ -75,13 +75,14 @@ const (
 	// execmode can wire env overrides without this package importing os
 	// (G-7: all four are overridable via SDP_JOB_IMAGE_*).
 	//
-	// Each value is resolved at runtime by execmode, in this order:
-	//   git / curl:  SDP_JOB_IMAGE_GIT / SDP_JOB_IMAGE_ARTIFACT, else the constant.
-	//   helm / kubectl: SDP_JOB_IMAGE_HELM / SDP_JOB_IMAGE_KUBECTL, else
-	//   SDP_EXEC_IMAGE, else the constant.
-	// The exec image carries helm and kubectl, so SDP_EXEC_IMAGE is the
-	// default in a deployed hub and the two constants below are only reached
-	// when that env is absent (unit fixtures, a bare local run).
+	// Each value is resolved at runtime by execmode in the same order:
+	//   SDP_JOB_IMAGE_<TOOL>, else SDP_EXEC_IMAGE, else the constant.
+	// The exec image carries git, curl, sh, helm and kubectl, so a deployed
+	// hub needs no separate tool images in its registry; the four constants
+	// are only reached when SDP_EXEC_IMAGE is absent (unit fixtures, a bare
+	// local run). Keeping all four on one resolution rule matters: a hub
+	// deployed without a harbor must be able to run checkout / consume init
+	// containers too, not only Release tasks.
 	DefaultGitImage      = "harbor.sdpworkflow.com/sdp/git:2.45.2"
 	DefaultArtifactImage = "harbor.sdpworkflow.com/sdp/curl:8.8.0" // G-6：consume 需要 curl + sh
 

@@ -116,12 +116,12 @@ func runKubernetes(ctx context.Context, m *connMaterial, cb *CallbackClient) (bo
 // hub CA the task pods trust when calling back (empty = system trust pool).
 func newTargetJobBuilder(caPEM []byte) *jobbuild.JobBuilder {
 	builder := jobbuild.NewJobBuilder()
-	builder.GitImage = envOr("SDP_JOB_IMAGE_GIT", jobbuild.DefaultGitImage)
-	builder.ArtifactImage = envOr("SDP_JOB_IMAGE_ARTIFACT", jobbuild.DefaultArtifactImage)
-	// helm / kubectl ship inside the exec image, so Release task Jobs reuse
-	// that image by default instead of pulling a separate helm/kubectl image
-	// from the registry. SDP_JOB_IMAGE_* still overrides for registries that
-	// want a dedicated tool image.
+	// All four tool images resolve the same way (SDP_JOB_IMAGE_<TOOL>, else
+	// SDP_EXEC_IMAGE, else the constant): the exec image carries git, curl, sh,
+	// helm and kubectl, so a hub without a dedicated tool-image registry can
+	// run checkout / consume init containers as well as Release tasks.
+	builder.GitImage = envOr("SDP_JOB_IMAGE_GIT", envOr("SDP_EXEC_IMAGE", jobbuild.DefaultGitImage))
+	builder.ArtifactImage = envOr("SDP_JOB_IMAGE_ARTIFACT", envOr("SDP_EXEC_IMAGE", jobbuild.DefaultArtifactImage))
 	builder.HelmImage = envOr("SDP_JOB_IMAGE_HELM", envOr("SDP_EXEC_IMAGE", jobbuild.DefaultHelmImage))
 	builder.KubectlImage = envOr("SDP_JOB_IMAGE_KUBECTL", envOr("SDP_EXEC_IMAGE", jobbuild.DefaultKubectlImage))
 	builder.HubBaseURL = envOr("SDP_HUB_BASE_URL", "https://hub.sdp-workflow.svc:8080")
