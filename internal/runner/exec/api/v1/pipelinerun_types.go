@@ -370,8 +370,4 @@ type ReleaseSpec struct {
 
 	// TargetNamespace overrides the run namespace for this release.
 	TargetNamespace string `json:"targetNamespace,omitempty"`
-
-	// Canary, when set, drives a progressive rollout via the Rollout
-	// controller instead of a single apply.
-	Canary *RolloutSpec `json:"canary,omitempty"`
 }

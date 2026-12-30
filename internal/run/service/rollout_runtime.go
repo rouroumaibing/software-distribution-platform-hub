@@ -56,8 +56,12 @@ func (s *PipelineRunService) maybeStartRollout(ctx context.Context, run *models.
 	var spec *runnerapi.RolloutSpec
 	for i := range apply.Spec.Tasks {
 		t := &apply.Spec.Tasks[i]
-		if t.Name == taskName && t.ReleaseSpec != nil {
-			spec = t.ReleaseSpec.Canary
+		if t.Name == taskName {
+			// The canary plan lives on the task's top-level RolloutSpec
+			// (buildSpec fills it from the template's rolloutConfig, and
+			// jobbuild keys the Release+Canary branch off the same field).
+			// ReleaseSpec.Canary was a duplicate with no writer anywhere.
+			spec = t.RolloutSpec
 			break
 		}
 	}
