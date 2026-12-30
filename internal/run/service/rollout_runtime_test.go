@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -188,4 +189,58 @@ func TestControlRollout_StandbyRefusesWithMasterHint(t *testing.T) {
 	require.True(t, ok, "standby refusal must be a coded APIError, got %T", err)
 	require.Equal(t, http.StatusConflict, ae.Code)
 	require.Contains(t, ae.Reasons, "master=10.0.0.7")
+}
+
+// terminalAwareSnapshotStore implements both UpsertSnapshot and the optional
+// ListTerminalTaskRunIDs so the discovery step can consult it.
+type terminalAwareSnapshotStore struct {
+	terminal map[uuid.UUID]bool
+}
+
+func (s *terminalAwareSnapshotStore) UpsertSnapshot(uuid.UUID, runnerapi.RolloutStatusSummary, time.Time) error {
+	return nil
+}
+
+func (s *terminalAwareSnapshotStore) ListTerminalTaskRunIDs(ids []uuid.UUID) ([]uuid.UUID, error) {
+	var out []uuid.UUID
+	for _, id := range ids {
+		if s.terminal[id] {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+// A task whose rollout already reached a terminal phase must NOT come back as
+// a discovery candidate: its Controller entry is retired on completion, so
+// re-listing it would restart a finished rollout from step 0 on the next tick
+// (hub#122).
+func TestListRolloutCandidates_TerminalSnapshotExcluded(t *testing.T) {
+	spec := &runnerapi.RolloutSpec{WorkloadRef: "app", Steps: []runnerapi.CanaryStep{{SetWeight: int32Ptr(20)}}}
+	run := &models.PipelineRun{ID: uuid.New(), EnvironmentID: uuid.New(), CRNamespace: "ns", Phase: "Succeeded"}
+	tasks := []models.TaskRun{
+		{ID: uuid.New(), PipelineRunID: run.ID, TaskName: "canary", Type: runnerapi.TaskTypeRelease, Phase: runnerapi.TaskRunSucceeded},
+	}
+	f := newRolloutCandidateFixture(t, run, tasks, spec, "canary")
+	f.svc.rolloutStore = &terminalAwareSnapshotStore{terminal: map[uuid.UUID]bool{tasks[0].ID: true}}
+
+	cands, err := f.svc.ListRolloutCandidates(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, cands, "a task with a terminal rollout snapshot must not be re-discovered")
+}
+
+// A non-terminal snapshot (e.g. Paused by operator) must stay a candidate so
+// a new master can take the in-flight rollout over after a restart.
+func TestListRolloutCandidates_NonTerminalSnapshotStillCandidate(t *testing.T) {
+	spec := &runnerapi.RolloutSpec{WorkloadRef: "app", Steps: []runnerapi.CanaryStep{{SetWeight: int32Ptr(20)}}}
+	run := &models.PipelineRun{ID: uuid.New(), EnvironmentID: uuid.New(), CRNamespace: "ns", Phase: "Succeeded"}
+	tasks := []models.TaskRun{
+		{ID: uuid.New(), PipelineRunID: run.ID, TaskName: "canary", Type: runnerapi.TaskTypeRelease, Phase: runnerapi.TaskRunSucceeded},
+	}
+	f := newRolloutCandidateFixture(t, run, tasks, spec, "canary")
+	f.svc.rolloutStore = &terminalAwareSnapshotStore{} // nothing terminal
+
+	cands, err := f.svc.ListRolloutCandidates(context.Background())
+	require.NoError(t, err)
+	require.Len(t, cands, 1)
 }

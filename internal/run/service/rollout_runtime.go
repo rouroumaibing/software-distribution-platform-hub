@@ -45,6 +45,14 @@ type RolloutCandidate struct {
 // rolloutCandidateSource is the optional persistence surface the master tick
 // uses to discover Succeeded Release tasks. Discovered by type assertion so
 // test doubles that never exercise the rollout path keep compiling.
+// rolloutTerminalSnapshotStore is the optional half of RolloutSnapshotStore
+// the discovery step needs: which of these tasks already finished a rollout.
+// Discovered by type assertion so the five test fakes that implement only
+// UpsertSnapshot keep compiling.
+type rolloutTerminalSnapshotStore interface {
+	ListTerminalTaskRunIDs(taskRunIDs []uuid.UUID) ([]uuid.UUID, error)
+}
+
 type rolloutCandidateSource interface {
 	// ListSucceededReleaseTasks returns Release-type task rows in phase
 	// Succeeded, oldest first. The caller filters by spec / liveness.
@@ -69,9 +77,30 @@ func (s *PipelineRunService) ListRolloutCandidates(ctx context.Context) ([]Rollo
 	if err != nil {
 		return nil, err
 	}
+	// Retire candidates whose rollout already reached a terminal phase. A
+	// finished Controller's entry is removed from the poller, so without this
+	// the next tick would re-register the still-Succeeded task and restart
+	// the rollout from step 0 (hub#122).
+	finished := map[uuid.UUID]struct{}{}
+	if termSrc, ok := s.rolloutStore.(rolloutTerminalSnapshotStore); ok && len(rows) > 0 {
+		ids := make([]uuid.UUID, 0, len(rows))
+		for i := range rows {
+			ids = append(ids, rows[i].ID)
+		}
+		done, derr := termSrc.ListTerminalTaskRunIDs(ids)
+		if derr != nil {
+			return nil, derr
+		}
+		for _, id := range done {
+			finished[id] = struct{}{}
+		}
+	}
 	var out []RolloutCandidate
 	for i := range rows {
 		tr := &rows[i]
+		if _, skip := finished[tr.ID]; skip {
+			continue
+		}
 		run, err := s.repo.GetByID(tr.PipelineRunID)
 		if err != nil || run == nil {
 			continue

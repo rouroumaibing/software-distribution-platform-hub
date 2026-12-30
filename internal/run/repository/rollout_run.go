@@ -107,6 +107,27 @@ func (r *RolloutRunRepository) Delete(id uuid.UUID) error {
 // appending (at, phase, weight) to step_history so the hub accumulates the
 // progression timeline while the runner stays stateless. Best-effort callers
 // must not fail status writes when this errors — the error is returned for
+
+// ListTerminalTaskRunIDs returns the task_run_ids that already have a
+// terminal rollout snapshot (Healthy / Degraded / Failed / RolledBack). The
+// master tick's discovery step uses it to stop re-registering Controllers
+// for rollouts that already finished (hub#122): once a Controller reaches a
+// terminal phase its entry is retired, and without this filter the very next
+// tick would see the still-Succeeded task as a fresh candidate again.
+func (r *RolloutRunRepository) ListTerminalTaskRunIDs(taskRunIDs []uuid.UUID) ([]uuid.UUID, error) {
+	if len(taskRunIDs) == 0 {
+		return nil, nil
+	}
+	var ids []uuid.UUID
+	err := r.DB.Model(&models.RolloutRun{}).
+		Where("task_run_id IN ? AND phase IN ?", taskRunIDs, []runnerapi.RolloutPhase{
+			runnerapi.RolloutHealthy, runnerapi.RolloutDegraded,
+			runnerapi.RolloutFailed, runnerapi.RolloutRolledBack,
+		}).
+		Pluck("task_run_id", &ids).Error
+	return ids, err
+}
+
 // logging/metrics only.
 //
 // Overlapping syncs for one task (retry after a slow ack) are serialised with
