@@ -740,16 +740,27 @@ func (s *PipelineRunService) ControlRollout(ctx context.Context, runID uuid.UUID
 	if s.rolloutDriver == nil {
 		return fmt.Errorf("rollout control %s for run %s task %q: rollout driver not wired", action, runID, taskName)
 	}
-	// hub#119: Controllers live only on the master (discovery is master-
-	// gated), so a standby replica has nothing to route to. Refuse with the
-	// master's address instead of a bare 500 so the console can retry there —
-	// the same 409-plus-hint shape coordination's report endpoint uses.
+	// hub#119/hub#120c: Controllers live only on the master (discovery is
+	// master-gated), so a standby has nothing to route to locally. The browser
+	// reaches the hub through a load-balanced Service and cannot address the
+	// master's PodIP, so a 409-plus-hint would be unactionable from a browser.
+	// Forward the command to the master over the pod network instead; only
+	// when forwarding is not wired or the master is unknown do we fall back to
+	// the 409 so an in-cluster client can still follow the hint.
 	if !s.gated() {
-		hint := "unknown"
+		hint := ""
 		if s.masterHint != nil {
-			if h := s.masterHint(); h != "" {
-				hint = h
+			hint = s.masterHint()
+		}
+		if s.rolloutForward != nil && hint != "" && hint != "unknown" {
+			if ferr := s.rolloutForward.ForwardRolloutControl(ctx, hint, runID, taskName, action, operator); ferr != nil {
+				return fmt.Errorf("rollout control %s for run %s task %q via master %s: %w", action, runID, taskName, hint, ferr)
 			}
+			applog.Infof("run: rollout control %s forwarded to master %s for run %s task %q by %s", action, hint, runID, taskName, operator)
+			return nil
+		}
+		if hint == "" {
+			hint = "unknown"
 		}
 		return common.DomainErrorWithReasons(common.KindRun, http.StatusConflict, 6,
 			"rollout control must be sent to the master replica",
@@ -759,6 +770,32 @@ func (s *PipelineRunService) ControlRollout(ctx context.Context, runID uuid.UUID
 		return fmt.Errorf("rollout control %s for run %s task %q: %w", action, runID, taskName, err)
 	}
 	applog.Infof("run: rollout control %s applied on hub for run %s task %q by %s", action, runID, taskName, operator)
+	return nil
+}
+
+// ControlRolloutOnMaster is the pod-network entry a standby forwards to
+// (hub#120c). It skips the gate check because the internal handler already
+// proved this replica is the master; everything else is ControlRollout.
+func (s *PipelineRunService) ControlRolloutOnMaster(ctx context.Context, runID uuid.UUID, taskName string, action runnerapi.RolloutAction, operator string) error {
+	switch action {
+	case runnerapi.RolloutActionPause, runnerapi.RolloutActionPromote, runnerapi.RolloutActionRollback:
+	default:
+		return fmt.Errorf("unknown rollout action %q (want pause|promote|rollback)", action)
+	}
+	tr, err := s.taskRepo.GetByRunAndTaskName(runID, taskName)
+	if err != nil {
+		return fmt.Errorf("task %q is not part of run %s: %w", taskName, runID, err)
+	}
+	if tr.Type != runnerapi.TaskTypeRelease {
+		return fmt.Errorf("task %q is not a release task (type=%s)", taskName, tr.Type)
+	}
+	if s.rolloutDriver == nil {
+		return fmt.Errorf("rollout control %s for run %s task %q: rollout driver not wired", action, runID, taskName)
+	}
+	if err := s.rolloutDriver.ControlRollout(tr.ID, action); err != nil {
+		return fmt.Errorf("rollout control %s for run %s task %q: %w", action, runID, taskName, err)
+	}
+	applog.Infof("run: rollout control %s applied on master (forwarded) for run %s task %q by %s", action, runID, taskName, operator)
 	return nil
 }
 

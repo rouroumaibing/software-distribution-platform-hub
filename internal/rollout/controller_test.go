@@ -75,7 +75,7 @@ func TestControllerAdvanceToHealthy(t *testing.T) {
 	var results []Result
 	c := NewController("ns", oneStepSpec(), f,
 		func(s Snapshot) { snaps = append(snaps, s) },
-		func(r Result) { results = append(results, r) })
+		func(r Result) { results = append(results, r) }, nil)
 
 	// engine advances one step per healthy tick: tick1 scales to weight 100,
 	// tick2 consumes step0 (index→1), tick3 sees index>=len → Healthy.
@@ -111,7 +111,7 @@ func TestControllerRollbackOnUnhealthy(t *testing.T) {
 		healthFn: func(canaryReplicas, _ int32) bool { return false },
 	}
 	var results []Result
-	c := NewController("ns", oneStepSpec(), f, nil, func(r Result) { results = append(results, r) })
+	c := NewController("ns", oneStepSpec(), f, nil, func(r Result) { results = append(results, r) }, nil)
 	// scaling → 3 failing ticks → RollingBack → canary=0 → RolledBack.
 	for i := 0; i < 12; i++ {
 		c.Advance(context.Background())
@@ -137,7 +137,7 @@ func TestControllerExplicitRollbackControl(t *testing.T) {
 		healthFn:       func(_, _ int32) bool { return true },
 	}
 	var results []Result
-	c := NewController("ns", oneStepSpec(), f, nil, func(r Result) { results = append(results, r) })
+	c := NewController("ns", oneStepSpec(), f, nil, func(r Result) { results = append(results, r) }, nil)
 	if err := c.Control(context.Background(), ControlRollback); err != nil {
 		t.Fatalf("rollback control: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestControllerExplicitRollbackControl(t *testing.T) {
 func TestControllerPauseThenPromote(t *testing.T) {
 	f := &fakeTarget{view: WorkloadView{CanaryReady: 4, CanaryDesired: 4, TotalReplicas: 4, Healthy: true}}
 	var snaps []Snapshot
-	c := NewController("ns", oneStepSpec(), f, func(s Snapshot) { snaps = append(snaps, s) }, nil)
+	c := NewController("ns", oneStepSpec(), f, func(s Snapshot) { snaps = append(snaps, s) }, nil, nil)
 	if err := c.Control(context.Background(), ControlPause); err != nil {
 		t.Fatalf("pause: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestControllerPauseThenPromote(t *testing.T) {
 func TestControllerObserveFailureRetriesWithoutAdvancing(t *testing.T) {
 	f := &fakeTarget{observeErr: context.DeadlineExceeded}
 	var snaps []Snapshot
-	c := NewController("ns", oneStepSpec(), f, func(s Snapshot) { snaps = append(snaps, s) }, nil)
+	c := NewController("ns", oneStepSpec(), f, func(s Snapshot) { snaps = append(snaps, s) }, nil, nil)
 	if _, err := c.Advance(context.Background()); err == nil {
 		t.Fatal("expected observe error propagated")
 	}
@@ -206,7 +206,7 @@ func TestControllerTotalReplicasLockedAcrossTicks(t *testing.T) {
 		healthFn:       func(_, _ int32) bool { return true },
 	}
 	var snaps []Snapshot
-	c := NewController("ns", spec, f, func(s Snapshot) { snaps = append(snaps, s) }, nil)
+	c := NewController("ns", spec, f, func(s Snapshot) { snaps = append(snaps, s) }, nil, nil)
 
 	for i := 0; i < 6; i++ {
 		c.Advance(context.Background())
@@ -237,10 +237,67 @@ func TestControllerSpecReplicasOverridesLiveStable(t *testing.T) {
 		reflectApplied: true,
 		healthFn:       func(_, _ int32) bool { return true },
 	}
-	c := NewController("ns", spec, f, nil, nil)
+	c := NewController("ns", spec, f, nil, nil, nil)
 	c.Advance(context.Background())
 	// weight 100 of 4 → canary=4 stable=0, NOT canary=1.
 	if len(f.applied) == 0 || f.applied[0].canary != 4 {
 		t.Fatalf("spec.Replicas must override live stable count: got %+v", f.applied)
 	}
 }
+
+// hub#120: a Controller rebuilt by a new master restores the operator hold
+// from the persisted snapshot — the first tick must stay Paused at the
+// persisted weight instead of resuming the step walk.
+func TestControllerRestoreKeepsOperatorPause(t *testing.T) {
+	f := &fakeTarget{view: WorkloadView{TotalReplicas: 2, CanaryReady: 1, CanaryDesired: 1}, healthFn: func(_, _ int32) bool { return true }}
+	var snaps []Snapshot
+	c := NewController("ns", twoStepSpec(), f, func(s Snapshot) { snaps = append(snaps, s) }, nil, &Restore{
+		CurrentStepIndex: 1, CurrentWeight: 50, OperatorPaused: true, ConsecutiveFailures: 2,
+	})
+	if _, err := c.Advance(context.Background()); err != nil {
+		t.Fatalf("advance: %v", err)
+	}
+	if len(snaps) != 1 {
+		t.Fatalf("expected 1 snapshot, got %d", len(snaps))
+	}
+	if snaps[0].Phase != runnerapi.RolloutPaused {
+		t.Fatalf("restored hold must keep the rollout paused, got %s", snaps[0].Phase)
+	}
+	if !snaps[0].OperatorPaused {
+		t.Fatal("snapshot must carry the operator hold flag")
+	}
+	if snaps[0].CurrentWeight != 50 {
+		t.Fatalf("restored hold must keep the persisted weight, got %d", snaps[0].CurrentWeight)
+	}
+	if snaps[0].ConsecutiveFails != 2 {
+		t.Fatalf("failure counter must survive the handover, got %d", snaps[0].ConsecutiveFails)
+	}
+}
+
+// hub#120: a restored Controller must not re-lock the replica budget on a
+// stable count ApplyWeight already scaled down (hub#121). With no spec.Replicas
+// the budget falls back to the default instead of the live stable count.
+func TestControllerRestoreDoesNotRelockBudgetOnScaledStable(t *testing.T) {
+	f := &fakeTarget{view: WorkloadView{TotalReplicas: 1}, healthFn: func(_, _ int32) bool { return true }}
+	var snaps []Snapshot
+	c := NewController("ns", oneStepSpec(), f, func(s Snapshot) { snaps = append(snaps, s) }, nil,
+		&Restore{CurrentStepIndex: 0, CurrentWeight: 50})
+	if _, err := c.Advance(context.Background()); err != nil {
+		t.Fatalf("advance: %v", err)
+	}
+	if len(snaps) != 1 {
+		t.Fatalf("expected 1 snapshot, got %d", len(snaps))
+	}
+	if got := snaps[0].CanaryReplicas + snaps[0].StableReplicas; got != defaultTotalReplicas {
+		t.Fatalf("restored controller must use the default budget, not the scaled-down live count: got %d", got)
+	}
+}
+
+func twoStepSpec() runnerapi.RolloutSpec {
+	return runnerapi.RolloutSpec{
+		WorkloadRef: "web",
+		Steps:       []runnerapi.CanaryStep{{SetWeight: int32p(50)}, {SetWeight: int32p(100)}},
+	}
+}
+
+func int32p(v int32) *int32 { return &v }

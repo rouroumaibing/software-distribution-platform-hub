@@ -8,6 +8,7 @@ import (
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/canary"
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // ControlAction is an operator's progressive-delivery command. It maps 1:1
@@ -62,6 +63,8 @@ type Controller struct {
 }
 
 // Snapshot is the hub-table projection of one tick (feeds rollout_runs).
+// Every decision-state field the Controller mutates is carried here so the
+// row is a complete restore point after a master failover (hub#120).
 type Snapshot struct {
 	Phase            runnerapi.RolloutPhase
 	CurrentStepIndex int32
@@ -70,6 +73,9 @@ type Snapshot struct {
 	CanaryReplicas   int32
 	StableReplicas   int32
 	Message          string
+	OperatorPaused   bool
+	PauseStartTime   *time.Time
+	PauseStepIndex   int32
 }
 
 // Result is the terminal outcome handed back to the orchestrator so the
@@ -80,9 +86,24 @@ type Result struct {
 	Message string
 }
 
+// Restore is the decision state a Controller starts from when it is rebuilt
+// by a new master (hub#120). Phase is deliberately absent: the engine
+// re-derives it from live replica counts on the first tick, and restoring a
+// transient phase such as RollingBack could pin the Controller there.
+type Restore struct {
+	CurrentStepIndex    int32
+	CurrentWeight       int32
+	OperatorPaused      bool
+	PauseStartTime      *time.Time
+	PauseStepIndex      int32
+	ConsecutiveFailures int32
+}
+
 // NewController builds a controller for one rollout. spec comes verbatim from
 // the trigger-time pipeline payload (the canary sub-spec of a Release task).
-func NewController(namespace string, spec runnerapi.RolloutSpec, client TargetClient, snapshot func(Snapshot), onDone func(Result)) *Controller {
+// restore is nil for a fresh rollout; non-nil when discovery rebuilds a
+// Controller after a master failover.
+func NewController(namespace string, spec runnerapi.RolloutSpec, client TargetClient, snapshot func(Snapshot), onDone func(Result), restore *Restore) *Controller {
 	c := &Controller{
 		namespace: namespace,
 		spec:      spec,
@@ -107,6 +128,23 @@ func NewController(namespace string, spec runnerapi.RolloutSpec, client TargetCl
 	if spec.Replicas != nil && *spec.Replicas > 0 {
 		c.totalReplicas = *spec.Replicas
 		c.totalReplicasSet = true
+	}
+	if restore != nil {
+		c.state.Status.CurrentStepIndex = restore.CurrentStepIndex
+		c.state.Status.CurrentWeight = restore.CurrentWeight
+		c.state.Status.OperatorPaused = restore.OperatorPaused
+		if restore.PauseStartTime != nil {
+			c.state.Status.PauseStartTime = &metav1.Time{Time: *restore.PauseStartTime}
+		}
+		c.state.Status.PauseStepIndex = restore.PauseStepIndex
+		c.state.Status.ConsecutiveFailures = restore.ConsecutiveFailures
+		// The replica budget was locked by the previous owner; a restored
+		// Controller must not re-lock on a stable count that ApplyWeight has
+		// already scaled down (hub#121). spec.Replicas wins when present.
+		if !c.totalReplicasSet {
+			c.totalReplicas = defaultTotalReplicas
+			c.totalReplicasSet = true
+		}
 	}
 	return c
 }
@@ -247,6 +285,11 @@ func (c *Controller) emitSnapshot(d canary.Decision) {
 	if msg == "" {
 		msg = c.lastMessage
 	}
+	var pauseStart *time.Time
+	if c.state.Status.PauseStartTime != nil {
+		t := c.state.Status.PauseStartTime.Time
+		pauseStart = &t
+	}
 	c.snapshot(Snapshot{
 		Phase:            c.state.Status.Phase,
 		CurrentStepIndex: c.state.Status.CurrentStepIndex,
@@ -255,6 +298,9 @@ func (c *Controller) emitSnapshot(d canary.Decision) {
 		CanaryReplicas:   d.CanaryReplicas,
 		StableReplicas:   d.StableReplicas,
 		Message:          msg,
+		OperatorPaused:   c.state.Status.OperatorPaused,
+		PauseStartTime:   pauseStart,
+		PauseStepIndex:   c.state.Status.PauseStepIndex,
 	})
 }
 

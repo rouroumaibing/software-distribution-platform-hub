@@ -226,3 +226,83 @@ func TestPollerDiscoverRetriesAfterFactoryError(t *testing.T) {
 		t.Fatalf("the candidate must be retried on the next tick, entries=%d", p.Len())
 	}
 }
+
+// ownershipSink is a SnapshotSink that also implements OwnershipStore with
+// an in-memory owner table (hub#120a).
+type ownershipSink struct {
+	recordingSnapshots
+	owners map[uuid.UUID]string
+}
+
+func (o *ownershipSink) ClaimOwnership(id uuid.UUID, podIP string) (bool, error) {
+	if o.owners == nil {
+		o.owners = map[uuid.UUID]string{}
+	}
+	cur := o.owners[id]
+	if cur == "" || cur == podIP {
+		o.owners[id] = podIP
+		return true, nil
+	}
+	return false, nil
+}
+
+func (o *ownershipSink) OwnerPodIPs(ids []uuid.UUID) (map[uuid.UUID]string, error) {
+	out := map[uuid.UUID]string{}
+	for _, id := range ids {
+		if v, ok := o.owners[id]; ok {
+			out[id] = v
+		}
+	}
+	return out, nil
+}
+
+// hub#120a: two replicas that both pass the lease gate must not both drive
+// the same rollout. The second claim loses and registers nothing; when the
+// row's owner then changes, the first replica retires its entry on the next
+// ownership sweep instead of racing the new owner.
+func TestPollerOwnershipClaimAndRetire(t *testing.T) {
+	sink := &ownershipSink{}
+	f := &fakeTarget{view: WorkloadView{TotalReplicas: 2}, healthFn: func(_, _ int32) bool { return true }}
+	factory := func(uuid.UUID) (TargetClient, error) { return f, nil }
+
+	a := NewPoller(factory, sink, nil, time.Second, nil)
+	a.SetOwner("10.0.0.1")
+	b := NewPoller(factory, sink, nil, time.Second, nil)
+	b.SetOwner("10.0.0.2")
+
+	taskID, envID := uuid.New(), uuid.New()
+	if err := a.Start(taskID, envID, "ns", oneStepSpec()); err != nil {
+		t.Fatalf("a start: %v", err)
+	}
+	if a.Len() != 1 {
+		t.Fatalf("a should own the rollout, entries=%d", a.Len())
+	}
+	if err := b.Start(taskID, envID, "ns", oneStepSpec()); err != nil {
+		t.Fatalf("b start must not error on a lost claim: %v", err)
+	}
+	if b.Len() != 0 {
+		t.Fatalf("b must not register after losing the claim, entries=%d", b.Len())
+	}
+
+	// The row moves to b (b took over the lease). a's sweep must retire it.
+	sink.owners[taskID] = "10.0.0.2"
+	a.retireUnowned()
+	if a.Len() != 0 {
+		t.Fatalf("a must retire an entry it no longer owns, entries=%d", a.Len())
+	}
+}
+
+// hub#120a: with no owner configured (single-instance mode / tests) the
+// ownership check is inert and Start behaves exactly as before.
+func TestPollerOwnershipDisabledWithoutOwner(t *testing.T) {
+	sink := &ownershipSink{}
+	f := &fakeTarget{view: WorkloadView{TotalReplicas: 2}, healthFn: func(_, _ int32) bool { return true }}
+	p := NewPoller(func(uuid.UUID) (TargetClient, error) { return f, nil }, sink, nil, time.Second, nil)
+	sink.owners = map[uuid.UUID]string{uuid.New(): "someone-else"}
+	if err := p.Start(uuid.New(), uuid.New(), "ns", oneStepSpec()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if p.Len() != 1 {
+		t.Fatalf("ownership must be inert without SetOwner, entries=%d", p.Len())
+	}
+}

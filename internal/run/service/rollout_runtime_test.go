@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -164,9 +165,10 @@ func TestFinishRolloutTask_ResolvesRunFromTaskRow(t *testing.T) {
 
 func int32Ptr(v int32) *int32 { return &v }
 
-// hub#119: a standby replica (gate closed) must refuse rollout control with a
-// coded 409 that names the master, never a bare 500 — the console retries
-// against the hint. A master (gate open) routes straight to the driver.
+// hub#119/hub#120c: a standby with no forwarder wired must refuse rollout
+// control with a coded 409 that names the master, never a bare 500 — the
+// fallback for in-cluster clients that can address a PodIP. A master (gate
+// open) routes straight to the driver.
 func TestControlRollout_StandbyRefusesWithMasterHint(t *testing.T) {
 	runID, taskID := uuid.New(), uuid.New()
 	run := &models.PipelineRun{ID: runID, EnvironmentID: uuid.New()}
@@ -191,21 +193,22 @@ func TestControlRollout_StandbyRefusesWithMasterHint(t *testing.T) {
 	require.Contains(t, ae.Reasons, "master=10.0.0.7")
 }
 
-// terminalAwareSnapshotStore implements both UpsertSnapshot and the optional
-// ListTerminalTaskRunIDs so the discovery step can consult it.
-type terminalAwareSnapshotStore struct {
-	terminal map[uuid.UUID]bool
+// snapshotSourceStore implements the optional ListSnapshotsByTaskRunIDs the
+// discovery step consults: terminal rows retire a candidate (hub#122),
+// non-terminal rows supply restore state (hub#120).
+type snapshotSourceStore struct {
+	rows map[uuid.UUID]models.RolloutSnapshot
 }
 
-func (s *terminalAwareSnapshotStore) UpsertSnapshot(uuid.UUID, runnerapi.RolloutStatusSummary, time.Time) error {
+func (s *snapshotSourceStore) UpsertSnapshot(uuid.UUID, runnerapi.RolloutStatusSummary, time.Time) error {
 	return nil
 }
 
-func (s *terminalAwareSnapshotStore) ListTerminalTaskRunIDs(ids []uuid.UUID) ([]uuid.UUID, error) {
-	var out []uuid.UUID
+func (s *snapshotSourceStore) ListSnapshotsByTaskRunIDs(ids []uuid.UUID) ([]models.RolloutSnapshot, error) {
+	var out []models.RolloutSnapshot
 	for _, id := range ids {
-		if s.terminal[id] {
-			out = append(out, id)
+		if r, ok := s.rows[id]; ok {
+			out = append(out, r)
 		}
 	}
 	return out, nil
@@ -222,7 +225,9 @@ func TestListRolloutCandidates_TerminalSnapshotExcluded(t *testing.T) {
 		{ID: uuid.New(), PipelineRunID: run.ID, TaskName: "canary", Type: runnerapi.TaskTypeRelease, Phase: runnerapi.TaskRunSucceeded},
 	}
 	f := newRolloutCandidateFixture(t, run, tasks, spec, "canary")
-	f.svc.rolloutStore = &terminalAwareSnapshotStore{terminal: map[uuid.UUID]bool{tasks[0].ID: true}}
+	f.svc.rolloutStore = &snapshotSourceStore{rows: map[uuid.UUID]models.RolloutSnapshot{
+		tasks[0].ID: {TaskRunID: tasks[0].ID, Phase: runnerapi.RolloutHealthy},
+	}}
 
 	cands, err := f.svc.ListRolloutCandidates(context.Background())
 	require.NoError(t, err)
@@ -230,17 +235,145 @@ func TestListRolloutCandidates_TerminalSnapshotExcluded(t *testing.T) {
 }
 
 // A non-terminal snapshot (e.g. Paused by operator) must stay a candidate so
-// a new master can take the in-flight rollout over after a restart.
-func TestListRolloutCandidates_NonTerminalSnapshotStillCandidate(t *testing.T) {
+// a new master can take the in-flight rollout over after a restart — and it
+// must carry the persisted decision state so the hold survives the handover
+// (hub#120).
+func TestListRolloutCandidates_NonTerminalSnapshotRestoresState(t *testing.T) {
+	spec := &runnerapi.RolloutSpec{WorkloadRef: "app", Steps: []runnerapi.CanaryStep{{SetWeight: int32Ptr(20)}}}
+	run := &models.PipelineRun{ID: uuid.New(), EnvironmentID: uuid.New(), CRNamespace: "ns", Phase: "Succeeded"}
+	tasks := []models.TaskRun{
+		{ID: uuid.New(), PipelineRunID: run.ID, TaskName: "canary", Type: runnerapi.TaskTypeRelease, Phase: runnerapi.TaskRunSucceeded},
+	}
+	pauseAt := time.Now().Add(-30 * time.Second)
+	f := newRolloutCandidateFixture(t, run, tasks, spec, "canary")
+	f.svc.rolloutStore = &snapshotSourceStore{rows: map[uuid.UUID]models.RolloutSnapshot{
+		tasks[0].ID: {
+			TaskRunID: tasks[0].ID, Phase: runnerapi.RolloutPaused,
+			CurrentStepIndex: 1, CurrentWeight: 20, OperatorPaused: true,
+			PauseStartTime: &pauseAt, PauseStepIndex: 1, ConsecutiveFailures: 2,
+		},
+	}}
+
+	cands, err := f.svc.ListRolloutCandidates(context.Background())
+	require.NoError(t, err)
+	require.Len(t, cands, 1)
+	require.NotNil(t, cands[0].Restore, "a non-terminal snapshot must produce restore state")
+	require.True(t, cands[0].Restore.OperatorPaused, "operator hold must survive the handover")
+	require.Equal(t, int32(1), cands[0].Restore.CurrentStepIndex)
+	require.Equal(t, int32(20), cands[0].Restore.CurrentWeight)
+	require.Equal(t, int32(2), cands[0].Restore.ConsecutiveFailures)
+	require.NotNil(t, cands[0].Restore.PauseStartTime, "pause clock must survive the handover")
+}
+
+// A task with no rollout_runs row at all is a fresh rollout: candidate with
+// nil Restore.
+func TestListRolloutCandidates_NoSnapshotIsFresh(t *testing.T) {
 	spec := &runnerapi.RolloutSpec{WorkloadRef: "app", Steps: []runnerapi.CanaryStep{{SetWeight: int32Ptr(20)}}}
 	run := &models.PipelineRun{ID: uuid.New(), EnvironmentID: uuid.New(), CRNamespace: "ns", Phase: "Succeeded"}
 	tasks := []models.TaskRun{
 		{ID: uuid.New(), PipelineRunID: run.ID, TaskName: "canary", Type: runnerapi.TaskTypeRelease, Phase: runnerapi.TaskRunSucceeded},
 	}
 	f := newRolloutCandidateFixture(t, run, tasks, spec, "canary")
-	f.svc.rolloutStore = &terminalAwareSnapshotStore{} // nothing terminal
+	f.svc.rolloutStore = &snapshotSourceStore{}
 
 	cands, err := f.svc.ListRolloutCandidates(context.Background())
 	require.NoError(t, err)
 	require.Len(t, cands, 1)
+	require.Nil(t, cands[0].Restore, "a task without a snapshot row is a fresh rollout")
+}
+
+// recordingForwarder captures what a standby relays to the master.
+type recordingForwarder struct {
+	calls []struct {
+		master   string
+		runID    uuid.UUID
+		taskName string
+		action   runnerapi.RolloutAction
+		operator string
+	}
+	err error
+}
+
+func (f *recordingForwarder) ForwardRolloutControl(_ context.Context, master string, runID uuid.UUID, taskName string, action runnerapi.RolloutAction, operator string) error {
+	f.calls = append(f.calls, struct {
+		master   string
+		runID    uuid.UUID
+		taskName string
+		action   runnerapi.RolloutAction
+		operator string
+	}{master, runID, taskName, action, operator})
+	return f.err
+}
+
+// hub#120c: a standby with a forwarder wired relays the command to the
+// master instead of answering 409 — the browser cannot address the master's
+// PodIP, so the hint alone was unactionable.
+func TestControlRollout_StandbyForwardsToMaster(t *testing.T) {
+	runID, taskID := uuid.New(), uuid.New()
+	run := &models.PipelineRun{ID: runID, EnvironmentID: uuid.New()}
+	f := newRolloutCandidateFixture(t, run, []models.TaskRun{{
+		ID: taskID, PipelineRunID: runID, TaskName: "canary-deploy",
+		Type: runnerapi.TaskTypeRelease, Phase: runnerapi.TaskRunSucceeded,
+	}}, nil, "canary-deploy")
+	f.svc.sweepGate = func() bool { return false } // standby
+	f.svc.masterHint = func() string { return "10.0.0.7" }
+	fwd := &recordingForwarder{}
+	f.svc.SetRolloutForwarder(fwd)
+
+	require.NoError(t, f.svc.ControlRollout(context.Background(), runID, "canary-deploy", runnerapi.RolloutActionPromote, "alice"))
+	require.Len(t, fwd.calls, 1, "standby must forward exactly once")
+	require.Equal(t, "10.0.0.7", fwd.calls[0].master)
+	require.Equal(t, runID, fwd.calls[0].runID)
+	require.Equal(t, "canary-deploy", fwd.calls[0].taskName)
+	require.Equal(t, runnerapi.RolloutActionPromote, fwd.calls[0].action)
+	require.Equal(t, "alice", fwd.calls[0].operator)
+}
+
+// hub#120c: when the master is unknown (hint empty / "unknown") or no
+// forwarder is wired, the standby keeps the 409 + hint fallback so an
+// in-cluster client can still follow it.
+func TestControlRollout_StandbyFallsBackTo409WithoutForwardableMaster(t *testing.T) {
+	runID, taskID := uuid.New(), uuid.New()
+	run := &models.PipelineRun{ID: runID, EnvironmentID: uuid.New()}
+	f := newRolloutCandidateFixture(t, run, []models.TaskRun{{
+		ID: taskID, PipelineRunID: runID, TaskName: "canary-deploy",
+		Type: runnerapi.TaskTypeRelease, Phase: runnerapi.TaskRunSucceeded,
+	}}, nil, "canary-deploy")
+	f.svc.sweepGate = func() bool { return false }
+	f.svc.SetRolloutForwarder(&recordingForwarder{})
+
+	f.svc.masterHint = func() string { return "" }
+	err := f.svc.ControlRollout(context.Background(), runID, "canary-deploy", runnerapi.RolloutActionPause, "alice")
+	require.Error(t, err)
+	ae, ok := err.(*common.APIError)
+	require.True(t, ok)
+	require.Equal(t, http.StatusConflict, ae.Code)
+	require.Contains(t, ae.Reasons, "master=unknown")
+
+	f.svc.masterHint = func() string { return "unknown" }
+	err = f.svc.ControlRollout(context.Background(), runID, "canary-deploy", runnerapi.RolloutActionPause, "alice")
+	require.Error(t, err)
+	ae, ok = err.(*common.APIError)
+	require.True(t, ok)
+	require.Equal(t, http.StatusConflict, ae.Code)
+}
+
+// hub#120c: a forwarding failure surfaces as an error, never as a silent
+// success — the operator must not believe a command was applied when the
+// master never received it.
+func TestControlRollout_ForwardFailureIsAnError(t *testing.T) {
+	runID, taskID := uuid.New(), uuid.New()
+	run := &models.PipelineRun{ID: runID, EnvironmentID: uuid.New()}
+	f := newRolloutCandidateFixture(t, run, []models.TaskRun{{
+		ID: taskID, PipelineRunID: runID, TaskName: "canary-deploy",
+		Type: runnerapi.TaskTypeRelease, Phase: runnerapi.TaskRunSucceeded,
+	}}, nil, "canary-deploy")
+	f.svc.sweepGate = func() bool { return false }
+	f.svc.masterHint = func() string { return "10.0.0.7" }
+	f.svc.SetRolloutForwarder(&recordingForwarder{err: errors.New("dial tcp: connection refused")})
+
+	err := f.svc.ControlRollout(context.Background(), runID, "canary-deploy", runnerapi.RolloutActionPause, "alice")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "via master 10.0.0.7")
+	require.Contains(t, err.Error(), "connection refused")
 }

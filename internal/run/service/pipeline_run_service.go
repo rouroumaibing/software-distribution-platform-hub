@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"time"
@@ -132,8 +133,14 @@ type PipelineRunService struct {
 	execWake func()
 
 	// masterHint reports the presumed master PodIP so ControlRollout can
-	// redirect a standby's client (hub#119). Nil when coordination is off.
+	// forward a standby's request to the replica that owns the Controllers
+	// (hub#119/hub#120c). Nil when coordination is off.
 	masterHint func() string
+
+	// rolloutForward relays a rollout control command to the master replica
+	// over the pod network (hub#120c). Nil = forwarding disabled (tests /
+	// coordination off), in which case a standby refuses with 409 + hint.
+	rolloutForward RolloutForwarder
 
 	// policySummary is the effective policy captured at construction time.
 	policySummary string
@@ -279,9 +286,24 @@ func NewPipelineRunServiceWithOptions(
 func (s *PipelineRunService) SetExecWake(fn func()) { s.execWake = fn }
 
 // SetMasterHint installs the coordinator's master-address lookup after
-// construction (hub#119). ControlRollout uses it to tell a client which
-// replica to retry on when this instance is a standby.
+// construction (hub#119). ControlRollout uses it to forward a standby's
+// command to the master (hub#120c) or, when forwarding is not wired, to tell
+// the client which replica to retry on.
 func (s *PipelineRunService) SetMasterHint(fn func() string) { s.masterHint = fn }
+
+// RolloutForwarder relays a rollout control command to the master replica.
+// The browser can only reach the hub through the Envoy HTTPRoute → Service,
+// which load-balances across replicas; the master's PodIP is not routable
+// from outside the cluster. So a standby that receives a control command
+// forwards it over the pod network instead of asking the client to retry
+// (hub#120c). master is the hint's PodIP; the implementer owns the scheme,
+// port and TLS handling.
+type RolloutForwarder interface {
+	ForwardRolloutControl(ctx context.Context, master string, runID uuid.UUID, taskName string, action runnerapi.RolloutAction, operator string) error
+}
+
+// SetRolloutForwarder installs the pod-network forwarder (hub#120c).
+func (s *PipelineRunService) SetRolloutForwarder(f RolloutForwarder) { s.rolloutForward = f }
 
 // wakeExecutor pokes the executor after a dispatch row becomes claimable.
 // Safe to call with the hook unset (test fixtures) and never blocks.

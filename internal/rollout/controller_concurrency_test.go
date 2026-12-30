@@ -20,7 +20,7 @@ func TestControllerPauseHoldsAcrossTicks(t *testing.T) {
 		healthFn:       func(_, _ int32) bool { return true },
 	}
 	var snaps []Snapshot
-	c := NewController("ns", oneStepSpec(), f, func(s Snapshot) { snaps = append(snaps, s) }, nil)
+	c := NewController("ns", oneStepSpec(), f, func(s Snapshot) { snaps = append(snaps, s) }, nil, nil)
 	// Tick once so the walk is at a real weight (20% → step target 100% path
 	// starts at 0; advance until weight > 0).
 	for i := 0; i < 2; i++ {
@@ -81,7 +81,7 @@ func TestControllerPauseRefusedWhileRollingBack(t *testing.T) {
 		reflectApplied: true,
 		healthFn:       func(_, _ int32) bool { return false },
 	}
-	c := NewController("ns", oneStepSpec(), f, nil, nil)
+	c := NewController("ns", oneStepSpec(), f, nil, nil, nil)
 	// Drive into RollingBack via failing health (threshold 3).
 	for i := 0; i < 10; i++ {
 		c.Advance(context.Background())
@@ -109,7 +109,7 @@ func TestControllerRollbackOverridesPause(t *testing.T) {
 		healthFn:       func(_, _ int32) bool { return false },
 	}
 	var results []Result
-	c := NewController("ns", oneStepSpec(), f, nil, func(r Result) { results = append(results, r) })
+	c := NewController("ns", oneStepSpec(), f, nil, func(r Result) { results = append(results, r) }, nil)
 	if err := c.Control(context.Background(), ControlPause); err != nil {
 		t.Fatalf("pause: %v", err)
 	}
@@ -134,7 +134,7 @@ func TestControllerConcurrentControlAndAdvance(t *testing.T) {
 		healthFn:       func(_, _ int32) bool { return true },
 	}
 	var snaps atomic.Int32
-	c := NewController("ns", oneStepSpec(), f, func(Snapshot) { snaps.Add(1) }, nil)
+	c := NewController("ns", oneStepSpec(), f, func(Snapshot) { snaps.Add(1) }, nil, nil)
 
 	var wg sync.WaitGroup
 	stop := make(chan struct{})

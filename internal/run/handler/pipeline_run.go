@@ -480,9 +480,10 @@ func (h *PipelineRunHandler) ControlRollout(c *gin.Context) {
 	middleware.SetAuditReason(c, req.Reason, req.Ticket)
 
 	if err := h.svc.ControlRollout(c.Request.Context(), runID, taskName, runnerapi.RolloutAction(req.Action), operator); err != nil {
-		// A standby replica refuses with a coded 409 that names the master
-		// (hub#119); let the APIError's own status through instead of the
-		// blanket 500 so the console can retry against the hinted replica.
+		// A standby forwards the command to the master over the pod network
+		// (hub#120c); only when forwarding is unavailable does it answer a
+		// coded 409 naming the master (hub#119). Let the APIError's own status
+		// through instead of the blanket 500 either way.
 		common.AbortWithError(c, err)
 		return
 	}

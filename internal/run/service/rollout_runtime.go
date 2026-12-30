@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	applog "github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/rollout"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
@@ -33,24 +34,25 @@ func (s *PipelineRunService) SetRolloutDriver(d RolloutDriver) {
 
 // RolloutCandidate is one Release task the master should consider starting a
 // Controller for. The service layer fills every field from hub-owned tables so
-// the poller package needs no run-layer imports.
+// the poller package needs no run-layer imports. Restore carries the
+// persisted decision state when the task already has a non-terminal
+// rollout_runs row (hub#120).
 type RolloutCandidate struct {
 	RunID         uuid.UUID
 	TaskRunID     uuid.UUID
 	EnvironmentID uuid.UUID
 	Namespace     string
 	Spec          runnerapi.RolloutSpec
+	Restore       *rollout.Restore
 }
 
-// rolloutCandidateSource is the optional persistence surface the master tick
-// uses to discover Succeeded Release tasks. Discovered by type assertion so
-// test doubles that never exercise the rollout path keep compiling.
-// rolloutTerminalSnapshotStore is the optional half of RolloutSnapshotStore
-// the discovery step needs: which of these tasks already finished a rollout.
-// Discovered by type assertion so the five test fakes that implement only
-// UpsertSnapshot keep compiling.
-type rolloutTerminalSnapshotStore interface {
-	ListTerminalTaskRunIDs(taskRunIDs []uuid.UUID) ([]uuid.UUID, error)
+// rolloutSnapshotSource is the optional persistence surface the master tick
+// uses to decide what to do with a Succeeded Release task: which of them
+// already finished (terminal row — skip, hub#122), and what decision state
+// to restore for the in-flight ones (hub#120). Discovered by type assertion
+// so test doubles that never exercise the rollout path keep compiling.
+type rolloutSnapshotSource interface {
+	ListSnapshotsByTaskRunIDs(taskRunIDs []uuid.UUID) ([]models.RolloutSnapshot, error)
 }
 
 type rolloutCandidateSource interface {
@@ -77,28 +79,28 @@ func (s *PipelineRunService) ListRolloutCandidates(ctx context.Context) ([]Rollo
 	if err != nil {
 		return nil, err
 	}
-	// Retire candidates whose rollout already reached a terminal phase. A
-	// finished Controller's entry is removed from the poller, so without this
-	// the next tick would re-register the still-Succeeded task and restart
-	// the rollout from step 0 (hub#122).
-	finished := map[uuid.UUID]struct{}{}
-	if termSrc, ok := s.rolloutStore.(rolloutTerminalSnapshotStore); ok && len(rows) > 0 {
+	// One round trip decides both: a terminal rollout_runs row retires the
+	// candidate (its Controller entry is gone, so re-listing it would restart
+	// the rollout from step 0 — hub#122); a non-terminal row supplies the
+	// decision state a new master restores from (hub#120).
+	snapshots := map[uuid.UUID]models.RolloutSnapshot{}
+	if snapSrc, ok := s.rolloutStore.(rolloutSnapshotSource); ok && len(rows) > 0 {
 		ids := make([]uuid.UUID, 0, len(rows))
 		for i := range rows {
 			ids = append(ids, rows[i].ID)
 		}
-		done, derr := termSrc.ListTerminalTaskRunIDs(ids)
-		if derr != nil {
-			return nil, derr
+		snaps, serr := snapSrc.ListSnapshotsByTaskRunIDs(ids)
+		if serr != nil {
+			return nil, serr
 		}
-		for _, id := range done {
-			finished[id] = struct{}{}
+		for _, sn := range snaps {
+			snapshots[sn.TaskRunID] = sn
 		}
 	}
 	var out []RolloutCandidate
 	for i := range rows {
 		tr := &rows[i]
-		if _, skip := finished[tr.ID]; skip {
+		if sn, has := snapshots[tr.ID]; has && runnerapi.IsRolloutTerminal(sn.Phase) {
 			continue
 		}
 		run, err := s.repo.GetByID(tr.PipelineRunID)
@@ -122,13 +124,24 @@ func (s *PipelineRunService) ListRolloutCandidates(ctx context.Context) ([]Rollo
 		if spec == nil {
 			continue
 		}
-		out = append(out, RolloutCandidate{
+		cand := RolloutCandidate{
 			RunID:         run.ID,
 			TaskRunID:     tr.ID,
 			EnvironmentID: run.EnvironmentID,
 			Namespace:     run.CRNamespace,
 			Spec:          *spec,
-		})
+		}
+		if sn, has := snapshots[tr.ID]; has {
+			cand.Restore = &rollout.Restore{
+				CurrentStepIndex:    sn.CurrentStepIndex,
+				CurrentWeight:       sn.CurrentWeight,
+				OperatorPaused:      sn.OperatorPaused,
+				PauseStartTime:      sn.PauseStartTime,
+				PauseStepIndex:      sn.PauseStepIndex,
+				ConsecutiveFailures: sn.ConsecutiveFailures,
+			}
+		}
+		out = append(out, cand)
 	}
 	return out, nil
 }

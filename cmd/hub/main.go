@@ -478,11 +478,29 @@ func main() {
 	// same cycle as SetRolloutDriver).
 	rolloutCoord.SetCandidateSource(runSvc.ListRolloutCandidates)
 	runSvc.SetRolloutDriver(rolloutCoord)
-	// hub#119: a standby replica refuses rollout control with the master's
-	// address so the console can retry there. Coordination off = no hint,
+	// hub#119/hub#120c: Controllers live only on the master. A standby that
+	// receives rollout control forwards it to the master over the pod network;
+	// when coordination is off there is no master to forward to and
 	// ControlRollout still gates on sweepGate (nil = always master).
 	if coord != nil {
 		runSvc.SetMasterHint(coord.MasterHint)
+		// hub#120a: identify this replica in rollout_runs.owner_pod_ip so the
+		// poller's claim-before-register check can reject a stale master that
+		// resumes inside the lease-TTL window.
+		rolloutCoord.SetOwner(coordination.ResolvePodIP())
+		// hub#120c: a standby forwards rollout control to the master over the
+		// pod network. The browser can only reach a load-balanced Service and
+		// cannot address the master's PodIP, so the 409 hint is kept only as
+		// the fallback when the forwarder cannot be built.
+		if cfg.TLSCertFile != "" {
+			if caFile := hubCAFile(cfg.TLSCertFile); caFile != "" {
+				if fwd, ferr := newPodRolloutForwarder(caFile, hubPort(cfg.Addr)); ferr != nil {
+					applog.Warnf("hub: rollout forwarder disabled (%v); standby will answer 409 + master hint", ferr)
+				} else {
+					runSvc.SetRolloutForwarder(fwd)
+				}
+			}
+		}
 	}
 	go rolloutCoord.Run(ctx)
 	applog.Infof("hub: rollout poller started (master-gated, discovery on each tick)")
@@ -578,6 +596,9 @@ func main() {
 	// 不经公网——网络边界即安全边界。
 	if coord != nil {
 		coordination.NewReportHandler(coord).RegisterRoutes(r)
+		// hub#120c: rollout control forwarded from a standby lands here on the
+		// master. Same pod-network-only boundary as the report endpoint.
+		(&rolloutControlHandler{svc: runSvc, gate: coordGate(coord), hintFn: coord.MasterHint}).RegisterRoutes(r)
 	}
 
 	// B-09: Hub-side metrics surface. The Runner already serves /metrics via

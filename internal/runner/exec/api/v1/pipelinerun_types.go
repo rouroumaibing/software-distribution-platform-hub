@@ -2,6 +2,7 @@ package v1
 
 import (
 	"encoding/json"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -293,6 +294,12 @@ type RolloutStatusSummary struct {
 	CurrentWeight    int          `json:"currentWeight"`
 	WorkloadRef      string       `json:"workloadRef,omitempty"`
 	Message          string       `json:"message,omitempty"`
+	// Decision-state projection (hub#120). Optional so a legacy reporter
+	// that omits them still decodes; the hub poller fills all four.
+	ConsecutiveFailures int        `json:"consecutiveFailures,omitempty"`
+	OperatorPaused      bool       `json:"operatorPaused,omitempty"`
+	PauseStartTime      *time.Time `json:"pauseStartTime,omitempty"`
+	PauseStepIndex      int        `json:"pauseStepIndex,omitempty"`
 }
 
 // ApprovalStatus tracks the live state of a paused Approval task.

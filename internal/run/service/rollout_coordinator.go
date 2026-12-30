@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/rollout"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/run/models"
 	runnerapi "github.com/rouroumaibing/software-distribution-platform-hub/internal/runner/exec/api/v1"
 )
 
@@ -101,11 +102,15 @@ func (c *RolloutCoordinator) DiscoverRollouts(ctx context.Context) ([]rollout.Ro
 		c.trackRun(rc.RunID, rc.TaskRunID)
 		out = append(out, rollout.RolloutCandidate{
 			RunID: rc.RunID, TaskRunID: rc.TaskRunID, EnvironmentID: rc.EnvironmentID,
-			Namespace: rc.Namespace, Spec: rc.Spec,
+			Namespace: rc.Namespace, Spec: rc.Spec, Restore: rc.Restore,
 		})
 	}
 	return out, nil
 }
+
+// SetOwner identifies this replica in rollout_runs.owner_pod_ip so the
+// poller's cross-replica ownership check (hub#120a) is active.
+func (c *RolloutCoordinator) SetOwner(podIP string) { c.poller.SetOwner(podIP) }
 
 // Run starts the poller tick loop. Call on the goroutine that should own it.
 func (c *RolloutCoordinator) Run(ctx context.Context) { c.poller.Run(ctx) }
@@ -161,18 +166,55 @@ func (c *RolloutCoordinator) StopRunRollouts(runID uuid.UUID) {
 	})
 }
 
-// SaveRolloutSnapshot implements rollout.SnapshotSink.
+// SaveRolloutSnapshot implements rollout.SnapshotSink. Every decision-state
+// field is projected so the rollout_runs row is a complete restore point
+// after a master failover (hub#120).
 func (c *RolloutCoordinator) SaveRolloutSnapshot(taskRunID uuid.UUID, s rollout.Snapshot) error {
 	if c.snapshotStore == nil {
 		return nil
 	}
 	summary := runnerapi.RolloutStatusSummary{
-		Phase:            s.Phase,
-		CurrentStepIndex: int(s.CurrentStepIndex),
-		CurrentWeight:    int(s.CurrentWeight),
-		Message:          s.Message,
+		Phase:               s.Phase,
+		CurrentStepIndex:    int(s.CurrentStepIndex),
+		CurrentWeight:       int(s.CurrentWeight),
+		Message:             s.Message,
+		ConsecutiveFailures: int(s.ConsecutiveFails),
+		OperatorPaused:      s.OperatorPaused,
+		PauseStartTime:      s.PauseStartTime,
+		PauseStepIndex:      int(s.PauseStepIndex),
 	}
 	return c.snapshotStore.UpsertSnapshot(taskRunID, summary, time.Now())
+}
+
+// ClaimOwnership implements rollout.OwnershipStore on top of the snapshot
+// store (hub#120a).
+func (c *RolloutCoordinator) ClaimOwnership(taskRunID uuid.UUID, podIP string) (bool, error) {
+	os, ok := c.snapshotStore.(interface {
+		ClaimOwnership(uuid.UUID, string) (bool, error)
+	})
+	if !ok {
+		return true, nil // no ownership backend: behave as before
+	}
+	return os.ClaimOwnership(taskRunID, podIP)
+}
+
+// OwnerPodIPs implements rollout.OwnershipStore.
+func (c *RolloutCoordinator) OwnerPodIPs(taskRunIDs []uuid.UUID) (map[uuid.UUID]string, error) {
+	os, ok := c.snapshotStore.(interface {
+		ListSnapshotsByTaskRunIDs([]uuid.UUID) ([]models.RolloutSnapshot, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	rows, err := os.ListSnapshotsByTaskRunIDs(taskRunIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]string, len(rows))
+	for _, r := range rows {
+		out[r.TaskRunID] = r.OwnerPodIP
+	}
+	return out, nil
 }
 
 // RolloutFinished implements rollout.ResultSink: a healthy/rolled-back canary

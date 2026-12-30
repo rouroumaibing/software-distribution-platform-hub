@@ -3,6 +3,7 @@ package repository
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -102,32 +103,11 @@ func (r *RolloutRunRepository) Delete(id uuid.UUID) error {
 	return r.DB.Delete(&models.RolloutRun{}, "id = ?", id).Error
 }
 
-// UpsertSnapshot persists a runner-reported rollout reflux snapshot
-// (RUNNER-REFLUX-SPEC §3): last-write-wins on the task's rollout_runs row,
-// appending (at, phase, weight) to step_history so the hub accumulates the
-// progression timeline while the runner stays stateless. Best-effort callers
-// must not fail status writes when this errors — the error is returned for
-
-// ListTerminalTaskRunIDs returns the task_run_ids that already have a
-// terminal rollout snapshot (Healthy / Degraded / Failed / RolledBack). The
-// master tick's discovery step uses it to stop re-registering Controllers
-// for rollouts that already finished (hub#122): once a Controller reaches a
-// terminal phase its entry is retired, and without this filter the very next
-// tick would see the still-Succeeded task as a fresh candidate again.
-func (r *RolloutRunRepository) ListTerminalTaskRunIDs(taskRunIDs []uuid.UUID) ([]uuid.UUID, error) {
-	if len(taskRunIDs) == 0 {
-		return nil, nil
-	}
-	var ids []uuid.UUID
-	err := r.DB.Model(&models.RolloutRun{}).
-		Where("task_run_id IN ? AND phase IN ?", taskRunIDs, []runnerapi.RolloutPhase{
-			runnerapi.RolloutHealthy, runnerapi.RolloutDegraded,
-			runnerapi.RolloutFailed, runnerapi.RolloutRolledBack,
-		}).
-		Pluck("task_run_id", &ids).Error
-	return ids, err
-}
-
+// UpsertSnapshot persists a rollout tick snapshot (RUNNER-REFLUX-SPEC §3):
+// last-write-wins on the task's rollout_runs row, appending (at, phase,
+// weight) to step_history so the hub accumulates the progression timeline
+// while the reporter stays stateless. Best-effort callers must not fail
+// status writes when this errors — the error is returned for
 // logging/metrics only.
 //
 // Overlapping syncs for one task (retry after a slow ack) are serialised with
@@ -143,12 +123,16 @@ func (r *RolloutRunRepository) UpsertSnapshot(taskRunID uuid.UUID, ts runnerapi.
 		err := tx.First(&row, "task_run_id = ?", taskRunID).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			row = models.RolloutRun{
-				TaskRunID:        taskRunID,
-				WorkloadRef:      ts.WorkloadRef,
-				Phase:            ts.Phase,
-				CurrentStepIndex: ts.CurrentStepIndex,
-				CurrentWeight:    ts.CurrentWeight,
-				StartTime:        &at,
+				TaskRunID:           taskRunID,
+				WorkloadRef:         ts.WorkloadRef,
+				Phase:               ts.Phase,
+				CurrentStepIndex:    ts.CurrentStepIndex,
+				CurrentWeight:       ts.CurrentWeight,
+				OperatorPaused:      ts.OperatorPaused,
+				PauseStartTime:      ts.PauseStartTime,
+				PauseStepIndex:      ts.PauseStepIndex,
+				ConsecutiveFailures: ts.ConsecutiveFailures,
+				StartTime:           &at,
 			}
 			// A terminal first frame (e.g. a fast-failing rollout) must stamp
 			// completion_time on insert too; otherwise the row reads as never
@@ -166,6 +150,10 @@ func (r *RolloutRunRepository) UpsertSnapshot(taskRunID uuid.UUID, ts runnerapi.
 			row.Phase = ts.Phase
 			row.CurrentStepIndex = ts.CurrentStepIndex
 			row.CurrentWeight = ts.CurrentWeight
+			row.OperatorPaused = ts.OperatorPaused
+			row.PauseStartTime = ts.PauseStartTime
+			row.PauseStepIndex = ts.PauseStepIndex
+			row.ConsecutiveFailures = ts.ConsecutiveFailures
 			if ts.WorkloadRef != "" {
 				row.WorkloadRef = ts.WorkloadRef
 			}
@@ -194,6 +182,76 @@ func (r *RolloutRunRepository) UpsertSnapshot(taskRunID uuid.UUID, ts runnerapi.
 			Update("step_history", datatypes.JSON(blob)).Error
 	})
 }
+
+// ListSnapshotsByTaskRunIDs returns the current rollout_runs row for each
+// task that has one (tasks without a row are simply absent). Discovery uses
+// it to restore decision state and to check ownership in one round trip.
+func (r *RolloutRunRepository) ListSnapshotsByTaskRunIDs(taskRunIDs []uuid.UUID) ([]models.RolloutSnapshot, error) {
+	if len(taskRunIDs) == 0 {
+		return nil, nil
+	}
+	var rows []models.RolloutRun
+	if err := r.DB.Where("task_run_id IN ?", taskRunIDs).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]models.RolloutSnapshot, 0, len(rows))
+	for i := range rows {
+		out = append(out, models.RolloutSnapshot{
+			TaskRunID:           rows[i].TaskRunID,
+			Phase:               rows[i].Phase,
+			CurrentStepIndex:    int32(rows[i].CurrentStepIndex),
+			CurrentWeight:       int32(rows[i].CurrentWeight),
+			OperatorPaused:      rows[i].OperatorPaused,
+			PauseStartTime:      rows[i].PauseStartTime,
+			PauseStepIndex:      int32(rows[i].PauseStepIndex),
+			ConsecutiveFailures: int32(rows[i].ConsecutiveFailures),
+			OwnerPodIP:          rows[i].OwnerPodIP,
+		})
+	}
+	return out, nil
+}
+
+// ClaimOwnership is the compare-and-set that decides which replica may drive
+// a rollout (hub#120a). It succeeds only when the row has no owner yet or
+// the caller already is the owner — so when two replicas both believe
+// themselves master inside the lease-TTL window, the first to claim wins
+// and the other gets false and must not register a Controller. A row left
+// without an owner (older hub, or the row was created by a status sync
+// before the poller ran) is claimable by anyone.
+func (r *RolloutRunRepository) ClaimOwnership(taskRunID uuid.UUID, podIP string) (bool, error) {
+	if podIP == "" {
+		return false, fmt.Errorf("claim rollout ownership: empty pod ip")
+	}
+	res := r.DB.Model(&models.RolloutRun{}).
+		Where("task_run_id = ? AND (owner_pod_ip = '' OR owner_pod_ip = ?)", taskRunID, podIP).
+		Update("owner_pod_ip", podIP)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	if res.RowsAffected > 0 {
+		return true, nil
+	}
+	// Zero rows: either no row exists yet (the rollout has not ticked) or
+	// someone else owns it. Insert-if-absent keeps the first-tick case from
+	// failing registration; a conflict here means another owner got there
+	// first, which is the answer we want.
+	row := models.RolloutRun{TaskRunID: taskRunID, OwnerPodIP: podIP, StartTime: ptrTime(time.Now())}
+	if err := r.DB.Create(&row).Error; err != nil {
+		return false, nil
+	}
+	return true, nil
+}
+
+// ReleaseOwnership clears the owner when the caller still is the owner. Used
+// when a Controller retires normally (terminal / cancel) so a rerun of the
+// same task can claim immediately instead of waiting for an operator.
+func (r *RolloutRunRepository) ReleaseOwnership(taskRunID uuid.UUID, podIP string) error {
+	return r.DB.Model(&models.RolloutRun{}).
+		Where("task_run_id = ? AND owner_pod_ip = ?", taskRunID, podIP).
+		Update("owner_pod_ip", "").Error
+}
+
+func ptrTime(t time.Time) *time.Time { return &t }
 
 // lockTaskRun takes a transaction-scoped advisory lock on the task's rollout
 // row. The lock is keyed on the UUID's bytes (two int32 halves fed to

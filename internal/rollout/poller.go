@@ -2,6 +2,7 @@ package rollout
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -16,6 +17,17 @@ import (
 // Narrow interface so the poller is testable without a database.
 type SnapshotSink interface {
 	SaveRolloutSnapshot(taskRunID uuid.UUID, s Snapshot) error
+}
+
+// OwnershipStore is the optional persistence surface the poller uses to
+// enforce one Controller per rollout across replicas (hub#120a). Discovered
+// by type assertion on the SnapshotSink so fakes that only implement
+// SaveRolloutSnapshot keep compiling.
+type OwnershipStore interface {
+	// ClaimOwnership reports whether this replica may drive the rollout.
+	ClaimOwnership(taskRunID uuid.UUID, podIP string) (bool, error)
+	// OwnerPodIPs returns the current owner of each task that has a row.
+	OwnerPodIPs(taskRunIDs []uuid.UUID) (map[uuid.UUID]string, error)
 }
 
 // ResultSink is called when a rollout reaches a terminal phase. The run
@@ -38,11 +50,14 @@ type Discoverer interface {
 	DiscoverRollouts(ctx context.Context) ([]RolloutCandidate, error)
 }
 
-// RolloutCandidate is one rollout the poller may need to start.
+// RolloutCandidate is one rollout the poller may need to start. Restore is
+// nil for a fresh rollout and non-nil when the candidate already has a
+// non-terminal rollout_runs row (hub#120).
 type RolloutCandidate struct {
 	RunID, TaskRunID, EnvironmentID uuid.UUID
 	Namespace                       string
 	Spec                            runnerapi.RolloutSpec
+	Restore                         *Restore
 }
 
 // Poller owns one Controller per active rollout and ticks them on a single
@@ -51,6 +66,13 @@ type RolloutCandidate struct {
 // needed for the in-memory state (the same pattern as the executor sweep).
 // Controller registration is ALSO master-only (hub#119): candidates come from
 // the database via Discoverer on each tick, never from the status callback.
+//
+// The lease gate alone leaves a small window where a stale master (paused
+// past the TTL, then resumed) and the new master both pass the gate for up
+// to one tick (hub#120a). Registration therefore also claims the row in
+// rollout_runs via OwnershipStore; the loser gets false and does not
+// register. Every tick re-checks ownership so a Controller whose row was
+// taken over retires itself instead of racing the new owner.
 type Poller struct {
 	mu         sync.Mutex
 	entries    map[uuid.UUID]*entry
@@ -60,6 +82,9 @@ type Poller struct {
 	interval   time.Duration
 	gate       func() bool
 	discoverer Discoverer
+	// owner identifies this replica in rollout_runs.owner_pod_ip. Empty
+	// disables the ownership check (tests, single-instance mode).
+	owner string
 }
 
 type entry struct {
@@ -85,6 +110,11 @@ func NewPoller(factory ClientFactory, snapshots SnapshotSink, results ResultSink
 	}
 }
 
+// SetOwner enables the cross-replica ownership check (hub#120a). podIP is
+// this replica's identity in rollout_runs.owner_pod_ip; the snapshots sink
+// must implement OwnershipStore for the check to take effect.
+func (p *Poller) SetOwner(podIP string) { p.owner = podIP }
+
 // SetDiscoverer injects the candidate source. Nil (the default) keeps the
 // poller in explicit-start mode, which is what the tests use.
 func (p *Poller) SetDiscoverer(d Discoverer) { p.discoverer = d }
@@ -95,8 +125,29 @@ func (p *Poller) SetDiscoverer(d Discoverer) { p.discoverer = d }
 // every candidate, and replacing would reset the Controller's step clock.
 // Cancel / rerun go through Stop, which is the only retire path.
 func (p *Poller) Start(taskRunID, environmentID uuid.UUID, namespace string, spec runnerapi.RolloutSpec) error {
-	if e := p.entry(taskRunID); e != nil {
+	return p.startWith(taskRunID, environmentID, namespace, spec, nil)
+}
+
+// startWith is Start plus a restore state (hub#120). When an owner identity
+// is configured the row is claimed first; losing the claim means another
+// replica already drives this rollout and nothing is registered.
+func (p *Poller) startWith(taskRunID, environmentID uuid.UUID, namespace string, spec runnerapi.RolloutSpec, restore *Restore) error {
+	p.mu.Lock()
+	if _, live := p.entries[taskRunID]; live {
+		p.mu.Unlock()
 		return nil
+	}
+	p.mu.Unlock()
+	if p.owner != "" {
+		if os, ok := p.snapshots.(OwnershipStore); ok {
+			claimed, err := os.ClaimOwnership(taskRunID, p.owner)
+			if err != nil {
+				return fmt.Errorf("claim rollout ownership: %w", err)
+			}
+			if !claimed {
+				return nil
+			}
+		}
 	}
 	client, err := p.factory(environmentID)
 	if err != nil {
@@ -113,8 +164,14 @@ func (p *Poller) Start(taskRunID, environmentID uuid.UUID, namespace string, spe
 				_ = p.results.RolloutFinished(taskRunID, r)
 			}
 			p.remove(taskRunID)
-		})
+		}, restore)
+	// Re-check under the lock: the claim + factory above ran unlocked, and a
+	// concurrent Start for the same task must not install a second Controller.
 	p.mu.Lock()
+	if _, live := p.entries[taskRunID]; live {
+		p.mu.Unlock()
+		return nil
+	}
 	p.entries[taskRunID] = &entry{controller: ctrl, client: client, next: time.Now()}
 	p.mu.Unlock()
 	return nil
@@ -144,11 +201,48 @@ func (p *Poller) discover(ctx context.Context) {
 		if p.entry(c.TaskRunID) != nil {
 			continue
 		}
-		if err := p.Start(c.TaskRunID, c.EnvironmentID, c.Namespace, c.Spec); err != nil {
+		if err := p.startWith(c.TaskRunID, c.EnvironmentID, c.Namespace, c.Spec, c.Restore); err != nil {
 			applog.Warnf("rollout: start discovered task %s: %v", c.TaskRunID, err)
 			continue
 		}
+		if p.entry(c.TaskRunID) == nil {
+			// Lost the ownership claim: another replica drives this rollout.
+			continue
+		}
 		applog.Infof("rollout: discovered and started task %s run %s workload %s", c.TaskRunID, c.RunID, c.Spec.WorkloadRef)
+	}
+}
+
+// retireUnowned removes entries whose rollout_runs owner is no longer this
+// replica (hub#120a). Called before each tick so a Controller that lost its
+// row to the real master stops applying weights instead of racing it.
+func (p *Poller) retireUnowned() {
+	if p.owner == "" {
+		return
+	}
+	os, ok := p.snapshots.(OwnershipStore)
+	if !ok {
+		return
+	}
+	p.mu.Lock()
+	ids := make([]uuid.UUID, 0, len(p.entries))
+	for id := range p.entries {
+		ids = append(ids, id)
+	}
+	p.mu.Unlock()
+	if len(ids) == 0 {
+		return
+	}
+	owners, err := os.OwnerPodIPs(ids)
+	if err != nil {
+		applog.Warnf("rollout: ownership check: %v", err)
+		return
+	}
+	for id, owner := range owners {
+		if owner != "" && owner != p.owner {
+			applog.Infof("rollout: retiring task %s: owner is %s, not %s", id, owner, p.owner)
+			p.remove(id)
+		}
 	}
 }
 
@@ -204,6 +298,7 @@ func (p *Poller) Run(ctx context.Context) {
 				continue
 			}
 			p.discover(ctx)
+			p.retireUnowned()
 			p.tick(ctx)
 		}
 	}
