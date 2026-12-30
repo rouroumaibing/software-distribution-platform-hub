@@ -474,6 +474,16 @@ func (b *JobBuilder) mainContainer(tr *sdpv1.TaskRun) corev1.Container {
 		WorkingDir:   workspaceMountPath,
 		VolumeMounts: []corev1.VolumeMount{{Name: "workspace", MountPath: workspaceMountPath}},
 	}
+	// A Release task with a canary sub-spec lands here (the Rollout controller
+	// owns the promotion, but the user's deploy command still applies the
+	// stable/canary workloads). That command talks to the target API, so it
+	// needs the same kubeconfig mount as releaseContainer; the Job-level
+	// volume is already added by volumes() for every Release task.
+	if tr.Spec.Type == sdpv1.TaskTypeRelease {
+		kcMount, kcEnv := kubeconfigMount()
+		c.VolumeMounts = append(c.VolumeMounts, kcMount)
+		c.Env = append(c.Env, kcEnv)
+	}
 	return c
 }
 
