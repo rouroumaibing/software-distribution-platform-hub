@@ -29,12 +29,22 @@ func NewReleaseHandler(svc *service.ReleaseService) *ReleaseHandler {
 
 func (h *ReleaseHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.POST("/releases", h.Create)
-	rg.GET("/releases", h.List)
-	// 灰度快照 SSE（PERFORMANCE-100X P-1）：回放 + 变化推送；List 保留为降级兜底。
-	rg.GET("/releases/snapshot/stream", h.StreamSnapshots)
+	// GET /releases 与 /releases/snapshot/stream 由 RegisterListRoute 单独挂载：两者都
+	// 依赖 ResolveOrgScope 先把可见域注入 ctx，否则 handler 读不到 OrgScopeIDs 会
+	// fail-closed 成空集——admin 也看不到任何灰度行，发布页的「暂停」按钮因此永远禁用。
 	rg.GET("/releases/:id", h.Get)
 	rg.PUT("/releases/:id", h.Update)
 	rg.DELETE("/releases/:id", h.Delete)
+}
+
+// RegisterListRoute mounts the two rollout read endpoints (list + SSE stream)
+// with the org-visibility middleware in front. Kept separate from
+// RegisterRoutes so the middleware dependency (binding checker + org alias
+// resolver) stays in main.go where the other scoped list endpoints (/runs,
+// /runs/facets) are wired the same way.
+func (h *ReleaseHandler) RegisterListRoute(rg *gin.RouterGroup, orgScope gin.HandlerFunc) {
+	rg.GET("/releases", orgScope, h.List)
+	rg.GET("/releases/snapshot/stream", orgScope, h.StreamSnapshots)
 }
 
 // rolloutRunPatch is the PUT /releases/:id request body: a field-level

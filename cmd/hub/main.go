@@ -849,6 +849,10 @@ func main() {
 	// 运行中心「组件」下拉：与 /runs 同一可见域、同一筛选参数，返回去重组件集。
 	// 静态段须先于 /runs/:id 注册。
 	scoped.GET("/runs/facets", middleware.ResolveOrgScope(bindingSvc, permmodels.ActionUserManage, orgRepo), pipelineRunHandler.Facets)
+	// 灰度快照列表与 /runs 同一可见域：ResolveOrgScope 先注入 orgIDs（admin 为全量）。
+	// 不挂时 handler 读不到 scope 会 fail-closed 返回空集——admin 也看不到任何灰度行，
+	// 发布页的「暂停」按钮因此永远禁用（OP-38 端到端暴露）。
+	releaseHandler.RegisterListRoute(scoped, middleware.ResolveOrgScope(bindingSvc, permmodels.ActionUserManage, orgRepo))
 	// 详情/日志/进度类读端点（#2 收口）：与 /pipelines/:id/runs 的 GET 门同一
 	// 语义 —— run 经 permLocator 解析到拥有它的组件，走 §4 两段链
 	// （resource_ownership 归属 + component:component:read）。
