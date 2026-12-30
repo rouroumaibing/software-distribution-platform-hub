@@ -109,8 +109,12 @@ func (c *RolloutCoordinator) DiscoverRollouts(ctx context.Context) ([]rollout.Ro
 }
 
 // SetOwner identifies this replica in rollout_runs.owner_pod_ip so the
-// poller's cross-replica ownership check (hub#120a) is active.
-func (c *RolloutCoordinator) SetOwner(podIP string) { c.poller.SetOwner(podIP) }
+// poller's cross-replica ownership check (hub#120a) is active. livePeers is
+// the coordination layer's view of heartbeating replicas; it lets the new
+// master take over a row whose owner died instead of being locked out.
+func (c *RolloutCoordinator) SetOwner(podIP string, livePeers func() []string) {
+	c.poller.SetOwner(podIP, livePeers)
+}
 
 // Run starts the poller tick loop. Call on the goroutine that should own it.
 func (c *RolloutCoordinator) Run(ctx context.Context) { c.poller.Run(ctx) }
@@ -188,14 +192,14 @@ func (c *RolloutCoordinator) SaveRolloutSnapshot(taskRunID uuid.UUID, s rollout.
 
 // ClaimOwnership implements rollout.OwnershipStore on top of the snapshot
 // store (hub#120a).
-func (c *RolloutCoordinator) ClaimOwnership(taskRunID uuid.UUID, podIP string) (bool, error) {
+func (c *RolloutCoordinator) ClaimOwnership(taskRunID uuid.UUID, podIP string, livePeers []string) (bool, error) {
 	os, ok := c.snapshotStore.(interface {
-		ClaimOwnership(uuid.UUID, string) (bool, error)
+		ClaimOwnership(uuid.UUID, string, []string) (bool, error)
 	})
 	if !ok {
 		return true, nil // no ownership backend: behave as before
 	}
-	return os.ClaimOwnership(taskRunID, podIP)
+	return os.ClaimOwnership(taskRunID, podIP, livePeers)
 }
 
 // OwnerPodIPs implements rollout.OwnershipStore.

@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -129,4 +130,57 @@ func TestUpsertSnapshot_CompletionTimeOnlyOnTerminalPhases(t *testing.T) {
 			t.Errorf("%s: completion_time set = %v, want %v", tc.phase, row.CompletionTime != nil, tc.complete)
 		}
 	}
+}
+
+// hub#120a: the ownership CAS has three SQL shapes whose semantics differ in
+// ways a Go fake cannot reproduce (NOT IN (NULL) is never true). Lock them
+// against real Postgres.
+func TestClaimOwnership_Semantics(t *testing.T) {
+	gdb := pgRepoDB(t)
+	repo := NewRolloutRunRepository(gdb)
+	ctx := context.Background()
+
+	// 1. Fresh row (no snapshot yet): insert-if-absent wins for the caller.
+	a := uuid.New()
+	ok, err := repo.ClaimOwnership(a, "10.0.0.1", []string{"10.0.0.1", "10.0.0.2"})
+	if err != nil || !ok {
+		t.Fatalf("fresh row claim: ok=%v err=%v", ok, err)
+	}
+
+	// 2. Live rival: refused.
+	ok, err = repo.ClaimOwnership(a, "10.0.0.2", []string{"10.0.0.1", "10.0.0.2"})
+	if err != nil || ok {
+		t.Fatalf("live rival must lose the claim: ok=%v err=%v", ok, err)
+	}
+
+	// 3. Same owner re-claims (idempotent).
+	ok, err = repo.ClaimOwnership(a, "10.0.0.1", []string{"10.0.0.1", "10.0.0.2"})
+	if err != nil || !ok {
+		t.Fatalf("owner must re-claim: ok=%v err=%v", ok, err)
+	}
+
+	// 4. Owner died (not in live set), one survivor: takeover.
+	ok, err = repo.ClaimOwnership(a, "10.0.0.2", []string{"10.0.0.2"})
+	if err != nil || !ok {
+		t.Fatalf("single survivor must take over a dead owner: ok=%v err=%v", ok, err)
+	}
+
+	// 5. nil peers = no information: foreign owner is a rival, refused.
+	b := uuid.New()
+	if _, err := repo.ClaimOwnership(b, "10.0.0.1", []string{"10.0.0.1"}); err != nil {
+		t.Fatal(err)
+	}
+	ok, err = repo.ClaimOwnership(b, "10.0.0.2", nil)
+	if err != nil || ok {
+		t.Fatalf("nil peers must refuse a foreign owner: ok=%v err=%v", ok, err)
+	}
+
+	// 6. Empty (non-nil) peers: treated like a live set with nobody but
+	// ghosts — takeover allowed. (Differs from nil on purpose.)
+	ok, err = repo.ClaimOwnership(b, "10.0.0.3", []string{})
+	if err != nil || !ok {
+		t.Fatalf("empty peers must allow takeover: ok=%v err=%v", ok, err)
+	}
+
+	_ = ctx
 }

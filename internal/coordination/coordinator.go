@@ -270,6 +270,20 @@ func (c *Coordinator) recompute(ctx context.Context) {
 	c.cacheMu.Unlock()
 }
 
+// ActivePodIPs returns the PodIPs of every hub replica that heartbeated
+// within the window, as observed by this master's last recompute. Used by
+// rollout ownership to tell "another live replica owns this rollout" (must
+// not claim) from "a dead replica's leftover owner row" (safe to take over).
+func (c *Coordinator) ActivePodIPs() []string {
+	c.cacheMu.RLock()
+	defer c.cacheMu.RUnlock()
+	out := make([]string, 0, len(c.cache.workers))
+	for _, w := range c.cache.workers {
+		out = append(out, w.PodIP)
+	}
+	return out
+}
+
 // AssignmentFor returns the shards currently mapped to podIP plus the mapping
 // epoch; the master serves report requests straight from this view (§4.4).
 func (c *Coordinator) AssignmentFor(podIP string) ([]int, uint64) {

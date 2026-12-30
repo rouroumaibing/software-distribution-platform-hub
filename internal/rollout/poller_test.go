@@ -234,7 +234,7 @@ type ownershipSink struct {
 	owners map[uuid.UUID]string
 }
 
-func (o *ownershipSink) ClaimOwnership(id uuid.UUID, podIP string) (bool, error) {
+func (o *ownershipSink) ClaimOwnership(id uuid.UUID, podIP string, livePeers []string) (bool, error) {
 	if o.owners == nil {
 		o.owners = map[uuid.UUID]string{}
 	}
@@ -243,7 +243,21 @@ func (o *ownershipSink) ClaimOwnership(id uuid.UUID, podIP string) (bool, error)
 		o.owners[id] = podIP
 		return true, nil
 	}
-	return false, nil
+	// Mirror the repository contract exactly. nil peers = no information,
+	// so a foreign owner is a rival and the claim is refused. A non-nil set
+	// names the live replicas: an owner outside it is a ghost and may be
+	// overridden; with no rivals at all (single survivor) any foreign owner
+	// is a ghost.
+	if livePeers == nil {
+		return false, nil
+	}
+	for _, p := range livePeers {
+		if p == cur {
+			return false, nil
+		}
+	}
+	o.owners[id] = podIP
+	return true, nil
 }
 
 func (o *ownershipSink) OwnerPodIPs(ids []uuid.UUID) (map[uuid.UUID]string, error) {
@@ -265,10 +279,11 @@ func TestPollerOwnershipClaimAndRetire(t *testing.T) {
 	f := &fakeTarget{view: WorkloadView{TotalReplicas: 2}, healthFn: func(_, _ int32) bool { return true }}
 	factory := func(uuid.UUID) (TargetClient, error) { return f, nil }
 
+	both := func() []string { return []string{"10.0.0.1", "10.0.0.2"} }
 	a := NewPoller(factory, sink, nil, time.Second, nil)
-	a.SetOwner("10.0.0.1")
+	a.SetOwner("10.0.0.1", both)
 	b := NewPoller(factory, sink, nil, time.Second, nil)
-	b.SetOwner("10.0.0.2")
+	b.SetOwner("10.0.0.2", both)
 
 	taskID, envID := uuid.New(), uuid.New()
 	if err := a.Start(taskID, envID, "ns", oneStepSpec()); err != nil {
@@ -304,5 +319,61 @@ func TestPollerOwnershipDisabledWithoutOwner(t *testing.T) {
 	}
 	if p.Len() != 1 {
 		t.Fatalf("ownership must be inert without SetOwner, entries=%d", p.Len())
+	}
+}
+
+// hub#120a (e2e-caught): a master that dies leaves its PodIP on the row.
+// The new master must be able to take the rollout over — an owner that is
+// not among the live peers is a ghost, not a rival. Without livePeers the
+// takeover would be blocked forever and the rollout would stall with no
+// Controller (observed on kind: step_history frozen after a master restart).
+func TestPollerOwnership_TakeoverFromDeadOwner(t *testing.T) {
+	sink := &ownershipSink{}
+	f := &fakeTarget{view: WorkloadView{TotalReplicas: 2}, healthFn: func(_, _ int32) bool { return true }}
+	factory := func(uuid.UUID) (TargetClient, error) { return f, nil }
+	taskID, envID := uuid.New(), uuid.New()
+
+	// Old master registered alone, then died.
+	old := NewPoller(factory, sink, nil, time.Second, nil)
+	old.SetOwner("10.0.0.1", func() []string { return []string{"10.0.0.1"} })
+	if err := old.Start(taskID, envID, "ns", oneStepSpec()); err != nil || old.Len() != 1 {
+		t.Fatalf("old master start: err=%v entries=%d", err, old.Len())
+	}
+
+	// New master comes up; only it is heartbeating now.
+	fresh := NewPoller(factory, sink, nil, time.Second, nil)
+	fresh.SetOwner("10.0.0.2", func() []string { return []string{"10.0.0.2"} })
+	if err := fresh.Start(taskID, envID, "ns", oneStepSpec()); err != nil {
+		t.Fatalf("new master start: %v", err)
+	}
+	if fresh.Len() != 1 {
+		t.Fatalf("new master must take over a dead owner's rollout, entries=%d", fresh.Len())
+	}
+	if got := sink.owners[taskID]; got != "10.0.0.2" {
+		t.Fatalf("owner must move to the new master, got %s", got)
+	}
+
+	// The dead master's entry (if it somehow resumes) must retire on sweep
+	// because the row now names someone else.
+	old.retireUnowned()
+	if old.Len() != 0 {
+		t.Fatalf("old master must retire an entry it lost, entries=%d", old.Len())
+	}
+}
+
+// hub#120a: without livePeers information a foreign owner is treated as a
+// rival and the claim is refused — the conservative side of the trade-off.
+func TestPollerOwnership_NoPeerInfoRefusesForeignOwner(t *testing.T) {
+	sink := &ownershipSink{owners: map[uuid.UUID]string{}}
+	taskID := uuid.New()
+	sink.owners[taskID] = "10.0.0.9"
+	f := &fakeTarget{view: WorkloadView{TotalReplicas: 2}, healthFn: func(_, _ int32) bool { return true }}
+	p := NewPoller(func(uuid.UUID) (TargetClient, error) { return f, nil }, sink, nil, time.Second, nil)
+	p.SetOwner("10.0.0.2", nil)
+	if err := p.Start(taskID, uuid.New(), "ns", oneStepSpec()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if p.Len() != 0 {
+		t.Fatalf("a foreign owner with no peer info must not be overridden, entries=%d", p.Len())
 	}
 }

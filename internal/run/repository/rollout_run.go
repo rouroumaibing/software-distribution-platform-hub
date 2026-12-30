@@ -212,19 +212,46 @@ func (r *RolloutRunRepository) ListSnapshotsByTaskRunIDs(taskRunIDs []uuid.UUID)
 }
 
 // ClaimOwnership is the compare-and-set that decides which replica may drive
-// a rollout (hub#120a). It succeeds only when the row has no owner yet or
-// the caller already is the owner — so when two replicas both believe
-// themselves master inside the lease-TTL window, the first to claim wins
-// and the other gets false and must not register a Controller. A row left
-// without an owner (older hub, or the row was created by a status sync
-// before the poller ran) is claimable by anyone.
-func (r *RolloutRunRepository) ClaimOwnership(taskRunID uuid.UUID, podIP string) (bool, error) {
+// a rollout (hub#120a). It succeeds when the row has no owner yet, the caller
+// already is the owner, or the recorded owner is NOT among the live peers —
+// a dead master leaves its PodIP on the row, and the new master must be able
+// to take the rollout over rather than be locked out by a ghost. When two
+// replicas both believe themselves master inside the lease-TTL window, each
+// sees the other in livePeers, so the first to claim wins and the other gets
+// false and must not register a Controller.
+func (r *RolloutRunRepository) ClaimOwnership(taskRunID uuid.UUID, podIP string, livePeers []string) (bool, error) {
 	if podIP == "" {
 		return false, fmt.Errorf("claim rollout ownership: empty pod ip")
 	}
-	res := r.DB.Model(&models.RolloutRun{}).
-		Where("task_run_id = ? AND (owner_pod_ip = '' OR owner_pod_ip = ?)", taskRunID, podIP).
-		Update("owner_pod_ip", podIP)
+	// nil = the caller has no peer information. Be conservative: only an
+	// empty or own owner can be claimed, a foreign one is treated as a
+	// rival. (Single-instance mode never gets here — SetOwner is only
+	// called when coordination is on.)
+	if livePeers == nil {
+		res := r.DB.Model(&models.RolloutRun{}).
+			Where("task_run_id = ? AND (owner_pod_ip = '' OR owner_pod_ip = ?)", taskRunID, podIP).
+			Update("owner_pod_ip", podIP)
+		return res.RowsAffected > 0, res.Error
+	}
+	// Everyone in livePeers except myself is a rival owner. With no rivals
+	// (single survivor after a failover — the common case) every foreign
+	// owner is a ghost and the condition degrades to "not mine", which is
+	// exactly the takeover we want. This must be explicit: GORM renders an
+	// empty slice as NOT IN (NULL), which is never true and would lock the
+	// survivor out forever.
+	rivals := make([]string, 0, len(livePeers))
+	for _, p := range livePeers {
+		if p != "" && p != podIP {
+			rivals = append(rivals, p)
+		}
+	}
+	q := r.DB.Model(&models.RolloutRun{})
+	if len(rivals) == 0 {
+		q = q.Where("task_run_id = ? AND owner_pod_ip <> ?", taskRunID, podIP)
+	} else {
+		q = q.Where("task_run_id = ? AND (owner_pod_ip = '' OR owner_pod_ip = ? OR owner_pod_ip NOT IN ?)", taskRunID, podIP, rivals)
+	}
+	res := q.Update("owner_pod_ip", podIP)
 	if res.Error != nil {
 		return false, res.Error
 	}

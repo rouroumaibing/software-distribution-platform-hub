@@ -487,7 +487,7 @@ func main() {
 		// hub#120a: identify this replica in rollout_runs.owner_pod_ip so the
 		// poller's claim-before-register check can reject a stale master that
 		// resumes inside the lease-TTL window.
-		rolloutCoord.SetOwner(coordination.ResolvePodIP())
+		rolloutCoord.SetOwner(coordination.ResolvePodIP(), coord.ActivePodIPs)
 		// hub#120c: a standby forwards rollout control to the master over the
 		// pod network. The browser can only reach a load-balanced Service and
 		// cannot address the master's PodIP, so the 409 hint is kept only as

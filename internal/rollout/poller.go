@@ -25,7 +25,10 @@ type SnapshotSink interface {
 // SaveRolloutSnapshot keep compiling.
 type OwnershipStore interface {
 	// ClaimOwnership reports whether this replica may drive the rollout.
-	ClaimOwnership(taskRunID uuid.UUID, podIP string) (bool, error)
+	// livePeers are the PodIPs of every hub replica that is currently
+	// heartbeating; an owner not in that set is a dead replica whose row
+	// may be taken over.
+	ClaimOwnership(taskRunID uuid.UUID, podIP string, livePeers []string) (bool, error)
 	// OwnerPodIPs returns the current owner of each task that has a row.
 	OwnerPodIPs(taskRunIDs []uuid.UUID) (map[uuid.UUID]string, error)
 }
@@ -85,6 +88,10 @@ type Poller struct {
 	// owner identifies this replica in rollout_runs.owner_pod_ip. Empty
 	// disables the ownership check (tests, single-instance mode).
 	owner string
+	// livePeers lists the PodIPs of every hub replica that is currently
+	// heartbeating. Nil = no peer information, so only an empty or own
+	// owner can be claimed (a dead predecessor's row would block takeover).
+	livePeers func() []string
 }
 
 type entry struct {
@@ -112,8 +119,13 @@ func NewPoller(factory ClientFactory, snapshots SnapshotSink, results ResultSink
 
 // SetOwner enables the cross-replica ownership check (hub#120a). podIP is
 // this replica's identity in rollout_runs.owner_pod_ip; the snapshots sink
-// must implement OwnershipStore for the check to take effect.
-func (p *Poller) SetOwner(podIP string) { p.owner = podIP }
+// must implement OwnershipStore for the check to take effect. livePeers is
+// optional but required for takeover after a master failover: without it a
+// dead master's PodIP on the row would block the new master forever.
+func (p *Poller) SetOwner(podIP string, livePeers func() []string) {
+	p.owner = podIP
+	p.livePeers = livePeers
+}
 
 // SetDiscoverer injects the candidate source. Nil (the default) keeps the
 // poller in explicit-start mode, which is what the tests use.
@@ -140,7 +152,11 @@ func (p *Poller) startWith(taskRunID, environmentID uuid.UUID, namespace string,
 	p.mu.Unlock()
 	if p.owner != "" {
 		if os, ok := p.snapshots.(OwnershipStore); ok {
-			claimed, err := os.ClaimOwnership(taskRunID, p.owner)
+			var peers []string
+			if p.livePeers != nil {
+				peers = p.livePeers()
+			}
+			claimed, err := os.ClaimOwnership(taskRunID, p.owner, peers)
 			if err != nil {
 				return fmt.Errorf("claim rollout ownership: %w", err)
 			}
