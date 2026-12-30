@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -138,12 +139,19 @@ func (s *TaskTemplateService) Get(id uuid.UUID) (*models.PipelineTaskTemplate, e
 	return &t, nil
 }
 
-// Update 走的是 Save 全字段更新，而前端任务编辑器只提交它管理的字段
-// （Build 任务不会带 scriptArgs / retryPolicy / stageId）。这里：
-//  1. 未提交的 NOT NULL JSON 列用库里的现值补齐，避免写 NULL 触发 23502；
-//  2. stage_id 不允许经 body 换绑（与 stage.Update 的 PipelineID 同一约定），
-//     否则编辑一次任务就会把 stage_id 写成全零 UUID、任务从阶段上脱钩。
-func (s *TaskTemplateService) Update(id uuid.UUID, t *models.PipelineTaskTemplate) error {
+// Update 持久化一次 PUT。body 是「本次请求实际出现的顶层键」集合（由 handler
+// 从原始 JSON 解出），Update 只覆盖这些键对应的列，其余一律沿用库中现值。
+//
+// 为什么不按字段猜：repo.Update 是 Save 全字段覆盖，而 PUT 的调用方从来不是
+// 整行——console 拖拽排序只发 {displayOrder}，任务编辑器只发它管理的字段。
+// 此前的实现是一张「未提交则保留」的字段清单，清单漏一个字段就等于允许一次
+// partial PUT 把该列清空（hub#125 漏了 name，随后又发现 image / scriptPath /
+// timeoutSeconds / privileged / resources 同样漏掉——image 被清空的任务下次运行
+// 直接 Job invalid）。黑名单天然会漏，改为「present 才覆盖」后不再依赖枚举。
+//
+// 两条不变量与字段是否 present 无关：stage_id 不可经 body 换绑（与
+// stage.Update 的 PipelineID 同一约定）；created_at 是创建时的事实，永不接受 body。
+func (s *TaskTemplateService) Update(id uuid.UUID, t *models.PipelineTaskTemplate, present map[string]json.RawMessage) error {
 	t.ID = id
 
 	var cur models.PipelineTaskTemplate
@@ -155,60 +163,88 @@ func (s *TaskTemplateService) Update(id uuid.UUID, t *models.PipelineTaskTemplat
 		return err
 	}
 
-	t.StageID = cur.StageID
-	// Name follows the same "unset means keep" contract as the JSON columns
-	// below: Save writes every column, so a partial PUT that omits name would
-	// otherwise blank it — and two blanked names in one stage collide on the
-	// (stage_id, name) unique index (hub#125). CreatedAt is a creation-time
-	// fact and is never taken from the body.
-	if t.Name == "" {
-		t.Name = cur.Name
+	has := func(key string) bool { _, ok := present[key]; return ok }
+	// Start from the stored row so every omitted column keeps its value, then
+	// layer only the submitted keys on top.
+	merged := cur
+	if has("name") {
+		merged.Name = t.Name
 	}
-	t.CreatedAt = cur.CreatedAt
-	keep := func(dst *datatypes.JSON, curVal datatypes.JSON, def string) {
-		if len(*dst) == 0 {
-			if len(curVal) > 0 {
-				*dst = curVal
-			} else {
-				*dst = datatypes.JSON(def)
-			}
+	if has("type") {
+		merged.Type = t.Type
+	}
+	if has("displayOrder") {
+		merged.DisplayOrder = t.DisplayOrder
+	}
+	if has("image") {
+		merged.Image = t.Image
+	}
+	if has("scriptPath") {
+		merged.ScriptPath = t.ScriptPath
+	}
+	if has("timeoutSeconds") {
+		merged.TimeoutSeconds = t.TimeoutSeconds
+	}
+	if has("privileged") {
+		merged.Privileged = t.Privileged
+	}
+	// JSON columns: a submitted key replaces the value wholesale; a submitted
+	// null on a NOT NULL column falls back to the column default so Save
+	// cannot trip 23502. Omitted keys keep the stored value (already in merged).
+	keepJSON := func(dst *datatypes.JSON, submitted datatypes.JSON, def string) {
+		if len(submitted) > 0 {
+			*dst = submitted
+		} else {
+			*dst = datatypes.JSON(def)
 		}
 	}
-	keep(&t.ScriptArgs, cur.ScriptArgs, "[]")
-	keep(&t.Command, cur.Command, "[]")
-	keep(&t.Args, cur.Args, "[]")
-	keep(&t.Produces, cur.Produces, "[]")
-	keep(&t.Consumes, cur.Consumes, "[]")
-	keep(&t.RetryPolicy, cur.RetryPolicy, `{"maxRetries":0}`)
-	// ReleaseConfig/RolloutConfig/ApprovalConfig 是可空列（无 DB 默认值）：
-	// 未提交时保留现值，避免 Save 全字段更新把已配置的值写成 NULL。JSON 结构
-	// 体无法区分「显式传 null」与「未提交」，这里保守保留现值。
-	if len(t.ReleaseConfig) == 0 {
-		t.ReleaseConfig = cur.ReleaseConfig
+	if has("scriptArgs") {
+		keepJSON(&merged.ScriptArgs, t.ScriptArgs, "[]")
 	}
-	if len(t.RolloutConfig) == 0 {
-		t.RolloutConfig = cur.RolloutConfig
+	if has("command") {
+		keepJSON(&merged.Command, t.Command, "[]")
 	}
-	if len(t.ApprovalConfig) == 0 {
-		t.ApprovalConfig = cur.ApprovalConfig
+	if has("args") {
+		keepJSON(&merged.Args, t.Args, "[]")
 	}
+	if has("produces") {
+		keepJSON(&merged.Produces, t.Produces, "[]")
+	}
+	if has("consumes") {
+		keepJSON(&merged.Consumes, t.Consumes, "[]")
+	}
+	if has("retryPolicy") {
+		keepJSON(&merged.RetryPolicy, t.RetryPolicy, `{"maxRetries":0}`)
+	}
+	// Nullable JSON columns: an explicit null clears them, which is a legitimate
+	// way to unconfigure a Release/Canary/Approval setting.
+	if has("releaseConfig") {
+		merged.ReleaseConfig = t.ReleaseConfig
+	}
+	if has("rolloutConfig") {
+		merged.RolloutConfig = t.RolloutConfig
+	}
+	if has("approvalConfig") {
+		merged.ApprovalConfig = t.ApprovalConfig
+	}
+	if has("resources") {
+		merged.Resources = t.Resources
+	}
+	// StageID and CreatedAt are never taken from the body.
+	merged.StageID = cur.StageID
+	merged.CreatedAt = cur.CreatedAt
 
-	// type 与上面的 JSON 列同约定：未提交时保留现值，非空才过白名单。
-	// PUT 的调用方不一定提交整行——console 拖拽排序只发 {displayOrder}，
-	// 若把漏传当非法值，排序会被 400 整体打断。
-	if t.Type == "" {
-		t.Type = cur.Type
-	}
-	if err := validateTaskType(t.Type); err != nil {
+	if err := validateTaskType(merged.Type); err != nil {
 		return err
 	}
-	if err := s.rejectFieldsMaskedByEnvType(cur.StageID, t); err != nil {
+	if err := s.rejectFieldsMaskedByEnvType(cur.StageID, &merged); err != nil {
 		return err
 	}
-	if err := s.repo.Update(t); err != nil {
+	if err := s.repo.Update(&merged); err != nil {
 		return err
 	}
 	s.publishVersionForStage(cur.StageID)
+	*t = merged
 	return nil
 }
 

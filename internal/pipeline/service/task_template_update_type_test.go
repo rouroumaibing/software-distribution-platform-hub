@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"strings"
@@ -70,7 +71,7 @@ func TestUpdate_OmittedTypeKeepsCurrentValue(t *testing.T) {
 
 	// 漏传 type：JSON 解码后 Type 为空串，只有 displayOrder 是新值。
 	in := &models.PipelineTaskTemplate{DisplayOrder: 2}
-	err = svc.Update(existing.ID, in)
+	err = svc.Update(existing.ID, in, map[string]json.RawMessage{"displayOrder": json.RawMessage("2")})
 
 	apiErr, ok := err.(*common.APIError)
 	if ok && apiErr.Code == http.StatusBadRequest && strings.HasSuffix(apiErr.ErrorCode, "400011") {
@@ -93,7 +94,7 @@ func TestUpdate_OmittedTypeKeepsCurrentValue(t *testing.T) {
 
 	// 保留现值只针对「未提交」：显式传入非法 type 仍必须被白名单拦下，
 	// 否则修复会把校验整体打开。
-	err = svc.Update(existing.ID, &models.PipelineTaskTemplate{Type: "Deploy"})
+	err = svc.Update(existing.ID, &models.PipelineTaskTemplate{Type: "Deploy"}, map[string]json.RawMessage{"type": json.RawMessage(`"Deploy"`)})
 	apiErr, ok = err.(*common.APIError)
 	if !ok || apiErr.Code != http.StatusBadRequest {
 		t.Fatalf("explicit invalid type: want 400 *common.APIError, got %v", err)

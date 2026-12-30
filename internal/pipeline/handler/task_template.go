@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -66,11 +68,25 @@ func (h *TaskTemplateHandler) Update(c *gin.Context) {
 		return
 	}
 	var in models.PipelineTaskTemplate
-	if err := c.ShouldBindJSON(&in); err != nil {
+	// Decode the body twice: once into a key set (which top-level fields the
+	// caller actually sent) and once into the model. Update only overwrites
+	// the columns whose key is present, so a partial PUT — the normal shape,
+	// e.g. reorder sends {displayOrder} alone — cannot blank the rest.
+	raw, err := io.ReadAll(c.Request.Body)
+	if err != nil {
 		common.AbortWithError(c, common.ErrBadRequest.WithError(err))
 		return
 	}
-	if err := h.svc.Update(id, &in); err != nil {
+	var present map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &present); err != nil {
+		common.AbortWithError(c, common.ErrBadRequest.WithError(err))
+		return
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		common.AbortWithError(c, common.ErrBadRequest.WithError(err))
+		return
+	}
+	if err := h.svc.Update(id, &in, present); err != nil {
 		common.AbortWithError(c, err)
 		return
 	}
