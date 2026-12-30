@@ -20,6 +20,11 @@ const (
 	ControlRollback ControlAction = "rollback"
 )
 
+// defaultTotalReplicas is the budget used when neither spec.Replicas nor a
+// live stable Deployment has been observed yet (first tick against a
+// not-yet-created workload). It matches the runner's historical default.
+const defaultTotalReplicas int32 = 2
+
 // Controller drives one rollout to a terminal phase. It holds the mutable
 // decision state in memory (D4: process state + rollout_runs snapshot) and
 // delegates all target I/O to a TargetClient. Every Advance tick:
@@ -45,6 +50,15 @@ type Controller struct {
 	onDone      func(result Result)
 	done        bool
 	lastMessage string
+	// totalReplicas is the locked replica budget the weight split is computed
+	// against. It is taken from spec.Replicas when set; otherwise it is read
+	// from the live stable Deployment exactly once (first tick) and never
+	// again — ApplyWeight rewrites stable.spec.replicas every tick, so
+	// re-reading it would feed the controller's own previous write back in as
+	// the denominator and shrink the workload to zero within a few ticks
+	// (hub#121).
+	totalReplicas    int32
+	totalReplicasSet bool
 }
 
 // Snapshot is the hub-table projection of one tick (feeds rollout_runs).
@@ -90,7 +104,31 @@ func NewController(namespace string, spec runnerapi.RolloutSpec, client TargetCl
 			IngressRef:    spec.TrafficRouting.IngressRef,
 		},
 	}
+	if spec.Replicas != nil && *spec.Replicas > 0 {
+		c.totalReplicas = *spec.Replicas
+		c.totalReplicasSet = true
+	}
 	return c
+}
+
+// resolveTotalReplicas returns the locked replica budget. When spec.Replicas
+// was set the value is fixed for the rollout's lifetime. Otherwise the first
+// successful observation of the stable Deployment's spec.replicas becomes the
+// budget; a later tick that observes a different value (because ApplyWeight
+// scaled the stable workload) must NOT override it.
+func (c *Controller) resolveTotalReplicas(observed int32) int32 {
+	if c.totalReplicasSet {
+		return c.totalReplicas
+	}
+	if observed > 0 {
+		c.totalReplicas = observed
+		c.totalReplicasSet = true
+		return observed
+	}
+	// Stable not observed yet (first tick, Deployment absent). Fall back to
+	// the historical default the engine used before B-06; the next tick with
+	// a live stable re-locks on the real count.
+	return defaultTotalReplicas
 }
 
 // Advance performs one observation→decision→apply cycle. It returns the
@@ -105,7 +143,11 @@ func (c *Controller) Advance(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return 0, fmt.Errorf("rollout observe %s: %w", c.spec.WorkloadRef, err)
 	}
-	d := canary.Evaluate(&c.state, view.CanaryReady, view.CanaryDesired, view.TotalReplicas, view.Healthy)
+	// Lock the budget before Evaluate: the weight split is a fraction of the
+	// total, and the total must be stable across ticks even though ApplyWeight
+	// mutates stable.spec.replicas below (hub#121).
+	total := c.resolveTotalReplicas(view.TotalReplicas)
+	d := canary.Evaluate(&c.state, view.CanaryReady, view.CanaryDesired, total, view.Healthy)
 	c.applyDecisionState(d)
 	if err := c.client.ApplyWeight(ctx, c.namespace, c.spec.WorkloadRef, d.CanaryReplicas, d.StableReplicas, d.CurrentWeight, &c.specView); err != nil {
 		return 0, fmt.Errorf("rollout apply weight %s: %w", c.spec.WorkloadRef, err)

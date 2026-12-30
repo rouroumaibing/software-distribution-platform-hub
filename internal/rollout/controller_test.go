@@ -16,7 +16,11 @@ type fakeTarget struct {
 	applied        []applyCall
 	observeN       int
 	reflectApplied bool
-	healthFn       func(canaryReplicas, weight int32) bool
+	// reflectTotal models a real cluster where ApplyWeight's stable scale is
+	// what the next Observe reads back as TotalReplicas (hub#121): without
+	// it the fake hides the denominator-drift bug.
+	reflectTotal bool
+	healthFn     func(canaryReplicas, weight int32) bool
 }
 
 type applyCall struct {
@@ -34,6 +38,9 @@ func (f *fakeTarget) Observe(_ context.Context, _, _ string, _ *RolloutSpecView)
 		view.CanaryDesired = last.canary
 		view.CanaryReady = last.canary // pods settle instantly in the fake
 		view.Healthy = f.healthFn(last.canary, last.weight)
+		if f.reflectTotal {
+			view.TotalReplicas = last.stable
+		}
 	}
 	return view, f.observeErr
 }
@@ -174,5 +181,66 @@ func TestControllerObserveFailureRetriesWithoutAdvancing(t *testing.T) {
 	}
 	if len(snaps) != 0 || len(f.applied) != 0 {
 		t.Fatal("failed observe must not snapshot or apply weight")
+	}
+}
+
+// TestControllerTotalReplicasLockedAcrossTicks reproduces hub#121: the live
+// stable Deployment's spec.replicas is rewritten by every ApplyWeight, so a
+// controller that re-reads it as the weight denominator each tick feeds its
+// own previous write back in and shrinks the workload to zero. The budget must
+// be locked on the first observation (or taken from spec.Replicas) and never
+// move again.
+func TestControllerTotalReplicasLockedAcrossTicks(t *testing.T) {
+	// Two steps so the controller keeps ticking after reaching weight 20.
+	w20, w50 := int32(20), int32(50)
+	spec := oneStepSpec()
+	spec.Steps = []runnerapi.CanaryStep{{SetWeight: &w20}, {SetWeight: &w50}}
+
+	// The fake models a real cluster: Observe reports whatever stable
+	// replica count the last ApplyWidth wrote (reflectTotal), exactly like a
+	// Deployment whose spec.replicas was scaled by the controller.
+	f := &fakeTarget{
+		view:           WorkloadView{TotalReplicas: 2, Healthy: true},
+		reflectApplied: true,
+		reflectTotal:   true,
+		healthFn:       func(_, _ int32) bool { return true },
+	}
+	var snaps []Snapshot
+	c := NewController("ns", spec, f, func(s Snapshot) { snaps = append(snaps, s) }, nil)
+
+	for i := 0; i < 6; i++ {
+		c.Advance(context.Background())
+	}
+	for _, a := range f.applied {
+		if a.canary+a.stable != 2 {
+			t.Fatalf("hub#121: replica budget drifted: tick applied canary=%d stable=%d (want sum 2)", a.canary, a.stable)
+		}
+	}
+	// With a locked budget of 2 at weight 20: canary=ceil(0.4)=1, stable=1.
+	last := f.applied[len(f.applied)-1]
+	if last.canary != 1 || last.stable != 1 {
+		t.Fatalf("expected canary=1 stable=1 at weight 20 with total 2, got %+v", last)
+	}
+	if len(snaps) == 0 || snaps[len(snaps)-1].StableReplicas != 1 {
+		t.Fatalf("snapshot stable replicas must reflect locked budget, got %+v", snaps)
+	}
+}
+
+// TestControllerSpecReplicasOverridesLiveStable: when spec.Replicas is set it
+// is the budget even if the live stable Deployment reports a different count.
+func TestControllerSpecReplicasOverridesLiveStable(t *testing.T) {
+	r := int32(4)
+	spec := oneStepSpec()
+	spec.Replicas = &r
+	f := &fakeTarget{
+		view:           WorkloadView{TotalReplicas: 1, Healthy: true}, // live stable says 1
+		reflectApplied: true,
+		healthFn:       func(_, _ int32) bool { return true },
+	}
+	c := NewController("ns", spec, f, nil, nil)
+	c.Advance(context.Background())
+	// weight 100 of 4 → canary=4 stable=0, NOT canary=1.
+	if len(f.applied) == 0 || f.applied[0].canary != 4 {
+		t.Fatalf("spec.Replicas must override live stable count: got %+v", f.applied)
 	}
 }
