@@ -124,7 +124,6 @@ func (r *RolloutRunRepository) UpsertSnapshot(taskRunID uuid.UUID, ts runnerapi.
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			row = models.RolloutRun{
 				TaskRunID:           taskRunID,
-				WorkloadRef:         ts.WorkloadRef,
 				Phase:               ts.Phase,
 				CurrentStepIndex:    ts.CurrentStepIndex,
 				CurrentWeight:       ts.CurrentWeight,
@@ -154,9 +153,6 @@ func (r *RolloutRunRepository) UpsertSnapshot(taskRunID uuid.UUID, ts runnerapi.
 			row.PauseStartTime = ts.PauseStartTime
 			row.PauseStepIndex = ts.PauseStepIndex
 			row.ConsecutiveFailures = ts.ConsecutiveFailures
-			if ts.WorkloadRef != "" {
-				row.WorkloadRef = ts.WorkloadRef
-			}
 			if runnerapi.IsRolloutTerminal(ts.Phase) && row.CompletionTime == nil {
 				row.CompletionTime = &at
 			}

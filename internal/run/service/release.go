@@ -94,7 +94,6 @@ func mapReleaseState(state string) ([]string, error) {
 // value. There is deliberately no TaskRunID — it is the key the runner's
 // status sync upserts by, and must never move under a row.
 type RolloutRunPatch struct {
-	WorkloadRef      *string
 	Phase            *runnerapi.RolloutPhase
 	CurrentStepIndex *int
 	CurrentWeight    *int
@@ -126,9 +125,6 @@ func (s *ReleaseService) ApplyPatch(id uuid.UUID, p *RolloutRunPatch) (*models.R
 // only the fields the patch names; everything else on the row is left as
 // loaded.
 func applyRolloutRunPatch(existing *models.RolloutRun, p *RolloutRunPatch) error {
-	if p.WorkloadRef != nil {
-		existing.WorkloadRef = *p.WorkloadRef
-	}
 	if p.Phase != nil {
 		existing.Phase = *p.Phase
 	}

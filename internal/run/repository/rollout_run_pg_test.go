@@ -3,7 +3,6 @@ package repository
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"sync"
 	"testing"
@@ -65,7 +64,6 @@ func TestUpsertSnapshot_ConcurrentAppendsAreNotLost(t *testing.T) {
 			for i := 0; i < each; i++ {
 				ts := runnerapi.RolloutStatusSummary{
 					Phase: runnerapi.RolloutProgressing, CurrentStepIndex: i, CurrentWeight: i * 10,
-					WorkloadRef: fmt.Sprintf("deploy/%d", w),
 				}
 				if err := repo.UpsertSnapshot(taskRunID, ts, time.Now()); err != nil {
 					errs <- err
@@ -118,7 +116,7 @@ func TestUpsertSnapshot_CompletionTimeOnlyOnTerminalPhases(t *testing.T) {
 	}
 	for _, tc := range cases {
 		id := uuid.New()
-		ts := runnerapi.RolloutStatusSummary{Phase: tc.phase, WorkloadRef: "deploy/x"}
+		ts := runnerapi.RolloutStatusSummary{Phase: tc.phase}
 		if err := repo.UpsertSnapshot(id, ts, time.Now()); err != nil {
 			t.Fatalf("%s: UpsertSnapshot: %v", tc.phase, err)
 		}

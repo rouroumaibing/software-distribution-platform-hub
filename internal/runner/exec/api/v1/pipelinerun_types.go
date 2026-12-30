@@ -292,7 +292,6 @@ type RolloutStatusSummary struct {
 	Phase            RolloutPhase `json:"phase"`
 	CurrentStepIndex int          `json:"currentStepIndex"`
 	CurrentWeight    int          `json:"currentWeight"`
-	WorkloadRef      string       `json:"workloadRef,omitempty"`
 	Message          string       `json:"message,omitempty"`
 	// Decision-state projection (hub#120). Optional so a legacy reporter
 	// that omits them still decodes; the hub poller fills all four.

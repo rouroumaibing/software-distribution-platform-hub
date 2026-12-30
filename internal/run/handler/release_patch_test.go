@@ -17,7 +17,7 @@ import (
 // onto models.RolloutRun and both keys were overwritten.)
 func TestRolloutRunPatchBinder_DropsIdentityKeys(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	body := `{"taskRunId":"11111111-1111-1111-1111-111111111111","id":"22222222-2222-2222-2222-222222222222","workloadRef":"deploy/patched","currentWeight":50}`
+	body := `{"taskRunId":"11111111-1111-1111-1111-111111111111","id":"22222222-2222-2222-2222-222222222222","currentWeight":50}`
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodPut, "/api/v1/releases/x", bytes.NewBufferString(body))
@@ -26,9 +26,6 @@ func TestRolloutRunPatchBinder_DropsIdentityKeys(t *testing.T) {
 	var patch rolloutRunPatch
 	if err := c.ShouldBindJSON(&patch); err != nil {
 		t.Fatalf("bind: %v", err)
-	}
-	if patch.WorkloadRef == nil || *patch.WorkloadRef != "deploy/patched" {
-		t.Fatalf("whitelisted workloadRef must bind, got %+v", patch.WorkloadRef)
 	}
 	if patch.CurrentWeight == nil || *patch.CurrentWeight != 50 {
 		t.Fatalf("whitelisted currentWeight must bind, got %+v", patch.CurrentWeight)

@@ -23,8 +23,6 @@ type RolloutRun struct {
 	// gorm:"-" 不落列：不迁移表结构，只补 List 的返回契约，供 console 发布视图下钻灰度控制台。
 	PipelineRunID uuid.UUID `gorm:"-" json:"pipelineRunId,omitempty"`
 
-	WorkloadRef string `gorm:"size:256;not null" json:"workloadRef"`
-
 	Phase            runnerapi.RolloutPhase `gorm:"size:32;not null;default:Progressing" json:"phase"`
 	CurrentStepIndex int                    `gorm:"not null;default:0" json:"currentStepIndex"`
 	CurrentWeight    int                    `gorm:"not null;default:0" json:"currentWeight"`

@@ -55,7 +55,6 @@ func (h *ReleaseHandler) RegisterListRoute(rg *gin.RouterGroup, orgScope gin.Han
 // The patch struct has no TaskRunID / ID field at all, so those keys are
 // dropped by the binder rather than trusted.
 type rolloutRunPatch struct {
-	WorkloadRef      *string                 `json:"workloadRef"`
 	Phase            *runnerapi.RolloutPhase `json:"phase"`
 	CurrentStepIndex *int                    `json:"currentStepIndex"`
 	CurrentWeight    *int                    `json:"currentWeight"`
@@ -131,7 +130,6 @@ func (h *ReleaseHandler) Update(c *gin.Context) {
 		return
 	}
 	item, err := h.svc.ApplyPatch(id, &service.RolloutRunPatch{
-		WorkloadRef:      patch.WorkloadRef,
 		Phase:            patch.Phase,
 		CurrentStepIndex: patch.CurrentStepIndex,
 		CurrentWeight:    patch.CurrentWeight,

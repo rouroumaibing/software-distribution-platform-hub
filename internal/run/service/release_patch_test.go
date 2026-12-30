@@ -19,7 +19,6 @@ func rolloutRow() *models.RolloutRun {
 	return &models.RolloutRun{
 		ID:               uuid.New(),
 		TaskRunID:        uuid.New(),
-		WorkloadRef:      "deploy/demo",
 		Phase:            runnerapi.RolloutProgressing,
 		CurrentStepIndex: 1,
 		CurrentWeight:    30,
@@ -37,7 +36,7 @@ func TestApplyRolloutRunPatch_NilFieldsKeepStoredValues(t *testing.T) {
 	if err := applyRolloutRunPatch(row, &RolloutRunPatch{}); err != nil {
 		t.Fatalf("empty patch: %v", err)
 	}
-	if row.WorkloadRef != before.WorkloadRef || row.Phase != before.Phase ||
+	if row.Phase != before.Phase ||
 		row.CurrentStepIndex != before.CurrentStepIndex || row.CurrentWeight != before.CurrentWeight ||
 		row.StartTime != before.StartTime || string(row.StepHistory) != string(before.StepHistory) {
 		t.Fatalf("empty patch must not mutate the row\nbefore=%+v\nafter=%+v", before, row)
@@ -49,12 +48,11 @@ func TestApplyRolloutRunPatch_NilFieldsKeepStoredValues(t *testing.T) {
 func TestApplyRolloutRunPatch_ExplicitZeroOverwrites(t *testing.T) {
 	row := rolloutRow()
 	zero := 0
-	empty := ""
-	if err := applyRolloutRunPatch(row, &RolloutRunPatch{CurrentWeight: &zero, WorkloadRef: &empty}); err != nil {
+	if err := applyRolloutRunPatch(row, &RolloutRunPatch{CurrentWeight: &zero, CurrentStepIndex: &zero}); err != nil {
 		t.Fatalf("zero patch: %v", err)
 	}
-	if row.CurrentWeight != 0 || row.WorkloadRef != "" {
-		t.Fatalf("explicit zero must overwrite, got weight=%d ref=%q", row.CurrentWeight, row.WorkloadRef)
+	if row.CurrentWeight != 0 || row.CurrentStepIndex != 0 {
+		t.Fatalf("explicit zero must overwrite, got weight=%d step=%d", row.CurrentWeight, row.CurrentStepIndex)
 	}
 }
 
