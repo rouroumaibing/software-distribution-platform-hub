@@ -35,12 +35,18 @@ func pgRepoDB(t *testing.T) *gorm.DB {
 		t.Fatalf("migrate: %v", err)
 	}
 	t.Cleanup(func() {
-		gdb.Exec(`DELETE FROM rollout_runs`)
 		if sqlDB, err := gdb.DB(); err == nil {
 			_ = sqlDB.Close()
 		}
 	})
 	return gdb
+}
+
+// cleanupRollout removes the rows one test produced. Deleting by task_run_id
+// rather than table-wide keeps parallel packages on a shared DSN intact.
+func cleanupRollout(t *testing.T, gdb *gorm.DB, taskRunIDs ...uuid.UUID) {
+	t.Helper()
+	t.Cleanup(func() { gdb.Exec(`DELETE FROM rollout_runs WHERE task_run_id IN ?`, taskRunIDs) })
 }
 
 // Concurrent status syncs for one rollout task must all land in step_history
@@ -51,6 +57,7 @@ func TestUpsertSnapshot_ConcurrentAppendsAreNotLost(t *testing.T) {
 	gdb := pgRepoDB(t)
 	repo := NewRolloutRunRepository(gdb)
 	taskRunID := uuid.New()
+	cleanupRollout(t, gdb, taskRunID)
 	const writers, each = 4, 5
 
 	var wg sync.WaitGroup
@@ -116,6 +123,7 @@ func TestUpsertSnapshot_CompletionTimeOnlyOnTerminalPhases(t *testing.T) {
 	}
 	for _, tc := range cases {
 		id := uuid.New()
+		cleanupRollout(t, gdb, id)
 		ts := runnerapi.RolloutStatusSummary{Phase: tc.phase}
 		if err := repo.UpsertSnapshot(id, ts, time.Now()); err != nil {
 			t.Fatalf("%s: UpsertSnapshot: %v", tc.phase, err)
@@ -140,6 +148,8 @@ func TestClaimOwnership_Semantics(t *testing.T) {
 
 	// 1. Fresh row (no snapshot yet): insert-if-absent wins for the caller.
 	a := uuid.New()
+	b := uuid.New()
+	cleanupRollout(t, gdb, a, b)
 	ok, err := repo.ClaimOwnership(a, "10.0.0.1", []string{"10.0.0.1", "10.0.0.2"})
 	if err != nil || !ok {
 		t.Fatalf("fresh row claim: ok=%v err=%v", ok, err)
@@ -164,7 +174,6 @@ func TestClaimOwnership_Semantics(t *testing.T) {
 	}
 
 	// 5. nil peers = no information: foreign owner is a rival, refused.
-	b := uuid.New()
 	if _, err := repo.ClaimOwnership(b, "10.0.0.1", []string{"10.0.0.1"}); err != nil {
 		t.Fatal(err)
 	}

@@ -34,8 +34,6 @@ func pgTestDB(t *testing.T) *gorm.DB {
 		t.Fatalf("migrate: %v", err)
 	}
 	t.Cleanup(func() {
-		gdb.Exec(`DELETE FROM coord_leases`)
-		gdb.Exec(`DELETE FROM coord_workers`)
 		if sqlDB, err := gdb.DB(); err == nil {
 			_ = sqlDB.Close()
 		}
@@ -43,33 +41,43 @@ func pgTestDB(t *testing.T) *gorm.DB {
 	return gdb
 }
 
+// leaseKey returns a lease key unique to this test and schedules its removal.
+// Fixed keys would collide when the DSN is shared with parallel packages.
+func leaseKey(t *testing.T, gdb *gorm.DB) string {
+	t.Helper()
+	key := "t-" + uuid.NewString()
+	t.Cleanup(func() { gdb.Exec(`DELETE FROM coord_leases WHERE "key" = ?`, key) })
+	return key
+}
+
 func TestLeaseStoreAcquireBranches(t *testing.T) {
 	gdb := pgTestDB(t)
 	store := NewLeaseStore(gdb)
 	ctx := context.Background()
+	key := leaseKey(t, gdb)
 
 	// 行缺则插入：首抢即持有。
-	if h, err := store.Acquire(ctx, "t1", "p1", time.Minute); err != nil || h != "p1" {
+	if h, err := store.Acquire(ctx, key, "p1", time.Minute); err != nil || h != "p1" {
 		t.Fatalf("fresh acquire: holder=%q err=%v", h, err)
 	}
 	// 持有者是自己：续约成立。
-	if h, err := store.Acquire(ctx, "t1", "p1", time.Minute); err != nil || h != "p1" {
+	if h, err := store.Acquire(ctx, key, "p1", time.Minute); err != nil || h != "p1" {
 		t.Fatalf("self renew: holder=%q err=%v", h, err)
 	}
 	// 持有者是他人且未超时：拿不到，返回真实持有者。
-	if h, err := store.Acquire(ctx, "t1", "p2", time.Minute); err != nil || h != "p1" {
+	if h, err := store.Acquire(ctx, key, "p2", time.Minute); err != nil || h != "p1" {
 		t.Fatalf("contended acquire: holder=%q err=%v", h, err)
 	}
 	// 显式让位（置空）后：空持有者立即易主。
-	if err := store.Release(ctx, "t1", "p1"); err != nil {
+	if err := store.Release(ctx, key, "p1"); err != nil {
 		t.Fatalf("release: %v", err)
 	}
-	if h, err := store.Acquire(ctx, "t1", "p2", time.Minute); err != nil || h != "p2" {
+	if h, err := store.Acquire(ctx, key, "p2", time.Minute); err != nil || h != "p2" {
 		t.Fatalf("acquire after yield: holder=%q err=%v", h, err)
 	}
 	// 租约超时（DB 时钟判定）：他人可接管。
-	gdb.Exec(`UPDATE coord_leases SET updated_at = now() - interval '2 minutes' WHERE "key" = 't1'`)
-	if h, err := store.Acquire(ctx, "t1", "p1", time.Minute); err != nil || h != "p1" {
+	gdb.Exec(`UPDATE coord_leases SET updated_at = now() - interval '2 minutes' WHERE "key" = ?`, key)
+	if h, err := store.Acquire(ctx, key, "p1", time.Minute); err != nil || h != "p1" {
 		t.Fatalf("expired takeover: holder=%q err=%v", h, err)
 	}
 }
@@ -78,6 +86,7 @@ func TestLeaseStoreConcurrentAcquireSingleWinner(t *testing.T) {
 	gdb := pgTestDB(t)
 	store := NewLeaseStore(gdb)
 	ctx := context.Background()
+	key := leaseKey(t, gdb)
 
 	const contenders = 8
 	const rounds = 20
@@ -90,7 +99,7 @@ func TestLeaseStoreConcurrentAcquireSingleWinner(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < rounds; j++ {
-				if _, err := store.Acquire(ctx, "contended", identity, time.Minute); err != nil {
+				if _, err := store.Acquire(ctx, key, identity, time.Minute); err != nil {
 					mu.Lock()
 					errs++
 					mu.Unlock()
@@ -105,7 +114,7 @@ func TestLeaseStoreConcurrentAcquireSingleWinner(t *testing.T) {
 		t.Fatalf("%d acquire errors under contention", errs)
 	}
 	var holder string
-	if err := gdb.Raw(`SELECT holder FROM coord_leases WHERE "key" = 'contended'`).Scan(&holder).Error; err != nil {
+	if err := gdb.Raw(`SELECT holder FROM coord_leases WHERE "key" = ?`, key).Scan(&holder).Error; err != nil {
 		t.Fatalf("read holder: %v", err)
 	}
 	if holder == "" {
@@ -117,12 +126,14 @@ func TestWorkerRegistryUpsertKeepsCreatedAt(t *testing.T) {
 	gdb := pgTestDB(t)
 	reg := NewWorkerRegistry(gdb)
 	ctx := context.Background()
+	cluster := "c-" + uuid.NewString()
+	t.Cleanup(func() { gdb.Exec(`DELETE FROM coord_workers WHERE cluster_id = ?`, cluster) })
 
-	if err := reg.Register(ctx, "a", "10.0.0.1"); err != nil {
+	if err := reg.Register(ctx, cluster, "10.0.0.1"); err != nil {
 		t.Fatalf("register: %v", err)
 	}
 	var first coordmodels.Worker
-	if err := gdb.Raw(`SELECT * FROM coord_workers WHERE cluster_id = 'a' AND pod_ip = '10.0.0.1'`).Scan(&first).Error; err != nil {
+	if err := gdb.Raw(`SELECT * FROM coord_workers WHERE cluster_id = ? AND pod_ip = '10.0.0.1'`, cluster).Scan(&first).Error; err != nil {
 		t.Fatalf("read worker: %v", err)
 	}
 	if first.ID == uuid.Nil {
@@ -139,11 +150,11 @@ func TestWorkerRegistryUpsertKeepsCreatedAt(t *testing.T) {
 		}
 		return ahead
 	}, 2*time.Second, time.Millisecond, "DB clock did not advance past created_at")
-	if err := reg.Heartbeat(ctx, "a", "10.0.0.1"); err != nil {
+	if err := reg.Heartbeat(ctx, cluster, "10.0.0.1"); err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}
 	var second coordmodels.Worker
-	if err := gdb.Raw(`SELECT * FROM coord_workers WHERE cluster_id = 'a' AND pod_ip = '10.0.0.1'`).Scan(&second).Error; err != nil {
+	if err := gdb.Raw(`SELECT * FROM coord_workers WHERE cluster_id = ? AND pod_ip = '10.0.0.1'`, cluster).Scan(&second).Error; err != nil {
 		t.Fatalf("reread worker: %v", err)
 	}
 	if !second.CreatedAt.Equal(first.CreatedAt) {
@@ -154,11 +165,11 @@ func TestWorkerRegistryUpsertKeepsCreatedAt(t *testing.T) {
 	}
 
 	// ListActive 心跳窗过滤 + created_at 升序。
-	if err := reg.Register(ctx, "a", "10.0.0.2"); err != nil {
+	if err := reg.Register(ctx, cluster, "10.0.0.2"); err != nil {
 		t.Fatalf("register second: %v", err)
 	}
 	gdb.Exec(`UPDATE coord_workers SET last_heartbeat = now() - interval '1 hour' WHERE pod_ip = '10.0.0.2'`)
-	active, err := reg.ListActive(ctx, "a", 10*time.Second)
+	active, err := reg.ListActive(ctx, cluster, 10*time.Second)
 	if err != nil {
 		t.Fatalf("list active: %v", err)
 	}
@@ -169,7 +180,7 @@ func TestWorkerRegistryUpsertKeepsCreatedAt(t *testing.T) {
 	if n, err := reg.ReapStale(ctx, time.Minute); err != nil || n != 1 {
 		t.Fatalf("reap stale: n=%d err=%v, want 1", n, err)
 	}
-	if err := reg.Deregister(ctx, "a", "10.0.0.1"); err != nil {
+	if err := reg.Deregister(ctx, cluster, "10.0.0.1"); err != nil {
 		t.Fatalf("deregister: %v", err)
 	}
 	var count int64

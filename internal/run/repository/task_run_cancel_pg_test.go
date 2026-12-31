@@ -19,10 +19,12 @@ func TestTaskRunRepository_CancelActive(t *testing.T) {
 	if err := gdb.AutoMigrate(&models.TaskRun{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	t.Cleanup(func() { gdb.Exec(`DELETE FROM task_runs`) })
-
 	runID := uuid.New()
 	otherRun := uuid.New()
+	t.Cleanup(func() {
+		// Only this test's rows: the DSN may be shared with parallel packages.
+		gdb.Exec(`DELETE FROM task_runs WHERE pipeline_run_id IN (?, ?)`, runID, otherRun)
+	})
 	seed := []models.TaskRun{
 		{ID: uuid.New(), PipelineRunID: runID, TaskName: "pending", Phase: runnerapi.TaskRunPending},
 		{ID: uuid.New(), PipelineRunID: runID, TaskName: "running", Phase: runnerapi.TaskRunRunning},

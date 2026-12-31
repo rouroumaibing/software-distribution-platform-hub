@@ -19,14 +19,16 @@ func TestTaskRunRepository_SaveStatusKeepsHubOwnedRetryCount(t *testing.T) {
 	if err := gdb.AutoMigrate(&models.PipelineRun{}, &models.TaskRun{}, &models.TaskRunAttempt{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	runID := uuid.New()
 	t.Cleanup(func() {
-		gdb.Exec(`DELETE FROM task_run_attempts`)
-		gdb.Exec(`DELETE FROM task_runs`)
-		gdb.Exec(`DELETE FROM pipeline_runs`)
+		// Delete only this test's rows: the DSN may be shared with other
+		// packages that run in parallel against the same database.
+		gdb.Exec(`DELETE FROM task_run_attempts WHERE task_run_id IN (SELECT id FROM task_runs WHERE pipeline_run_id = ?)`, runID)
+		gdb.Exec(`DELETE FROM task_runs WHERE pipeline_run_id = ?`, runID)
+		gdb.Exec(`DELETE FROM pipeline_runs WHERE id = ?`, runID)
 	})
 
 	repo := NewTaskRunRepository(gdb)
-	runID := uuid.New()
 	if err := gdb.Create(&models.PipelineRun{ID: runID, CRName: "pr-rc", EnvironmentID: uuid.New()}).Error; err != nil {
 		t.Fatalf("seed run: %v", err)
 	}
@@ -65,17 +67,17 @@ func TestTaskRunRepository_ArchiveAttemptIsIdempotentPerSegment(t *testing.T) {
 	if err := gdb.AutoMigrate(&models.TaskRun{}, &models.TaskRunAttempt{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	t.Cleanup(func() {
-		gdb.Exec(`DELETE FROM task_run_attempts`)
-		gdb.Exec(`DELETE FROM task_runs`)
-	})
-
-	repo := NewTaskRunRepository(gdb)
 	runID := uuid.New()
 	row := &models.TaskRun{
 		ID: uuid.New(), PipelineRunID: runID, TaskName: "build",
 		Phase: runnerapi.TaskRunFailed, RetryCount: 2, Message: "exit 1",
 	}
+	t.Cleanup(func() {
+		gdb.Exec(`DELETE FROM task_run_attempts WHERE task_run_id = ?`, row.ID)
+		gdb.Exec(`DELETE FROM task_runs WHERE id = ?`, row.ID)
+	})
+	repo := NewTaskRunRepository(gdb)
+
 	if err := gdb.Create(row).Error; err != nil {
 		t.Fatalf("seed: %v", err)
 	}
