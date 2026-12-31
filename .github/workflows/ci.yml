@@ -26,6 +26,28 @@ jobs:
   verify:
     name: vet + build + test
     runs-on: ubuntu-latest
+    # Postgres service for the *_TEST_DSN suites. Without it they all skip and
+    # SQL that only a real Postgres can reject (column typos, NOT IN (NULL),
+    # FOR UPDATE) reaches main unnoticed — hub#126 shipped exactly that.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: hub_run_repo_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # One database per DSN so packages running in parallel never share tables.
+      RUN_REPO_TEST_DSN: host=127.0.0.1 port=5432 user=postgres password=test dbname=hub_run_repo_test sslmode=disable
+      COORDINATION_TEST_DSN: host=127.0.0.1 port=5432 user=postgres password=test dbname=hub_coordination_test sslmode=disable
+      TASK_TEMPLATE_TEST_DSN: host=127.0.0.1 port=5432 user=postgres password=test dbname=hub_task_template_test sslmode=disable
+      COMPONENT_ENV_CONFIG_TEST_DSN: host=127.0.0.1 port=5432 user=postgres password=test dbname=hub_env_config_test sslmode=disable
     steps:
       # hub 自身 checkout 到 <workspace>/software-distribution-platform-hub
       - uses: actions/checkout@v7
@@ -51,6 +73,17 @@ jobs:
           cache-dependency-path: |
             software-distribution-platform-hub/go.sum
 
+      - name: Create per-suite Postgres databases
+        run: |
+          for db in hub_coordination_test hub_task_template_test hub_env_config_test; do
+            psql "postgresql://postgres:test@127.0.0.1:5432/hub_run_repo_test" -c "CREATE DATABASE $db"
+          done
+          # Fail loudly if any suite would silently fall back to skip.
+          for v in RUN_REPO_TEST_DSN COORDINATION_TEST_DSN TASK_TEMPLATE_TEST_DSN COMPONENT_ENV_CONFIG_TEST_DSN; do
+            db=$(sed -n 's/.*dbname=\([^ ]*\).*/\1/p' <<< "${!v}")
+            psql "postgresql://postgres:test@127.0.0.1:5432/$db" -c "SELECT 1" >/dev/null
+          done
+
       - name: Format
         working-directory: software-distribution-platform-hub
         run: test -z "$(gofmt -l $(git ls-files '*.go'))"
@@ -65,7 +98,16 @@ jobs:
 
       - name: Test
         working-directory: software-distribution-platform-hub
-        run: go test ./...
+        # -v so skip reasons are visible; the grep below turns "every PG suite
+        # skipped" into a failure instead of a green run that proved nothing.
+        run: |
+          go test -v ./... > test.log 2>&1 || { cat test.log; exit 1; }
+          tail -n 200 test.log
+          skipped=$(grep -c "TEST_DSN not set" test.log || true)
+          if [ "$skipped" -gt 0 ]; then
+            echo "::error::$skipped Postgres-backed suite(s) skipped — the service DSN is not reaching the tests"
+            exit 1
+          fi
 
       - name: Swagger docs in sync
         working-directory: software-distribution-platform-hub
