@@ -87,13 +87,8 @@ func (r *ServiceRoleBindingRepository) HasAnyOnGroups(groupIDs []uuid.UUID, subj
 	return len(rows) > 0, err
 }
 
-// DeleteByResource removes every grant on one resource (resource deletion).
-func (r *ServiceRoleBindingRepository) DeleteByResource(resourceType string, resourceID uuid.UUID) error {
-	return r.DB.Where("resource_type = ? AND resource_id = ?", resourceType, resourceID).
-		Delete(&models.ServiceRoleBinding{}).Error
-}
-
-// DeleteByResourceTx is DeleteByResource inside a caller-managed tx.
+// DeleteByResourceTx removes every grant on one resource inside a
+// caller-managed tx (resource deletion).
 func (r *ServiceRoleBindingRepository) DeleteByResourceTx(tx *gorm.DB, resourceType string, resourceID uuid.UUID) error {
 	return tx.Where("resource_type = ? AND resource_id = ?", resourceType, resourceID).
 		Delete(&models.ServiceRoleBinding{}).Error
@@ -103,14 +98,4 @@ func (r *ServiceRoleBindingRepository) DeleteByResourceTx(tx *gorm.DB, resourceT
 func (r *ServiceRoleBindingRepository) DeleteBySubjectID(subjectID string) (int64, error) {
 	res := r.DB.Where("subject_id = ?", subjectID).Delete(&models.ServiceRoleBinding{})
 	return res.RowsAffected, res.Error
-}
-
-// RenameOrgTx rewrites the denormalized org_id for every grant under a
-// service group (§3.5 cascade, service_role_bindings leg).
-func (r *ServiceRoleBindingRepository) RenameOrgTx(tx *gorm.DB, groupID, newOrgID uuid.UUID) error {
-	return tx.Exec(`UPDATE service_role_bindings SET org_id = ?
-		WHERE (resource_type = 'service_group' AND resource_id = ?)
-		   OR (resource_type = 'service' AND resource_id IN (
-				SELECT id FROM services WHERE service_group_id = ? AND deleted_at IS NULL))`,
-		newOrgID, groupID, groupID).Error
 }

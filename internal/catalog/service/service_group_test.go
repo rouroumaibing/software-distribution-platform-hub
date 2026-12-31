@@ -61,6 +61,22 @@ func (f *fakeGroupStore) Delete(id uuid.UUID) error {
 	delete(f.rows, id)
 	return nil
 }
+func (f *fakeGroupStore) DeleteTx(tx *gorm.DB, id uuid.UUID) error { return f.Delete(id) }
+
+// Tx 镜像真实事务语义：fn 失败时回滚到进入前的快照，否则 fake 会掩盖
+// 「子步骤失败但行已删」这类缺陷。
+func (f *fakeGroupStore) Tx(fn func(tx *gorm.DB) error) error {
+	snapshot := make(map[uuid.UUID]*models.ServiceGroup, len(f.rows))
+	for k, v := range f.rows {
+		cp := *v
+		snapshot[k] = &cp
+	}
+	if err := fn(&gorm.DB{}); err != nil {
+		f.rows = snapshot
+		return err
+	}
+	return nil
+}
 func (f *fakeGroupStore) GetByName(orgID uuid.UUID, name string) (*models.ServiceGroup, error) {
 	for _, r := range f.rows {
 		if r.OrgID == orgID && r.Name == name {
@@ -98,15 +114,13 @@ func (f *fakeGroupStore) ListVisible(orgIDs []uuid.UUID) ([]models.ServiceGroup,
 	}
 	return out, nil
 }
-func (f *fakeGroupStore) CountServices(id uuid.UUID) (int64, error) {
-	return int64(len(f.services[id])), nil
-}
-func (f *fakeGroupStore) ListServiceNames(id uuid.UUID, limit int) ([]string, error) {
-	n := f.services[id]
+func (f *fakeGroupStore) ListServiceNames(id uuid.UUID, limit int) ([]string, int64, error) {
+	all := f.services[id]
+	n := all
 	if len(n) > limit {
 		n = n[:limit]
 	}
-	return n, nil
+	return n, int64(len(all)), nil
 }
 func (f *fakeGroupStore) CountVariableGroups(id uuid.UUID) (int64, error) {
 	return f.varGroups[id], nil
@@ -256,5 +270,66 @@ func TestGroupCreate_UniqueViolationMapsTo409(t *testing.T) {
 	_, err := svc.Create(&CreateInput{Name: "g", OrgID: uuid.NewString()})
 	if code := apiCode(t, err); code != http.StatusConflict {
 		t.Fatalf("want 409 on unique violation, got %d", code)
+	}
+}
+
+// 服务群删除必须把它的管理员授权行一并清掉，且与删行在同一事务。
+func TestGroupDelete_ClearsGroupAdminBindings(t *testing.T) {
+	st := newFakeGroupStore()
+	cleaned := map[uuid.UUID]bool{}
+	svc := NewGroupService(st, nil).WithBindingCleanup(func(tx *gorm.DB, id uuid.UUID) error {
+		cleaned[id] = true
+		return nil
+	})
+	g, err := svc.Create(&CreateInput{Name: "g", OrgID: uuid.NewString()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Delete(g.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if !cleaned[g.ID] {
+		t.Fatal("group delete must run the binding cleanup for the group id")
+	}
+	if _, still := st.rows[g.ID]; still {
+		t.Fatal("group row must be removed")
+	}
+}
+
+// 授权行清理失败 → 整个删除回滚，服务群行保留。
+func TestGroupDelete_BindingCleanupFailureRollsBack(t *testing.T) {
+	st := newFakeGroupStore()
+	svc := NewGroupService(st, nil).WithBindingCleanup(func(tx *gorm.DB, id uuid.UUID) error {
+		return errors.New("boom")
+	})
+	g, err := svc.Create(&CreateInput{Name: "g", OrgID: uuid.NewString()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Delete(g.ID); err == nil {
+		t.Fatal("a failing binding cleanup must fail the delete")
+	}
+	if _, still := st.rows[g.ID]; !still {
+		t.Fatal("group row removed despite cleanup failure")
+	}
+}
+
+// 删行前仍要复核服务数：Limit 之后的总数由同一条查询带出，文案里的
+// 「仍有 N 个」与列出的名字来自同一快照。
+func TestGroupDelete_RefusalCountsAllServices(t *testing.T) {
+	st := newFakeGroupStore()
+	svc := NewGroupService(st, nil)
+	g, err := svc.Create(&CreateInput{Name: "g", OrgID: uuid.NewString()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.services[g.ID] = []string{"s1", "s2", "s3", "s4", "s5", "s6"}
+	err = svc.Delete(g.ID)
+	if code := apiCode(t, err); code != http.StatusConflict {
+		t.Fatalf("want 409, got %d", code)
+	}
+	ae := err.(*common.APIError)
+	if len(ae.Reasons) != 1 || !contains(ae.Reasons[0], "6 个") {
+		t.Fatalf("refusal must count every live service, got %v", ae.Reasons)
 	}
 }

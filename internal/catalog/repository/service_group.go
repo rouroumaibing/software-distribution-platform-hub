@@ -61,21 +61,29 @@ func (r *ServiceGroupRepository) GetByName(orgID uuid.UUID, name string) (*model
 	return &row, nil
 }
 
-// CountServices reports how many services live under the group.
-func (r *ServiceGroupRepository) CountServices(groupID uuid.UUID) (int64, error) {
-	var n int64
-	err := r.DB.Model(&models.Service{}).Where("service_group_id = ? AND deleted_at IS NULL", groupID).Count(&n).Error
-	return n, err
-}
-
-// ListServiceNames returns the names of live services under the group, for
-// the delete-refusal reasons list.
-func (r *ServiceGroupRepository) ListServiceNames(groupID uuid.UUID, limit int) ([]string, error) {
-	var names []string
+// ListServiceNames returns up to limit live service names under the group
+// together with the total live count, in one query so the refusal message
+// (names + count) can never disagree with itself.
+func (r *ServiceGroupRepository) ListServiceNames(groupID uuid.UUID, limit int) ([]string, int64, error) {
+	var rows []struct {
+		Name  string
+		Total int64
+	}
 	err := r.DB.Model(&models.Service{}).
+		Select("name, COUNT(*) OVER() AS total").
 		Where("service_group_id = ? AND deleted_at IS NULL", groupID).
-		Order("name").Limit(limit).Pluck("name", &names).Error
-	return names, err
+		Order("name").Limit(limit).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, 0, err
+	}
+	names := make([]string, 0, len(rows))
+	var total int64
+	for _, row := range rows {
+		names = append(names, row.Name)
+		total = row.Total
+	}
+	return names, total, nil
 }
 
 // GroupExists reports whether a group row exists (parent-liveness guard for

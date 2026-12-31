@@ -272,7 +272,11 @@ func main() {
 	cascadeDel := cascade.NewDeleter(gdb)
 	catalogSvc := catalogsvc.NewCatalog(catalogRepo, pipelineRunRepo, serviceGroupRepo).WithCascade(cascadeDel)
 	// 服务群是服务树的根（shared/features/service-group.md）：独立资源，经 org_id 归属组织。
-	serviceGroupSvc := catalogsvc.NewGroupService(serviceGroupRepo, orgSvc).WithOrgCascade(cascadeOrgChange(gdb))
+	serviceGroupSvc := catalogsvc.NewGroupService(serviceGroupRepo, orgSvc).
+		WithOrgCascade(cascadeOrgChange(gdb)).
+		WithBindingCleanup(func(tx *gorm.DB, groupID uuid.UUID) error {
+			return serviceBindingRepo.DeleteByResourceTx(tx, permmodels.ServiceBindingGroup, groupID)
+		})
 	componentSvc := componentsvc.NewComponentService(componentRepo, bindingRepo, componentRoleRepo, pipelineRunRepo).WithCascade(cascadeDel)
 	// 环境级 values 文档：每环境一份，只追加版本；触发时取 overrides 作为
 	// ${KEY} 替换源。chart 默认值是组件级（ComponentChartValues），由 Build
@@ -1077,11 +1081,13 @@ func main() {
 // org. It runs inside the group row's own transaction (UpdateWithCascade).
 func cascadeOrgChange(db *gorm.DB) catalogsvc.OrgCascade {
 	return func(tx *gorm.DB, groupID, newOrgID uuid.UUID) error {
-		// 每条语句的 component 范围都是「该服务群下服务所挂的全部组件」，四条
-		// UPDATE 各自内联同一子查询（UPDATE 不支持共享 CTE 的多语句复用）。
+		// 每条语句的 component 范围都是「该服务群下服务所挂的全部组件」，各语句
+		// 各自内联同一子查询（UPDATE 不支持共享 CTE 的多语句复用）。
+		// pipeline_runs 没有 component_id 列，经 pipeline_id → pipelines.component_id 定位。
 		stmts := []string{
-			`UPDATE pipeline_runs SET org_id = $1 WHERE component_id IN (
-				SELECT c.id FROM components c
+			`UPDATE pipeline_runs SET org_id = $1 WHERE pipeline_id IN (
+				SELECT p.id FROM pipelines p
+				JOIN components c ON c.id = p.component_id
 				JOIN services s ON s.id = c.service_id
 				WHERE s.service_group_id = $2 AND c.deleted_at IS NULL)`,
 			`UPDATE pipeline_approvals SET org_id = $1 WHERE component_id IN (

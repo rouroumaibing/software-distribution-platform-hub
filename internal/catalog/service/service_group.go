@@ -17,12 +17,17 @@ type GroupStore interface {
 	GetByID(uuid.UUID) (*models.ServiceGroup, error)
 	Update(*models.ServiceGroup) error
 	UpdateWithCascade(row *models.ServiceGroup, cascade func(tx *gorm.DB, groupID, newOrgID uuid.UUID) error) error
-	Delete(uuid.UUID) error
+	// DeleteTx removes the group row inside a caller-managed transaction.
+	DeleteTx(tx *gorm.DB, id uuid.UUID) error
+	// Tx runs fn inside one transaction, for composing DeleteTx with the
+	// dependent-row cleanup of other modules.
+	Tx(fn func(tx *gorm.DB) error) error
+	// ListServiceNames returns up to limit live service names under the group
+	// together with the total live count.
+	ListServiceNames(groupID uuid.UUID, limit int) (names []string, total int64, err error)
 	GetByName(orgID uuid.UUID, name string) (*models.ServiceGroup, error)
 	FindByOrg(orgID uuid.UUID) ([]models.ServiceGroup, error)
 	ListVisible(orgIDs []uuid.UUID) ([]models.ServiceGroup, error)
-	CountServices(groupID uuid.UUID) (int64, error)
-	ListServiceNames(groupID uuid.UUID, limit int) ([]string, error)
 	CountVariableGroups(groupID uuid.UUID) (int64, error)
 }
 
@@ -36,9 +41,22 @@ type OrgExists interface {
 // GroupService is the application service for service groups — the root of
 // the service tree (shared/features/service-group.md §3.1).
 type GroupService struct {
-	repo      GroupStore
-	orgExists OrgExists
-	cascade   OrgCascade
+	repo           GroupStore
+	orgExists      OrgExists
+	cascade        OrgCascade
+	bindingCleanup BindingCleanup
+}
+
+// BindingCleanup removes the service-group admin grants of a deleted group
+// inside the caller's transaction. main.go wires it to the permission
+// repository's DeleteByResourceTx; the catalog package stays free of
+// permission model imports.
+type BindingCleanup func(tx *gorm.DB, groupID uuid.UUID) error
+
+// WithBindingCleanup installs the grant cleanup run on group delete.
+func (s *GroupService) WithBindingCleanup(c BindingCleanup) *GroupService {
+	s.bindingCleanup = c
+	return s
 }
 
 func NewGroupService(repo GroupStore, orgExists OrgExists) *GroupService {
@@ -247,12 +265,11 @@ func (s *GroupService) WithOrgCascade(c OrgCascade) *GroupService {
 // are referenced by component bindings, so a silent drop would leave every
 // bound component pointing at a missing group.
 func (s *GroupService) Delete(id uuid.UUID) error {
-	n, err := s.repo.CountServices(id)
+	names, n, err := s.repo.ListServiceNames(id, 5)
 	if err != nil {
 		return err
 	}
 	if n > 0 {
-		names, _ := s.repo.ListServiceNames(id, 5)
 		reasons := make([]string, 0, len(names)+1)
 		reasons = append(reasons, fmt.Sprintf("服务群下仍有 %d 个服务：%s；请先删除或迁移", n, joinNames(names, int(n))))
 		return common.DomainErrorWithReasons(common.KindCatalog, http.StatusConflict, 4,
@@ -267,7 +284,17 @@ func (s *GroupService) Delete(id uuid.UUID) error {
 			"service group still has variable groups",
 			fmt.Sprintf("服务群下仍有 %d 个变量组；请先删除或迁移", vg))
 	}
-	return s.repo.Delete(id)
+	// 服务群删除与其管理员授权行清理在同一事务：授权行只按 resource_id 匹配，
+	// 残留即孤儿授权（资源已不存在却仍可被 ListByResource 查到）。
+	return s.repo.Tx(func(tx *gorm.DB) error {
+		if err := s.repo.DeleteTx(tx, id); err != nil {
+			return err
+		}
+		if s.bindingCleanup != nil {
+			return s.bindingCleanup(tx, id)
+		}
+		return nil
+	})
 }
 
 func joinNames(names []string, total int) string {

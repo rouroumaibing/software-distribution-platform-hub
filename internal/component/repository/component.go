@@ -50,13 +50,16 @@ func (r *ComponentRepository) ServiceGroupIDOf(componentID uuid.UUID) (uuid.UUID
 // *uint8"（每次触发审批 seed 都会命中 → pipeline_approvals 恒 0 行，
 // 通知/审计/超时三链路全断）。database/sql 的 Row().Scan 则可正确落值：
 // uuid.UUID 实现了 sql.Scanner，驱动返回的 string/[]byte 都能正确落进 [16]byte。
+// GetOrgID resolves the org a component belongs to via its service group.
+// Only live (non-soft-deleted) rows are joined: a soft-deleted component has
+// no org for authorization purposes.
 func (r *ComponentRepository) GetOrgID(componentID uuid.UUID) (uuid.UUID, error) {
 	var orgID uuid.UUID
 	row := r.DB.Raw(`
 		SELECT sg.org_id FROM components c
-		JOIN services s ON s.id = c.service_id
+		JOIN services s ON s.id = c.service_id AND s.deleted_at IS NULL
 		JOIN service_groups sg ON sg.id = s.service_group_id
-		WHERE c.id = ?`, componentID).Row()
+		WHERE c.id = ? AND c.deleted_at IS NULL`, componentID).Row()
 	if err := row.Scan(&orgID); err != nil {
 		return uuid.Nil, err
 	}

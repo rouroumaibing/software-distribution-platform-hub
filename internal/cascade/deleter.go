@@ -85,6 +85,11 @@ func (d *Deleter) DeleteServiceSubtree(serviceID uuid.UUID, guard func(tx *gorm.
 		if err := deleteComponents(tx, tx.Table("components").Select("id").Where("service_id = ?", serviceID)); err != nil {
 			return err
 		}
+		// bindings: 服务级授权随服务一起硬删（与组件绑定同一语义，见 deleteComponents）。
+		if err := tx.Where("resource_type = ? AND resource_id = ?", "service", serviceID).
+			Delete(&permmodels.ServiceRoleBinding{}).Error; err != nil {
+			return err
+		}
 		// 服务自身最后软删（父后于子）。
 		return tx.Where("id = ?", serviceID).Delete(&catalogmodels.Service{}).Error
 	})
