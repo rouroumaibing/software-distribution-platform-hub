@@ -25,8 +25,22 @@ func (r *ComponentRepository) FindByServiceID(serviceID uuid.UUID, p common.Pagi
 	})
 }
 
+// ServiceGroupIDOf resolves the service group a component belongs to
+// (component → service → service_group). database/sql Row().Scan for the
+// same reason as GetOrgID below (G-10).
+func (r *ComponentRepository) ServiceGroupIDOf(componentID uuid.UUID) (uuid.UUID, error) {
+	var id uuid.UUID
+	row := r.DB.Raw(`SELECT s.service_group_id FROM components c
+		JOIN services s ON s.id = c.service_id
+		WHERE c.id = ? AND c.deleted_at IS NULL`, componentID).Row()
+	if err := row.Scan(&id); err != nil {
+		return uuid.Nil, err
+	}
+	return id, nil
+}
+
 // GetOrgID resolves the org a component belongs to via
-// component → service → service_tree. Used to denormalize org_id onto
+// component → service → service_group. Used to denormalize org_id onto
 // RBAC rows (DATA-MODEL §7).
 //
 // G-10：用 database/sql 的 Row().Scan 而非 GORM 的 Raw().Scan(&uuid.UUID)。
@@ -39,9 +53,9 @@ func (r *ComponentRepository) FindByServiceID(serviceID uuid.UUID, p common.Pagi
 func (r *ComponentRepository) GetOrgID(componentID uuid.UUID) (uuid.UUID, error) {
 	var orgID uuid.UUID
 	row := r.DB.Raw(`
-		SELECT st.org_id FROM components c
+		SELECT sg.org_id FROM components c
 		JOIN services s ON s.id = c.service_id
-		JOIN service_trees st ON st.id = s.service_tree_id
+		JOIN service_groups sg ON sg.id = s.service_group_id
 		WHERE c.id = ?`, componentID).Row()
 	if err := row.Scan(&orgID); err != nil {
 		return uuid.Nil, err

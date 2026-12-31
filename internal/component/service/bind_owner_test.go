@@ -219,3 +219,6 @@ func (r *recordingComponentStore) Create(c *models.Component) error {
 	return nil
 }
 func (r *recordingComponentStore) GetOrgID(uuid.UUID) (uuid.UUID, error) { return uuid.Nil, nil }
+func (r *recordingComponentStore) ServiceGroupIDOf(uuid.UUID) (uuid.UUID, error) {
+	return uuid.Nil, nil
+}

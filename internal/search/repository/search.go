@@ -21,7 +21,7 @@ import (
 // 这里用的是 Table()+Joins()，自动条件只作用于 Model() 指定的那张表，JOIN 进来的
 // services / components / pipelines / orgs 必须自己过滤，否则会搜出已删资源的行
 // （orgs / services / components / pipelines 恰好都是 Base 软删表）。
-// 反向陷阱：service_trees 是 BaseNoSoftDelete（**没有** deleted_at 列），对它加该
+// 反向陷阱：service_groups 是 BaseNoSoftDelete（**没有** deleted_at 列），对它加该
 // 条件会直接 SQL 报错 —— 所以它只作 JOIN 的桥，不加过滤。
 //
 // 三个 *Query 方法是**可测的查询构造器**：真正的查询逻辑（SELECT/JOIN/WHERE/ORDER）
@@ -65,8 +65,8 @@ func relevanceOrder(alias, q string) clause.OrderBy {
 func (r *SearchRepository) servicesQuery(q string, limit int) *gorm.DB {
 	return r.db.Table("services AS s").
 		Select("s.id AS id, s.name AS name, s.key AS key, o.name AS org_name").
-		Joins("JOIN service_trees AS st ON st.id = s.service_tree_id").
-		Joins("JOIN orgs AS o ON o.id = st.org_id").
+		Joins("JOIN service_groups AS sg ON sg.id = s.service_group_id").
+		Joins("JOIN orgs AS o ON o.id = sg.org_id").
 		Where("s.deleted_at IS NULL AND o.deleted_at IS NULL").
 		Where("s.name ILIKE ? OR s.key ILIKE ?", likePattern(q), likePattern(q)).
 		Order(relevanceOrder("s", q)).
@@ -101,8 +101,8 @@ func (r *SearchRepository) componentsQuery(q string, limit int) *gorm.DB {
 	return r.db.Table("components AS c").
 		Select("c.id AS id, c.name AS name, c.key AS key, o.name AS org_name, s.name AS service_name").
 		Joins("JOIN services AS s ON s.id = c.service_id").
-		Joins("JOIN service_trees AS st ON st.id = s.service_tree_id").
-		Joins("JOIN orgs AS o ON o.id = st.org_id").
+		Joins("JOIN service_groups AS sg ON sg.id = s.service_group_id").
+		Joins("JOIN orgs AS o ON o.id = sg.org_id").
 		Where("c.deleted_at IS NULL AND s.deleted_at IS NULL AND o.deleted_at IS NULL").
 		Where("c.name ILIKE ? OR c.key ILIKE ?", likePattern(q), likePattern(q)).
 		Order(relevanceOrder("c", q)).
@@ -139,8 +139,8 @@ func (r *SearchRepository) pipelinesQuery(q string, limit int) *gorm.DB {
 		Select("p.id AS id, p.name AS name, p.kind AS kind, o.name AS org_name, s.name AS service_name, c.name AS component_name").
 		Joins("JOIN components AS c ON c.id = p.component_id").
 		Joins("JOIN services AS s ON s.id = c.service_id").
-		Joins("JOIN service_trees AS st ON st.id = s.service_tree_id").
-		Joins("JOIN orgs AS o ON o.id = st.org_id").
+		Joins("JOIN service_groups AS sg ON sg.id = s.service_group_id").
+		Joins("JOIN orgs AS o ON o.id = sg.org_id").
 		Where("p.deleted_at IS NULL AND c.deleted_at IS NULL AND s.deleted_at IS NULL AND o.deleted_at IS NULL").
 		Where("p.name ILIKE ?", likePattern(q)).
 		Order(relevanceOrder("p", q)).

@@ -17,10 +17,33 @@ func NewVariableGroupRepository(db *gorm.DB) *VariableGroupRepository {
 	return &VariableGroupRepository{db: db}
 }
 
-func (r *VariableGroupRepository) ListByOrg(orgID uuid.UUID) ([]models.VariableGroup, error) {
+// ListByServiceGroup lists the shared groups owned by one service group.
+func (r *VariableGroupRepository) ListByServiceGroup(groupID uuid.UUID) ([]models.VariableGroup, error) {
 	var rows []models.VariableGroup
-	err := r.db.Where("org_id = ?", orgID).Order("name").Find(&rows).Error
+	err := r.db.Where("service_group_id = ?", groupID).Order("name").Find(&rows).Error
 	return rows, err
+}
+
+// ServiceGroupIDOf resolves the service group a component's variable groups
+// must belong to (component → service → group). The console never picks an
+// org for a variable group; it is derived from the component.
+func (r *VariableGroupRepository) ServiceGroupIDOf(componentID uuid.UUID) (uuid.UUID, error) {
+	var id uuid.UUID
+	row := r.db.Raw(`SELECT s.service_group_id FROM components c
+		JOIN services s ON s.id = c.service_id
+		WHERE c.id = ? AND c.deleted_at IS NULL`, componentID).Row()
+	if err := row.Scan(&id); err != nil {
+		return uuid.Nil, err
+	}
+	return id, nil
+}
+
+// GroupExists reports whether a variable group row exists (parent liveness
+// for binding).
+func (r *VariableGroupRepository) GroupExists(id uuid.UUID) (bool, error) {
+	var n int64
+	err := r.db.Model(&models.VariableGroup{}).Where("id = ?", id).Count(&n).Error
+	return n > 0, err
 }
 
 func (r *VariableGroupRepository) Get(id uuid.UUID) (*models.VariableGroup, error) {
@@ -86,4 +109,13 @@ func (r *VariableGroupRepository) CreateBinding(b *models.ComponentVariableGroup
 
 func (r *VariableGroupRepository) DeleteBinding(id uuid.UUID) error {
 	return r.db.Delete(&models.ComponentVariableGroupBinding{}, "id = ?", id).Error
+}
+
+// ServiceGroupExists reports whether the owning service group row exists.
+// Raw table name: service_groups belongs to the catalog package, which this
+// package must not import.
+func (r *VariableGroupRepository) ServiceGroupExists(id uuid.UUID) (bool, error) {
+	var n int64
+	err := r.db.Table("service_groups").Where("id = ?", id).Count(&n).Error
+	return n > 0, err
 }

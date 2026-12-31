@@ -15,15 +15,17 @@ import (
 // entries are plaintext only — secrets stay in credentials (AES-GCM), never
 // duplicated into a shared group.
 //
-// The model lives in the component package (not org) because its consumer —
+// The model lives in the component package (not catalog) because its consumer —
 // the binding table and the trigger-time resolver — is component-scoped, and
-// the component package must not import org models (cross-package needs go
-// through one-method interfaces such as ConfigCounter).
+// the component package must not import catalog models (cross-package needs go
+// through one-method interfaces such as ConfigCounter). The group belongs to a
+// ServiceGroup (the service-tree root), not directly to an org: everything
+// under a group inherits the group's org (shared/features/service-group.md §2.4).
 type VariableGroup struct {
-	ID          uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
-	OrgID       uuid.UUID `gorm:"type:uuid;not null;index" json:"orgId"`
-	Name        string    `gorm:"size:128;not null;uniqueIndex:idx_variable_groups_org_name" json:"name"`
-	Description string    `json:"description"`
+	ID             uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	ServiceGroupID uuid.UUID `gorm:"type:uuid;not null;index;uniqueIndex:idx_variable_groups_group_name" json:"serviceGroupId"`
+	Name           string    `gorm:"size:128;not null;uniqueIndex:idx_variable_groups_group_name" json:"name"`
+	Description    string    `json:"description"`
 	// Variables is the JSON body: []VariableEntry{key,value,description}.
 	Variables datatypes.JSON `json:"variables"`
 	CreatedBy string         `gorm:"size:128" json:"createdBy,omitempty"`

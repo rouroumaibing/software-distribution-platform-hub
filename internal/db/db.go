@@ -95,10 +95,12 @@ func Open(cfg Config) (*gorm.DB, error) {
 	sqlDB.SetConnMaxLifetime(life)
 
 	if err := gdb.AutoMigrate(
-		&orgmodels.Org{}, &orgmodels.ServiceTree{},
+		&orgmodels.Org{},
 		// 组织归属关系（ACCESS-CONTROL §3）：主体（user sub / 组路径）↔ 组织
 		// 的显式绑定 + 角色（member/admin），hub 侧组织维度的唯一真源。
 		&orgmodels.OrgMember{},
+		// 服务群是服务树的根、独立资源，经 org_id 归属组织（shared/features/service-group.md §2.1）。
+		&catalogmodels.ServiceGroup{},
 		&catalogmodels.Service{},
 		&componentmodels.Component{}, &componentmodels.ComponentEnvConfig{}, &componentmodels.ComponentChartValues{},
 		&componentmodels.VariableGroup{}, &componentmodels.ComponentVariableGroupBinding{},
@@ -129,6 +131,7 @@ func Open(cfg Config) (*gorm.DB, error) {
 		// D3 的确认范围内，见 plans/UNIMPLEMENTED-MODULES-PLAN.md §14）。
 		&permmodels.Role{}, &permmodels.ComponentRoleBinding{},
 		&permmodels.PlatformRole{}, &permmodels.PlatformRoleBinding{}, &permmodels.ComponentRole{},
+		&permmodels.ServiceRoleBinding{},
 		// ACCOUNT-PERMISSION-MODEL §3 / §5.1③ / §6 / §7.2 — the four tables
 		// that complete the permission model.
 		&permmodels.ResourceOwnership{}, &permmodels.RoleAPIMapping{},

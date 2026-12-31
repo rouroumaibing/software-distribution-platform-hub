@@ -13,13 +13,22 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
 )
 
-type ComponentHandler struct{ svc *service.ComponentService }
-
-func NewComponentHandler(svc *service.ComponentService) *ComponentHandler {
-	return &ComponentHandler{svc: svc}
+// ServiceOrgResolver resolves a service to its org; the handler uses it to
+// scope GET /services/:id/components for non-admin callers.
+type ServiceOrgResolver interface {
+	OrgOfService(serviceID uuid.UUID) (uuid.UUID, error)
 }
 
-func (h *ComponentHandler) RegisterRoutes(rg *gin.RouterGroup) {
+type ComponentHandler struct {
+	svc    *service.ComponentService
+	svcOrg ServiceOrgResolver
+}
+
+func NewComponentHandler(svc *service.ComponentService, svcOrg ServiceOrgResolver) *ComponentHandler {
+	return &ComponentHandler{svc: svc, svcOrg: svcOrg}
+}
+
+func (h *ComponentHandler) RegisterRoutes(rg *gin.RouterGroup, scope gin.HandlerFunc) {
 	// POST is registered manually (not via common.RegisterCRUD) so Create
 	// can stamp the owner from the authenticated identity and trigger the
 	// §7.4 owner→component-admin auto-binding. GET/PUT/DELETE mirror the
@@ -28,7 +37,7 @@ func (h *ComponentHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.GET("/components/:id", h.Get)
 	rg.PUT("/components/:id", h.Update)
 	rg.DELETE("/components/:id", h.Delete)
-	rg.GET("/services/:id/components", h.ListByService)
+	rg.GET("/services/:id/components", scope, h.ListByService)
 }
 
 // Create stamps the component owner from the authenticated user when the
@@ -98,11 +107,50 @@ func (h *ComponentHandler) Delete(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
+// ServiceGroupOf handles GET /components/:id/service-group: the service
+// group the component's shared variable groups belong to (component → service
+// → group). The console calls this instead of asking the user to pick an org
+// (shared/features/service-group.md §2.4).
+func (h *ComponentHandler) ServiceGroupOf(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		common.Fail(c, http.StatusBadRequest, err)
+		return
+	}
+	groupID, err := h.svc.ServiceGroupIDOf(id)
+	if err != nil {
+		common.AbortWithError(c, err)
+		return
+	}
+	common.OK(c, gin.H{"serviceGroupId": groupID})
+}
+
 func (h *ComponentHandler) ListByService(c *gin.Context) {
 	serviceID, err := uuid.Parse(c.Param("id"))
 	if err != nil {
 		common.Fail(c, http.StatusBadRequest, err)
 		return
+	}
+	// Visible-domain re-check (shared/features/service-group.md §4.1): a
+	// non-admin caller may list components only under services in their own
+	// orgs. Out of scope → empty page, never 403 (no existence leak).
+	if ids := middleware.OrgScopeFilter(c); ids != nil && h.svcOrg != nil {
+		orgID, err := h.svcOrg.OrgOfService(serviceID)
+		if err != nil {
+			common.Fail(c, http.StatusInternalServerError, err)
+			return
+		}
+		allowed := false
+		for _, id := range ids {
+			if id == orgID {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			common.OKPaged(c, []models.Component{}, 0, common.ParsePagination(c))
+			return
+		}
 	}
 	p := common.ParsePagination(c)
 	items, total, err := h.svc.ListByService(serviceID, p)

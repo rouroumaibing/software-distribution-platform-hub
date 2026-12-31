@@ -37,6 +37,8 @@ type ComponentStore interface {
 	Delete(uuid.UUID) error
 	FindByServiceID(uuid.UUID, common.Pagination) ([]models.Component, int64, error)
 	GetOrgID(uuid.UUID) (uuid.UUID, error)
+	// ServiceGroupIDOf 解析组件所属服务群（组件页变量组 Tab 按此列出所属群）。
+	ServiceGroupIDOf(uuid.UUID) (uuid.UUID, error)
 }
 
 // ComponentService satisfies common.CRUDService[models.Component]:
@@ -178,6 +180,12 @@ func orgIDPtr(id uuid.UUID) *uuid.UUID {
 		return nil
 	}
 	return &id
+}
+
+// ServiceGroupIDOf resolves the service group the component belongs to
+// (component → service → group); used by the console's variable-group tab.
+func (s *ComponentService) ServiceGroupIDOf(componentID uuid.UUID) (uuid.UUID, error) {
+	return s.repo.ServiceGroupIDOf(componentID)
 }
 
 func (s *ComponentService) Get(id uuid.UUID) (*models.Component, error) {

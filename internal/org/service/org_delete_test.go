@@ -1,6 +1,7 @@
 package service
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/google/uuid"
@@ -39,7 +40,7 @@ func TestOrgDelete_DefaultOrgImmutable(t *testing.T) {
 	def := models.DefaultOrg()
 	def.ID = uuid.New()
 	store := &stubOrgStore{org: def}
-	svc := NewOrgService(store, nil, nil)
+	svc := NewOrgService(store, nil)
 
 	err := svc.Delete(def.ID)
 	if err == nil {
@@ -61,7 +62,7 @@ func TestOrgDelete_CustomOrgAllowed(t *testing.T) {
 	custom := &models.Org{Name: "研发中心", Slug: "rnd-center"}
 	custom.ID = uuid.New()
 	store := &stubOrgStore{org: custom}
-	svc := NewOrgService(store, nil, nil)
+	svc := NewOrgService(store, nil)
 
 	if err := svc.Delete(custom.ID); err != nil {
 		t.Fatalf("自定义组织应可删除，实际 %v", err)
@@ -73,12 +74,45 @@ func TestOrgDelete_CustomOrgAllowed(t *testing.T) {
 
 func TestOrgDelete_MissingOrgMapsGetError(t *testing.T) {
 	store := &stubOrgStore{getErr: common.NewAPIError(common.KindBase, 404, 1, "gone")}
-	svc := NewOrgService(store, nil, nil)
+	svc := NewOrgService(store, nil)
 
 	if err := svc.Delete(uuid.New()); err == nil {
 		t.Fatal("目标不存在应报错")
 	}
 	if len(store.deleted) != 0 {
 		t.Fatalf("目标不存在却执行了删除")
+	}
+}
+
+type stubGroupCounter struct {
+	n   int64
+	err error
+}
+
+func (s stubGroupCounter) CountByOrg(uuid.UUID) (int64, error) { return s.n, s.err }
+
+// 组织下仍有服务群 → 409，且不碰 repo。
+func TestOrgDelete_RefusesWhileServiceGroupsRemain(t *testing.T) {
+	store := &stubOrgStore{org: &models.Org{Base: common.Base{ID: uuid.New()}, Name: "x", Slug: "x"}}
+	svc := NewOrgService(store, nil).WithServiceGroupCounter(stubGroupCounter{n: 3})
+	err := svc.Delete(store.org.ID)
+	ae, ok := err.(*common.APIError)
+	if !ok || ae.Code != http.StatusConflict {
+		t.Fatalf("want 409 while service groups remain, got %v", err)
+	}
+	if len(store.deleted) != 0 {
+		t.Fatalf("Delete reached persistence despite service groups")
+	}
+}
+
+// 服务群已清空 → 放行删除。
+func TestOrgDelete_PassesWhenNoServiceGroups(t *testing.T) {
+	store := &stubOrgStore{org: &models.Org{Base: common.Base{ID: uuid.New()}, Name: "x", Slug: "x"}}
+	svc := NewOrgService(store, nil).WithServiceGroupCounter(stubGroupCounter{n: 0})
+	if err := svc.Delete(store.org.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if len(store.deleted) != 1 {
+		t.Fatalf("Delete did not reach persistence")
 	}
 }

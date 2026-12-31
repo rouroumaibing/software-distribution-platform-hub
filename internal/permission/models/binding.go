@@ -10,7 +10,7 @@ import (
 // No binding means no access — there's no implicit default.
 //
 // Multi-org: OrgID is denormalized (resolved from Component → Service →
-// ServiceTree → Org at create time) so RBAC lookups can be isolated per
+// ServiceGroup → Org at create time) so RBAC lookups can be isolated per
 // org without a join.
 //
 // §7 subject model:

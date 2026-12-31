@@ -101,8 +101,8 @@ func runOwnershipJoins(db *gorm.DB) *gorm.DB {
 		Joins("JOIN pipelines p ON p.id = pipeline_runs.pipeline_id AND p.deleted_at IS NULL").
 		Joins("LEFT JOIN components c ON c.id = p.component_id AND c.deleted_at IS NULL").
 		Joins("LEFT JOIN services s ON s.id = c.service_id AND s.deleted_at IS NULL").
-		Joins("LEFT JOIN service_trees st ON st.id = s.service_tree_id").
-		Joins("LEFT JOIN orgs o ON o.id = st.org_id AND o.deleted_at IS NULL")
+		Joins("LEFT JOIN service_groups sg ON sg.id = s.service_group_id").
+		Joins("LEFT JOIN orgs o ON o.id = sg.org_id AND o.deleted_at IS NULL")
 }
 
 const runOwnershipColumns = "pipeline_runs.*, p.name AS pipeline_name, " +

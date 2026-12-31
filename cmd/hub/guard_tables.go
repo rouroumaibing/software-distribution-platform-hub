@@ -17,9 +17,15 @@ func domainRules() []middleware.DomainRule {
 		// —— 平台域（iam:user:manage）：组织 / 目录 / 环境接入 / 凭证 / 环境组 / 全局资源
 		{Method: http.MethodPost, Path: "/api/v1/orgs", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOrgManage},
 		{Method: http.MethodPut, Path: "/api/v1/orgs/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionOrgManage},
-		{Method: http.MethodPost, Path: "/api/v1/services", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodPut, Path: "/api/v1/services/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodDelete, Path: "/api/v1/services/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		// —— 父资源管理员规则族（shared/features/service-group.md §5.3）：
+		// 写动作要求主体是目标父资源（或其祖先）的管理员；判定为否时回退平台权限
+		// （iam:user:manage），两者皆无 → 403（fail-closed）。
+		{Method: http.MethodPost, Path: "/api/v1/service-groups", Kind: middleware.DomainKindParent, Permission: permmodels.ActionUserManage, Parent: middleware.ParentOrg, BodyField: "orgId"},
+		{Method: http.MethodPut, Path: "/api/v1/service-groups/:id", Kind: middleware.DomainKindParent, Permission: permmodels.ActionUserManage, Parent: middleware.ParentServiceGroup, Param: "id"},
+		{Method: http.MethodDelete, Path: "/api/v1/service-groups/:id", Kind: middleware.DomainKindParent, Permission: permmodels.ActionUserManage, Parent: middleware.ParentServiceGroup, Param: "id"},
+		{Method: http.MethodPost, Path: "/api/v1/services", Kind: middleware.DomainKindParent, Permission: permmodels.ActionUserManage, Parent: middleware.ParentServiceGroup, BodyField: "serviceGroupId"},
+		{Method: http.MethodPut, Path: "/api/v1/services/:id", Kind: middleware.DomainKindParent, Permission: permmodels.ActionUserManage, Parent: middleware.ParentService, Param: "id"},
+		{Method: http.MethodDelete, Path: "/api/v1/services/:id", Kind: middleware.DomainKindParent, Permission: permmodels.ActionUserManage, Parent: middleware.ParentService, Param: "id"},
 		{Method: http.MethodPost, Path: "/api/v1/environments", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionEnvironmentCreate},
 		{Method: http.MethodPut, Path: "/api/v1/environments/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
 		{Method: http.MethodDelete, Path: "/api/v1/environments/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
@@ -32,10 +38,8 @@ func domainRules() []middleware.DomainRule {
 		{Method: http.MethodPut, Path: "/api/v1/environment-groups/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
 		{Method: http.MethodDelete, Path: "/api/v1/environment-groups/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
 		// —— 组件创建 / 变量组本体 / 全局发布单：无组件 id 或全局资源，收平台组
-		{Method: http.MethodPost, Path: "/api/v1/components", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionComponentCreate},
-		{Method: http.MethodPost, Path: "/api/v1/variable-groups", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodPut, Path: "/api/v1/variable-groups/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
-		{Method: http.MethodDelete, Path: "/api/v1/variable-groups/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
+		{Method: http.MethodPost, Path: "/api/v1/components", Kind: middleware.DomainKindParent, Permission: permmodels.ActionComponentCreate, Parent: middleware.ParentService, BodyField: "serviceId"},
+		{Method: http.MethodPost, Path: "/api/v1/variable-groups", Kind: middleware.DomainKindParent, Permission: permmodels.ActionUserManage, Parent: middleware.ParentServiceGroup, BodyField: "serviceGroupId"},
 		{Method: http.MethodPost, Path: "/api/v1/releases", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
 		{Method: http.MethodPut, Path: "/api/v1/releases/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
 		{Method: http.MethodDelete, Path: "/api/v1/releases/:id", Kind: middleware.DomainKindPlatform, Permission: permmodels.ActionUserManage},
@@ -99,6 +103,15 @@ func guardedRoutes(coord *coordination.Coordinator) []middleware.RouteKey {
 		{Method: http.MethodPost, Path: "/api/v1/platform/settings/object-storage/test"},
 		{Method: http.MethodPost, Path: "/api/v1/components/:id/role-bindings"},
 		{Method: http.MethodDelete, Path: "/api/v1/role-bindings/:id"},
+		// 服务群 / 服务管理员绑定（shared/features/service-group.md §3.2）：守卫在
+		// handler 内（CanManage 需查库判「该资源的管理员」，规则表表达不了）。
+		{Method: http.MethodPost, Path: "/api/v1/service-groups/:id/role-bindings"},
+		{Method: http.MethodPost, Path: "/api/v1/services/:id/role-bindings"},
+		{Method: http.MethodDelete, Path: "/api/v1/service-role-bindings/:id"},
+		// 变量组改删：守卫在 handler 内（RequireParentAdmin 需从变量组 id 反查
+		// 所属服务群，规则表的 param/body 形态表达不了）。
+		{Method: http.MethodPut, Path: "/api/v1/variable-groups/:id"},
+		{Method: http.MethodDelete, Path: "/api/v1/variable-groups/:id"},
 		{Method: http.MethodPost, Path: "/api/v1/platform-roles"},
 		{Method: http.MethodPut, Path: "/api/v1/platform-roles/:id"},
 		{Method: http.MethodDelete, Path: "/api/v1/platform-roles/:id"},

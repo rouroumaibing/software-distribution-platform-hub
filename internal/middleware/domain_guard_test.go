@@ -52,7 +52,7 @@ func guardRouter(rules []DomainRule, plat *fakePlatformChecker, perm *fakePermCh
 		c.Set(contextKeyOrgs, []string{})
 		c.Next()
 	})
-	r.Use(DomainWriteGuard(plat, perm, fakePipelineLocator{}, nil, own, fakeOrgIDs{}, rules))
+	r.Use(DomainWriteGuard(plat, perm, fakePipelineLocator{}, nil, own, fakeOrgIDs{}, rules, nil))
 	r.POST("/api/v1/orgs", func(c *gin.Context) { c.Status(http.StatusTeapot) })
 	r.POST("/api/v1/pipelines", func(c *gin.Context) { c.Status(http.StatusTeapot) })
 	r.PUT("/api/v1/stages/:id", func(c *gin.Context) { c.Status(http.StatusTeapot) })
@@ -120,7 +120,7 @@ func TestDomainGuard_ReadAlwaysPasses(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.Use(func(c *gin.Context) { c.Set(contextKeySubject, "sub-1"); c.Next() })
-	r.Use(DomainWriteGuard(&fakePlatformChecker{allowed: false}, nil, fakePipelineLocator{}, nil, nil, fakeOrgIDs{}, rules))
+	r.Use(DomainWriteGuard(&fakePlatformChecker{allowed: false}, nil, fakePipelineLocator{}, nil, nil, fakeOrgIDs{}, rules, nil))
 	r.GET("/api/v1/orgs", func(c *gin.Context) { c.Status(http.StatusTeapot) })
 	if w := doReq(r, http.MethodGet, "/api/v1/orgs", ""); w.Code != http.StatusTeapot {
 		t.Fatalf("GET bypass: got %d, want handler (418)", w.Code)

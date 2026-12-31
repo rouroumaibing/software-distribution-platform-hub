@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/org/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/org/service"
 )
@@ -20,12 +21,14 @@ func NewOrgHandler(svc *service.OrgService) *OrgHandler { return &OrgHandler{svc
 //
 // 显式注册（不采用 common.RegisterCRUD）是因为 org 的**删除**要单独挂平台守卫
 // ——RegisterCRUD 一次注册五个方法，无法只把 DELETE 分到另一个 group。
-func (h *OrgHandler) RegisterRoutes(rg *gin.RouterGroup) {
+//
+// GET /orgs 与 GET /orgs/:id 挂 ResolveOrgScope：普通用户只看到自己绑定的
+// 组织，平台管理员（iam:user:manage）全量（shared/features/service-group.md §4.1）。
+func (h *OrgHandler) RegisterRoutes(rg *gin.RouterGroup, scope gin.HandlerFunc) {
 	rg.POST("/orgs", h.Create)
-	rg.GET("/orgs", h.List)
-	rg.GET("/orgs/:id", h.Get)
+	rg.GET("/orgs", scope, h.List)
+	rg.GET("/orgs/:id", scope, h.Get)
 	rg.PUT("/orgs/:id", h.Update)
-	rg.GET("/orgs/:id/service-tree", h.GetServiceTree)
 }
 
 // RegisterAdminRoutes mounts org deletion on the admin group. Deleting
@@ -36,6 +39,18 @@ func (h *OrgHandler) RegisterRoutes(rg *gin.RouterGroup) {
 // §11 步骤 4 的平台守卫收口（与 componentRoleHandler.RegisterAdminRoutes 同手法）。
 func (h *OrgHandler) RegisterAdminRoutes(rg *gin.RouterGroup) {
 	rg.DELETE("/orgs/:id", h.Delete)
+}
+
+// orgScope translates (all, ids, ok) into nil = all / non-nil = own orgs.
+func orgScope(c *gin.Context) []uuid.UUID {
+	if middleware.OrgScopeAll(c) {
+		return nil
+	}
+	ids, ok := middleware.OrgScopeIDs(c)
+	if !ok {
+		return []uuid.UUID{}
+	}
+	return ids
 }
 
 func (h *OrgHandler) Create(c *gin.Context) {
@@ -61,6 +76,20 @@ func (h *OrgHandler) Get(c *gin.Context) {
 	if err != nil {
 		common.AbortWithError(c, err)
 		return
+	}
+	if ids := orgScope(c); ids != nil {
+		allowed := false
+		for _, oid := range ids {
+			if oid == id {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			// 404 rather than 403: do not leak that another org exists.
+			common.AbortWithError(c, common.ErrNotFound)
+			return
+		}
 	}
 	common.OK(c, item)
 }
@@ -98,24 +127,10 @@ func (h *OrgHandler) Delete(c *gin.Context) {
 
 func (h *OrgHandler) List(c *gin.Context) {
 	p := common.ParsePagination(c)
-	items, total, err := h.svc.List(p)
+	items, total, err := h.svc.ListVisible(orgScope(c), p)
 	if err != nil {
 		common.AbortWithError(c, err)
 		return
 	}
 	common.OKPaged(c, items, total, p)
-}
-
-func (h *OrgHandler) GetServiceTree(c *gin.Context) {
-	id, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		common.Fail(c, http.StatusBadRequest, err)
-		return
-	}
-	st, err := h.svc.GetServiceTree(id)
-	if err != nil {
-		common.Fail(c, http.StatusNotFound, err)
-		return
-	}
-	common.OK(c, st)
 }

@@ -13,8 +13,15 @@ import (
 type CRUDService[T any] interface {
 	Create(*T) error
 	Get(uuid.UUID) (*T, error)
-	Update(uuid.UUID, *T) error
 	Delete(uuid.UUID) error
+}
+
+// FullPutService is the Update half RegisterCRUD mounts when PUT is not in
+// skip. A service that overwrites only submitted keys keeps Update out of
+// CRUDService and mounts its own PUT (hub#125 pattern).
+type FullPutService[T any] interface {
+	CRUDService[T]
+	Update(uuid.UUID, *T) error
 }
 
 // Getter is the read half of CRUDService. Echo helpers take only this so a
@@ -69,67 +76,88 @@ func EchoUpdated[T any](c *gin.Context, svc Getter[T], id uuid.UUID, in *T) {
 // module needs one, e.g. components under a service) varies too much per
 // module to generalize, so each module's handler adds that route itself.
 //
+// skip lists HTTP methods the caller mounts itself (e.g. a PUT with
+// partial-overwrite semantics); those routes are left unregistered here.
+//
 // The PT constraint lets the generic read the primary key off T; every model
 // embedding Base or BaseNoSoftDelete satisfies it without extra code.
 func RegisterCRUD[T any, PT interface {
 	*T
 	GetID() uuid.UUID
-}](rg *gin.RouterGroup, basePath string, svc CRUDService[T]) {
-	rg.POST(basePath, func(c *gin.Context) {
-		var in T
-		if err := c.ShouldBindJSON(&in); err != nil {
-			AbortWithError(c, ErrBadRequest.WithError(err))
-			return
+}](rg *gin.RouterGroup, basePath string, svc CRUDService[T], skip ...string) {
+	skipped := make(map[string]bool, len(skip))
+	if !skipped[http.MethodPut] {
+		if _, ok := svc.(FullPutService[T]); !ok {
+			panic("RegisterCRUD: " + basePath + " mounts PUT but the service has no full-overwrite Update; pass http.MethodPut in skip and mount it yourself")
 		}
-		if err := svc.Create(&in); err != nil {
-			AbortWithError(c, err)
-			return
-		}
-		EchoCreated[T, PT](c, svc, &in)
-	})
+	}
+	for _, m := range skip {
+		skipped[m] = true
+	}
+	if !skipped[http.MethodPost] {
+		rg.POST(basePath, func(c *gin.Context) {
+			var in T
+			if err := c.ShouldBindJSON(&in); err != nil {
+				AbortWithError(c, ErrBadRequest.WithError(err))
+				return
+			}
+			if err := svc.Create(&in); err != nil {
+				AbortWithError(c, err)
+				return
+			}
+			EchoCreated[T, PT](c, svc, &in)
+		})
+	}
 
-	rg.GET(basePath+"/:id", func(c *gin.Context) {
-		id, err := uuid.Parse(c.Param("id"))
-		if err != nil {
-			AbortWithError(c, ErrBadRequest.WithError(err))
-			return
-		}
-		item, err := svc.Get(id)
-		if err != nil {
-			AbortWithError(c, err)
-			return
-		}
-		OK(c, item)
-	})
+	if !skipped[http.MethodGet] {
+		rg.GET(basePath+"/:id", func(c *gin.Context) {
+			id, err := uuid.Parse(c.Param("id"))
+			if err != nil {
+				AbortWithError(c, ErrBadRequest.WithError(err))
+				return
+			}
+			item, err := svc.Get(id)
+			if err != nil {
+				AbortWithError(c, err)
+				return
+			}
+			OK(c, item)
+		})
+	}
 
-	rg.PUT(basePath+"/:id", func(c *gin.Context) {
-		id, err := uuid.Parse(c.Param("id"))
-		if err != nil {
-			AbortWithError(c, ErrBadRequest.WithError(err))
-			return
-		}
-		var in T
-		if err := c.ShouldBindJSON(&in); err != nil {
-			AbortWithError(c, ErrBadRequest.WithError(err))
-			return
-		}
-		if err := svc.Update(id, &in); err != nil {
-			AbortWithError(c, err)
-			return
-		}
-		EchoUpdated[T](c, svc, id, &in)
-	})
+	if !skipped[http.MethodPut] {
+		full := svc.(FullPutService[T])
+		rg.PUT(basePath+"/:id", func(c *gin.Context) {
+			id, err := uuid.Parse(c.Param("id"))
+			if err != nil {
+				AbortWithError(c, ErrBadRequest.WithError(err))
+				return
+			}
+			var in T
+			if err := c.ShouldBindJSON(&in); err != nil {
+				AbortWithError(c, ErrBadRequest.WithError(err))
+				return
+			}
+			if err := full.Update(id, &in); err != nil {
+				AbortWithError(c, err)
+				return
+			}
+			EchoUpdated[T](c, svc, id, &in)
+		})
+	}
 
-	rg.DELETE(basePath+"/:id", func(c *gin.Context) {
-		id, err := uuid.Parse(c.Param("id"))
-		if err != nil {
-			AbortWithError(c, ErrBadRequest.WithError(err))
-			return
-		}
-		if err := svc.Delete(id); err != nil {
-			AbortWithError(c, err)
-			return
-		}
-		c.Status(http.StatusNoContent)
-	})
+	if !skipped[http.MethodDelete] {
+		rg.DELETE(basePath+"/:id", func(c *gin.Context) {
+			id, err := uuid.Parse(c.Param("id"))
+			if err != nil {
+				AbortWithError(c, ErrBadRequest.WithError(err))
+				return
+			}
+			if err := svc.Delete(id); err != nil {
+				AbortWithError(c, err)
+				return
+			}
+			c.Status(http.StatusNoContent)
+		})
+	}
 }

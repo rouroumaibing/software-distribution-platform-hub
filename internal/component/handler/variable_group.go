@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -11,41 +13,80 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/component/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/component/service"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/middleware"
+	permhandler "github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/handler"
 )
 
-var errOrgRequired = errors.New("orgId/groupId 必填且必须是合法 uuid")
+var errGroupRequired = errors.New("serviceGroupId 必填且必须是合法 uuid")
 
 // VariableGroupHandler serves the shared variable-group API (ui-12 §5.3,
-// N-26): org-scope group CRUD + component bindings. Group entries are
-// plaintext variables only — secrets stay in credentials.
+// N-26): service-group-scope group CRUD + component bindings. Group entries
+// are plaintext variables only — secrets stay in credentials.
 type VariableGroupHandler struct {
-	svc *service.VariableGroupService
+	svc       *service.VariableGroupService
+	admin     permhandler.ParentAdminChecker
+	pc        middleware.PlatformPermissionChecker
+	orgAdmins func(*gin.Context) ([]uuid.UUID, error)
+	// groupOf resolves a variable group to its owning service group. The
+	// production wiring is svc.Get; tests inject a stub so the guard can be
+	// exercised without a database.
+	groupOf func(uuid.UUID) (uuid.UUID, error)
 }
 
-func NewVariableGroupHandler(svc *service.VariableGroupService) *VariableGroupHandler {
-	return &VariableGroupHandler{svc: svc}
+// NewVariableGroupHandler wires the group CRUD plus the parent-admin guard
+// for PUT/DELETE: the owner of a service group (org admin, group admin or
+// platform iam:user:manage) may edit or delete the groups under it, matching
+// what POST /variable-groups already allows via DomainWriteGuard.
+func NewVariableGroupHandler(
+	svc *service.VariableGroupService,
+	admin permhandler.ParentAdminChecker,
+	pc middleware.PlatformPermissionChecker,
+	orgAdmins func(*gin.Context) ([]uuid.UUID, error),
+) *VariableGroupHandler {
+	h := &VariableGroupHandler{svc: svc, admin: admin, pc: pc, orgAdmins: orgAdmins}
+	h.groupOf = func(id uuid.UUID) (uuid.UUID, error) {
+		row, err := svc.Get(id)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		return row.ServiceGroupID, nil
+	}
+	return h
+}
+
+// requireParentOf is the PUT/DELETE guard: resolve the variable group's
+// service group and require parent-admin on it. On rejection the response is
+// already written; the caller just returns false.
+func (h *VariableGroupHandler) requireParentOf(c *gin.Context, rawID string) bool {
+	id, err := uuid.Parse(rawID)
+	if err != nil {
+		common.Fail(c, http.StatusBadRequest, err)
+		return false
+	}
+	groupID, err := h.groupOf(id)
+	if err != nil {
+		common.AbortWithError(c, err)
+		return false
+	}
+	return permhandler.RequireParentAdmin(c, h.admin, h.pc, h.orgAdmins, "service_group", groupID)
 }
 
 func (h *VariableGroupHandler) RegisterRoutes(rg *gin.RouterGroup) {
-	// 通配符必须叫 :id：gin 禁止同一路径段出现两个通配符名（/orgs/:id 已由
-	// org/catalog handler 注册，:orgId 会触发 addRoute panic，hub 启动即崩）。
-	// 组件作用域的 binding 读/绑定端点已上移 main.go scoped 组（ResourceComponent
-	// 权限门）；Unbind 的路由参数是绑定 id 非 :id 组件，无法用 ResourceComponent
-	// 包装，暂留裸挂（跟进条目：绑定 id → 组件的 locator 包装）。
-	rg.GET("/orgs/:id/variable-groups", h.ListByOrg)
+	// 通配符必须叫 :id：gin 禁止同一路径段出现两个通配符名，:groupId 会触发
+	// addRoute panic，hub 启动即崩。变量组挂在服务群下（§2.4）。
+	rg.GET("/service-groups/:id/variable-groups", h.ListByServiceGroup)
 	rg.POST("/variable-groups", h.Create)
 	rg.PUT("/variable-groups/:id", h.Update)
 	rg.DELETE("/variable-groups/:id", h.Delete)
 	rg.DELETE("/variable-group-bindings/:id", h.Unbind)
 }
 
-func (h *VariableGroupHandler) ListByOrg(c *gin.Context) {
-	orgID, err := uuid.Parse(c.Param("id"))
+func (h *VariableGroupHandler) ListByServiceGroup(c *gin.Context) {
+	groupID, err := uuid.Parse(c.Param("id"))
 	if err != nil {
 		common.Fail(c, http.StatusBadRequest, err)
 		return
 	}
-	rows, err := h.svc.ListByOrg(orgID)
+	rows, err := h.svc.ListByServiceGroup(groupID)
 	if err != nil {
 		common.Fail(c, http.StatusInternalServerError, err)
 		return
@@ -59,8 +100,8 @@ func (h *VariableGroupHandler) Create(c *gin.Context) {
 		common.Fail(c, http.StatusBadRequest, err)
 		return
 	}
-	if in.OrgID == uuid.Nil {
-		common.Fail(c, http.StatusBadRequest, errOrgRequired)
+	if in.ServiceGroupID == uuid.Nil {
+		common.Fail(c, http.StatusBadRequest, errGroupRequired)
 		return
 	}
 	by, _ := middleware.CurrentSubject(c)
@@ -72,18 +113,30 @@ func (h *VariableGroupHandler) Create(c *gin.Context) {
 }
 
 func (h *VariableGroupHandler) Update(c *gin.Context) {
+	if !h.requireParentOf(c, c.Param("id")) {
+		return
+	}
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
 		common.Fail(c, http.StatusBadRequest, err)
 		return
 	}
-	var in models.VariableGroup
-	if err := c.ShouldBindJSON(&in); err != nil {
+	raw, err := io.ReadAll(c.Request.Body)
+	if err != nil {
 		common.Fail(c, http.StatusBadRequest, err)
 		return
 	}
-	in.ID = id
-	if err := h.svc.Update(&in); err != nil {
+	var present map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &present); err != nil {
+		common.Fail(c, http.StatusBadRequest, err)
+		return
+	}
+	var in models.VariableGroup
+	if err := json.Unmarshal(raw, &in); err != nil {
+		common.Fail(c, http.StatusBadRequest, err)
+		return
+	}
+	if err := h.svc.Update(id, &in, present); err != nil {
 		common.AbortWithError(c, err)
 		return
 	}
@@ -91,6 +144,9 @@ func (h *VariableGroupHandler) Update(c *gin.Context) {
 }
 
 func (h *VariableGroupHandler) Delete(c *gin.Context) {
+	if !h.requireParentOf(c, c.Param("id")) {
+		return
+	}
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
 		common.Fail(c, http.StatusBadRequest, err)
@@ -135,7 +191,7 @@ func (h *VariableGroupHandler) Bind(c *gin.Context) {
 		return
 	}
 	if in.GroupID == uuid.Nil {
-		common.Fail(c, http.StatusBadRequest, errOrgRequired)
+		common.Fail(c, http.StatusBadRequest, errGroupRequired)
 		return
 	}
 	by, _ := middleware.CurrentSubject(c)

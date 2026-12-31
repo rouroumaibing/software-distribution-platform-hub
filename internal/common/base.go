@@ -30,11 +30,11 @@ type Base struct {
 // after a write.
 func (b Base) GetID() uuid.UUID { return b.ID }
 
-// BaseNoSoftDelete is embedded by tables without soft delete: targets,
-// environments, environment_groups, service_trees, and every run history
-// table. These are hard-deleted, so a table here that can be orphaned by a
-// soft-deleted parent has no self-marking column — its queries must join the
-// parent and filter on the parent's deleted_at.
+// BaseNoSoftDelete is embedded by tables without soft delete: service_groups,
+// environments, environment_groups, pipeline_task_templates, and every run
+// history table. These are hard-deleted, so a table here that can be
+// orphaned by a soft-deleted parent has no self-marking column — its queries
+// must join the parent and filter on the parent's deleted_at.
 type BaseNoSoftDelete struct {
 	ID        uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	CreatedAt time.Time `json:"createdAt"`

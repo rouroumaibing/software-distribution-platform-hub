@@ -37,7 +37,7 @@ func pgRunListDB(t *testing.T) *gorm.DB {
 		t.Fatalf("open pg: %v", err)
 	}
 	if err := gdb.AutoMigrate(
-		&orgmodels.Org{}, &orgmodels.ServiceTree{}, &catalogmodels.Service{},
+		&orgmodels.Org{}, &catalogmodels.ServiceGroup{}, &catalogmodels.Service{},
 		&compmodels.Component{}, &pipelinemodels.Pipeline{},
 		&runmodels.PipelineRun{}, &runmodels.PipelineApproval{},
 	); err != nil {
@@ -56,7 +56,7 @@ type runListSeed struct {
 	pipelineIDs  []uuid.UUID
 	componentIDs []uuid.UUID
 	serviceIDs   []uuid.UUID
-	treeIDs      []uuid.UUID
+	groupIDs     []uuid.UUID
 	orgIDs       []uuid.UUID
 }
 
@@ -65,7 +65,7 @@ func (s *runListSeed) cleanup(gdb *gorm.DB) {
 	gdb.Unscoped().Where("id IN ?", s.pipelineIDs).Delete(&pipelinemodels.Pipeline{})
 	gdb.Unscoped().Where("id IN ?", s.componentIDs).Delete(&compmodels.Component{})
 	gdb.Unscoped().Where("id IN ?", s.serviceIDs).Delete(&catalogmodels.Service{})
-	gdb.Unscoped().Where("id IN ?", s.treeIDs).Delete(&orgmodels.ServiceTree{})
+	gdb.Unscoped().Where("id IN ?", s.groupIDs).Delete(&catalogmodels.ServiceGroup{})
 	gdb.Unscoped().Where("id IN ?", s.orgIDs).Delete(&orgmodels.Org{})
 }
 
@@ -73,14 +73,14 @@ func (s *runListSeed) cleanup(gdb *gorm.DB) {
 // with the given suffix and returns the ids.
 func seedOwnershipChain(t *testing.T, gdb *gorm.DB, seed *runListSeed, suffix string) (orgID, svcID, compID, plID uuid.UUID) {
 	t.Helper()
-	orgID, treeID, svcID, compID, plID := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	orgID, groupID, svcID, compID, plID := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	mustInsert(t, gdb, &orgmodels.Org{Base: common.Base{ID: orgID}, Slug: "org-" + suffix, Name: "Org " + suffix})
-	mustInsert(t, gdb, &orgmodels.ServiceTree{BaseNoSoftDelete: common.BaseNoSoftDelete{ID: treeID}, OrgID: orgID, Name: "tree-" + suffix})
-	mustInsert(t, gdb, &catalogmodels.Service{Base: common.Base{ID: svcID}, ServiceTreeID: treeID, Key: "svc-" + suffix, Name: "svc-" + suffix})
+	mustInsert(t, gdb, &catalogmodels.ServiceGroup{BaseNoSoftDelete: common.BaseNoSoftDelete{ID: groupID}, OrgID: orgID, Name: "group-" + suffix})
+	mustInsert(t, gdb, &catalogmodels.Service{Base: common.Base{ID: svcID}, ServiceGroupID: groupID, Key: "svc-" + suffix, Name: "svc-" + suffix})
 	mustInsert(t, gdb, &compmodels.Component{Base: common.Base{ID: compID}, ServiceID: svcID, Key: "comp-" + suffix, Name: "comp-" + suffix})
 	mustInsert(t, gdb, &pipelinemodels.Pipeline{Base: common.Base{ID: plID}, ComponentID: compID, Name: "pl-" + suffix})
 	seed.orgIDs = append(seed.orgIDs, orgID)
-	seed.treeIDs = append(seed.treeIDs, treeID)
+	seed.groupIDs = append(seed.groupIDs, groupID)
 	seed.serviceIDs = append(seed.serviceIDs, svcID)
 	seed.componentIDs = append(seed.componentIDs, compID)
 	seed.pipelineIDs = append(seed.pipelineIDs, plID)

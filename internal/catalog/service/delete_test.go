@@ -33,9 +33,16 @@ func (f *fakeServiceStore) Delete(id uuid.UUID) error {
 	return nil
 }
 
-func (f *fakeServiceStore) FindByServiceTreeID(uuid.UUID, common.Pagination) ([]models.Service, int64, error) {
+func (f *fakeServiceStore) FindByServiceGroupID(uuid.UUID, common.Pagination) ([]models.Service, int64, error) {
 	return nil, 0, nil
 }
+func (f *fakeServiceStore) FindByOrg(uuid.UUID, common.Pagination) ([]models.Service, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeServiceStore) ListVisible([]uuid.UUID, common.Pagination) ([]models.Service, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeServiceStore) OrgID(uuid.UUID) (uuid.UUID, error) { return uuid.Nil, nil }
 
 type fakeServiceRunCounter struct {
 	active int64

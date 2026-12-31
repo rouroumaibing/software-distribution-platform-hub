@@ -18,7 +18,7 @@ func TestOrgDeleteRouteIsSeparatedFromReads(t *testing.T) {
 
 	// 两个独立引擎，才能分辨某个动作到底挂在哪个组上（Engine 才有 Routes()）。
 	readEngine := gin.New()
-	h.RegisterRoutes(readEngine.Group("/api/v1"))
+	h.RegisterRoutes(readEngine.Group("/api/v1"), func(c *gin.Context) { c.Next() })
 
 	adminEngine := gin.New()
 	h.RegisterAdminRoutes(adminEngine.Group("/api/v1"))
@@ -38,7 +38,6 @@ func TestOrgDeleteRouteIsSeparatedFromReads(t *testing.T) {
 		"POST /api/v1/orgs",
 		"GET /api/v1/orgs/:id",
 		"PUT /api/v1/orgs/:id",
-		"GET /api/v1/orgs/:id/service-tree",
 	} {
 		if !read[w] {
 			t.Errorf("缺少读/建/改路由 %s", w)

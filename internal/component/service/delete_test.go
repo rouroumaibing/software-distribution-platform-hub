@@ -37,7 +37,8 @@ func (f *fakeComponentStore) FindByServiceID(uuid.UUID, common.Pagination) ([]mo
 	return nil, 0, nil
 }
 
-func (f *fakeComponentStore) GetOrgID(uuid.UUID) (uuid.UUID, error) { return uuid.Nil, nil }
+func (f *fakeComponentStore) GetOrgID(uuid.UUID) (uuid.UUID, error)         { return uuid.Nil, nil }
+func (f *fakeComponentStore) ServiceGroupIDOf(uuid.UUID) (uuid.UUID, error) { return uuid.Nil, nil }
 
 // fakeActiveRunCounter 记录传入的 phase 集合，把"只按活跃 phase 计数"钉在代码里，
 // 而不只是留在注释里。

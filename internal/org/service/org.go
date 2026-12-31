@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -10,7 +11,6 @@ import (
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common/logger"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/org/models"
-	"github.com/rouroumaibing/software-distribution-platform-hub/internal/org/repository"
 )
 
 // OrgStore is the narrow persistence surface OrgService needs. Extracted from
@@ -35,31 +35,82 @@ const builtinAdminGroup = "/admin"
 // hub resource: the orgs table is the single source of truth, and the
 // "subject ↔ org" relations live in org_members (via memberStore). Keycloak is
 // identity-only — no carrier groups, no org_admin attribute sync.
+// ServiceGroupCounter reports how many service groups still hang off an org,
+// so Delete can refuse while the org is not empty (main.go wires the
+// ServiceGroupRepository; a narrow interface keeps org from importing catalog).
+type ServiceGroupCounter interface {
+	CountByOrg(orgID uuid.UUID) (int64, error)
+}
+
 type OrgService struct {
-	orgRepo         OrgStore
-	serviceTreeRepo *repository.ServiceTreeRepository
+	orgRepo OrgStore
 	// memberStore seeds the bootstrap admin membership on the default org.
 	// Nil in tests that don't care about memberships.
 	memberStore MemberStore
+	// groupCounter guards Delete against orphaning service groups. Nil in
+	// tests that don't exercise the guard.
+	groupCounter ServiceGroupCounter
 }
 
-func NewOrgService(orgRepo OrgStore, serviceTreeRepo *repository.ServiceTreeRepository, memberStore MemberStore) *OrgService {
-	return &OrgService{orgRepo: orgRepo, serviceTreeRepo: serviceTreeRepo, memberStore: memberStore}
+func NewOrgService(orgRepo OrgStore, memberStore MemberStore) *OrgService {
+	return &OrgService{orgRepo: orgRepo, memberStore: memberStore}
 }
 
-// Create persists an Org as a hub-side pair (ACCESS-CONTROL §3.2): (1) the org
-// row, (2) its 1:1 default service tree. Failure of the second write removes
-// the first so a retry starts clean. Keycloak is not touched — the org
-// dimension no longer has a Keycloak carrier.
+// WithServiceGroupCounter installs the not-empty guard on Delete (main.go
+// wiring after the catalog repository is built).
+func (s *OrgService) WithServiceGroupCounter(c ServiceGroupCounter) *OrgService {
+	s.groupCounter = c
+	return s
+}
+
+// Create persists an Org row (ACCESS-CONTROL §3.2). Service groups are not
+// created here: a group is an independent resource the user creates under an
+// org (shared/features/service-group.md §0).
 func (s *OrgService) Create(o *models.Org) error {
-	if err := s.orgRepo.Create(o); err != nil {
-		return err
+	return s.orgRepo.Create(o)
+}
+
+// Exists reports whether an org row exists.
+func (s *OrgService) Exists(id uuid.UUID) (bool, error) {
+	_, err := s.orgRepo.GetByID(id)
+	if err == nil {
+		return true, nil
 	}
-	if err := s.serviceTreeRepo.Create(&models.ServiceTree{OrgID: o.ID, Name: "default"}); err != nil {
-		_ = s.orgRepo.Delete(o.ID)
-		return err
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
 	}
-	return nil
+	return false, err
+}
+
+// ListVisible is List restricted to the caller's org scope (nil = all).
+func (s *OrgService) ListVisible(orgIDs []uuid.UUID, p common.Pagination) ([]models.Org, int64, error) {
+	if orgIDs == nil {
+		return s.List(p)
+	}
+	if len(orgIDs) == 0 {
+		return []models.Org{}, 0, nil
+	}
+	return s.orgRepo.List(p, func(db *gorm.DB) *gorm.DB {
+		return db.Where("id IN ?", orgIDs)
+	})
+}
+
+// NamesByIDs resolves org display names for denormalized envelopes.
+func (s *OrgService) NamesByIDs(ids []uuid.UUID) (map[uuid.UUID]string, error) {
+	out := make(map[uuid.UUID]string, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, _, err := s.orgRepo.List(common.Pagination{Page: 1, PageSize: len(ids)}, func(db *gorm.DB) *gorm.DB {
+		return db.Where("id IN ?", ids)
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.ID] = r.Name
+	}
+	return out, nil
 }
 
 // EnsureDefaultOrgWithAdmin is the startup orchestration (ACCESS-CONTROL §2.2):
@@ -118,9 +169,7 @@ func (s *OrgService) EnsureDefaultOrgWithAdmin(adminUsername string) error {
 
 func (s *OrgService) Get(id uuid.UUID) (*models.Org, error) { return s.orgRepo.GetByID(id) }
 
-// List 读时自举：组织列表为空时就地补插默认组织（含 1:1 服务树）后重新
-// 查询——模式对位 old pkg/models/service_servicetree.go GetServiceTree 的
-// "表空则插入 DefaultServiceTreeTableString 并重查"，首次使用页面不为空。
+// List 读时自举：组织列表为空时就地补插默认组织后重新查询，首次使用页面不为空。
 // 并发下重复插入会被 slug 唯一索引挡住，重查即可。
 func (s *OrgService) List(p common.Pagination) ([]models.Org, int64, error) {
 	orgs, total, err := s.orgRepo.List(p)
@@ -160,6 +209,17 @@ func (s *OrgService) Delete(id uuid.UUID) error {
 	if org.Slug == models.DefaultOrg().Slug {
 		return errDefaultOrgImmutable()
 	}
+	if s.groupCounter != nil {
+		n, err := s.groupCounter.CountByOrg(id)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return common.DomainErrorWithReasons(common.KindOrg, http.StatusConflict, 1,
+				"org still has service groups",
+				fmt.Sprintf("组织下仍有 %d 个服务群；请先删除或迁移到其他组织", n))
+		}
+	}
 	// 平台级管理员权限校验在路由层完成：本方法只经 OrgHandler.RegisterAdminRoutes
 	// 挂载于 admin 路由组（与 componentRoleHandler.RegisterAdminRoutes 同手法），
 	// 该组挂 RequirePlatformPermission——
@@ -176,8 +236,4 @@ func (s *OrgService) Delete(id uuid.UUID) error {
 	//   - 级联清理 hub RoleBinding（platform/component 两类）+ 活跃 session 见
 	//     internal/cascade（坑 2，ACCESS-CONTROL §10）。
 	return s.orgRepo.Delete(id)
-}
-
-func (s *OrgService) GetServiceTree(orgID uuid.UUID) (*models.ServiceTree, error) {
-	return s.serviceTreeRepo.TreeByOrgID(orgID)
 }

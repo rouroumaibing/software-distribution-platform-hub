@@ -1,10 +1,12 @@
 package service
 
 import (
-	"fmt"
+	"encoding/json"
+	"net/http"
 
 	"github.com/google/uuid"
 
+	"github.com/rouroumaibing/software-distribution-platform-hub/internal/common"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/component/models"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/component/repository"
 )
@@ -20,27 +22,68 @@ func NewVariableGroupService(repo *repository.VariableGroupRepository) *Variable
 	return &VariableGroupService{repo: repo}
 }
 
-func (s *VariableGroupService) ListByOrg(orgID uuid.UUID) ([]models.VariableGroup, error) {
-	return s.repo.ListByOrg(orgID)
+// Create persists a new group after checking the owning service group exists
+// and the name is free inside it (the (service_group_id, name) unique index
+// is the database-side backstop; this is the readable 409 in front of it).
+func (s *VariableGroupService) Create(row *models.VariableGroup, by string) error {
+	if row.Name == "" {
+		return common.DomainError(common.KindComponent, http.StatusBadRequest, 1, "name is required")
+	}
+	ok, err := s.repo.ServiceGroupExists(row.ServiceGroupID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return common.DomainError(common.KindComponent, http.StatusNotFound, 2, "serviceGroupId does not exist")
+	}
+	row.CreatedBy = by
+	if err := s.repo.Create(row); err != nil {
+		if common.IsUniqueViolation(err) {
+			return common.DomainError(common.KindComponent, http.StatusConflict, 3,
+				"variable group name already exists in this service group")
+		}
+		return err
+	}
+	return nil
+}
+
+// Update overwrites only the submitted keys (name / description / variables).
+// serviceGroupId is not writable: moving a group to another service group is
+// a cross-org operation that needs its own endpoint with target-group
+// liveness and parent-admin checks. An empty submitted name is rejected.
+func (s *VariableGroupService) Update(id uuid.UUID, in *models.VariableGroup, present map[string]json.RawMessage) error {
+	cur, err := s.repo.Get(id)
+	if err != nil {
+		return err
+	}
+	if _, ok := present["name"]; ok && in.Name == "" {
+		return common.DomainError(common.KindComponent, http.StatusBadRequest, 1, "name is required")
+	}
+	if _, ok := present["name"]; ok {
+		cur.Name = in.Name
+	}
+	if _, ok := present["description"]; ok {
+		cur.Description = in.Description
+	}
+	if _, ok := present["variables"]; ok {
+		cur.Variables = in.Variables
+	}
+	return s.repo.Update(cur)
+}
+
+// ListByServiceGroup lists the shared groups owned by a service group.
+func (s *VariableGroupService) ListByServiceGroup(groupID uuid.UUID) ([]models.VariableGroup, error) {
+	return s.repo.ListByServiceGroup(groupID)
+}
+
+// ServiceGroupIDOf derives the service group a component's variable groups
+// belong to. The console calls this instead of asking the user to pick an org.
+func (s *VariableGroupService) ServiceGroupIDOf(componentID uuid.UUID) (uuid.UUID, error) {
+	return s.repo.ServiceGroupIDOf(componentID)
 }
 
 func (s *VariableGroupService) Get(id uuid.UUID) (*models.VariableGroup, error) {
 	return s.repo.Get(id)
-}
-
-func (s *VariableGroupService) Create(row *models.VariableGroup, by string) error {
-	if row.Name == "" {
-		return fmt.Errorf("name 必填")
-	}
-	row.CreatedBy = by
-	return s.repo.Create(row)
-}
-
-func (s *VariableGroupService) Update(row *models.VariableGroup) error {
-	if row.Name == "" {
-		return fmt.Errorf("name 必填")
-	}
-	return s.repo.Update(row)
 }
 
 // Delete removes the group and its bindings atomically (repository-level).

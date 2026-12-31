@@ -40,6 +40,25 @@ import (
 const (
 	DomainKindPlatform  = "platform"
 	DomainKindComponent = "component"
+	// DomainKindParent: the route's parent resource (named by Parent + a
+	// Param or BodyField id) must be administered by the subject — org admin
+	// of the parent's org, or a service-group / service admin grant on it
+	// (shared/features/service-group.md §5.3). Falls back to the platform
+	// permission so platform admins are never locked out; both false → 403.
+	DomainKindParent = "parent"
+)
+
+// ParentAdminChecker answers the `parent` rule family's question.
+// *permissionsvc.ServiceBindingService satisfies it.
+type ParentAdminChecker interface {
+	IsParentAdmin(parent string, id uuid.UUID, subject string, groups []string, orgAdminIDs []uuid.UUID) (bool, error)
+}
+
+// Parent resource kinds a `parent` rule may name.
+const (
+	ParentOrg          = "org"
+	ParentServiceGroup = "service_group"
+	ParentService      = "service"
 )
 
 // Extended resource kinds the domain guard resolves beyond pipeline/run.
@@ -65,11 +84,12 @@ type ComponentResolver interface {
 type DomainRule struct {
 	Method     string   // http.MethodPost / Put / Delete
 	Path       string   // full gin route template, e.g. "/api/v1/orgs"
-	Kind       string   // DomainKindPlatform | DomainKindComponent
-	Permission string   // platform action or component action
+	Kind       string   // DomainKindPlatform | DomainKindComponent | DomainKindParent
+	Permission string   // platform action or component action (parent kind: the fallback platform action)
 	Resource   Resource // component kind: what the id identifies
-	Param      string   // component kind: path param carrying the id
-	BodyField  string   // component kind: JSON body field carrying the component id (create routes)
+	Param      string   // component / parent kind: path param carrying the id
+	BodyField  string   // component / parent kind: JSON body field carrying the id (create routes)
+	Parent     string   // parent kind: ParentOrg | ParentServiceGroup | ParentService
 }
 
 // RunnerFlowWhitelist documents the mutating routes deliberately left on the
@@ -142,6 +162,7 @@ func DomainWriteGuard(
 	own OwnershipChecker,
 	orgs OrgAliasResolver,
 	rules []DomainRule,
+	parentAdmin ParentAdminChecker,
 ) gin.HandlerFunc {
 	type ruleKey struct{ method, path string }
 	table := make(map[ruleKey]DomainRule, len(rules))
@@ -163,6 +184,48 @@ func DomainWriteGuard(
 		if !ok {
 			common.Fail(c, http.StatusUnauthorized, errNoSubject)
 			c.Abort()
+			return
+		}
+
+		if rule.Kind == DomainKindParent {
+			// Resolve the parent id from the param or body, then ask whether
+			// the subject administers it (org / group / service admin). The
+			// subject's admin-org set is resolved once here from the same
+			// CurrentOrgAdmins source every other org check uses.
+			id, err := domainResourceID(c, rule)
+			if err != nil {
+				common.Fail(c, http.StatusBadRequest, err)
+				c.Abort()
+				return
+			}
+			orgAdminIDs, err := resolveOrgIDs(orgs, CurrentOrgAdmins(c))
+			if err != nil {
+				common.Fail(c, http.StatusInternalServerError, err)
+				c.Abort()
+				return
+			}
+			allowed, err := parentAdmin.IsParentAdmin(rule.Parent, id, subject, AuthzGroups(c), orgAdminIDs)
+			if err != nil {
+				common.Fail(c, http.StatusInternalServerError, err)
+				c.Abort()
+				return
+			}
+			if !allowed {
+				// Fallback: platform permission (same action as the platform
+				// rule family) so platform admins always pass.
+				pallowed, err := pc.HasPlatformPermission(nil, subject, AuthzGroups(c), rule.Permission)
+				if err != nil {
+					common.Fail(c, http.StatusInternalServerError, err)
+					c.Abort()
+					return
+				}
+				if !pallowed {
+					common.Fail(c, http.StatusForbidden, errForbidden)
+					c.Abort()
+					return
+				}
+			}
+			c.Next()
 			return
 		}
 

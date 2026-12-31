@@ -83,3 +83,17 @@ func OrgScopeIDs(c *gin.Context) ([]uuid.UUID, bool) {
 	}
 	return ids, true
 }
+
+// OrgScopeFilter translates the org-scope triple into a repository filter:
+// nil = unfiltered (platform admin), non-nil = the caller's own orgs, and a
+// missing scope is an empty set — fail closed.
+func OrgScopeFilter(c *gin.Context) []uuid.UUID {
+	if OrgScopeAll(c) {
+		return nil
+	}
+	ids, ok := OrgScopeIDs(c)
+	if !ok {
+		return []uuid.UUID{}
+	}
+	return ids
+}

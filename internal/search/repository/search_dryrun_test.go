@@ -20,7 +20,7 @@ import (
 //     根本看不出异常。
 //  3. 软删过滤是否漏表。orgs / services / components / pipelines 都是软删表，
 //     用 Table()+Joins() 时 GORM 的自动条件**不会**覆盖 JOIN 进来的表；漏一个就会
-//     把已删资源搜出来。反过来 service_trees 没有 deleted_at 列，对它加过滤会直接
+//     把已删资源搜出来。反过来 service_groups 没有 deleted_at 列，对它加过滤会直接
 //     SQL 报错，所以它必须**不在**过滤名单里（两个方向都要钉）。
 
 func openDryRun(t *testing.T) *gorm.DB {
@@ -88,18 +88,18 @@ func TestQueryShape_AllThreeJoinToOrgAndFilterSoftDeletedTables(t *testing.T) {
 				t.Fatalf("应使用 ILIKE 做大小写不敏感匹配:\n%s", sql)
 			}
 
-			// 3) 软删过滤：数量必须刚好，且 service_trees 不参与（它没有该列）。
+			// 3) 软删过滤：数量必须刚好，且 service_groups 不参与（它没有该列）。
 			if got := strings.Count(sql, "deleted_at IS NULL"); got != tc.softDeleteTabs {
 				t.Fatalf("deleted_at IS NULL 出现 %d 次，期望 %d 次（漏了就会搜到已删资源）:\n%s",
 					got, tc.softDeleteTabs, sql)
 			}
-			if strings.Contains(sql, "st.deleted_at") {
-				t.Fatalf("service_trees 没有 deleted_at 列，对它加过滤会直接 SQL 报错:\n%s", sql)
+			if strings.Contains(sql, "sg.deleted_at") {
+				t.Fatalf("service_groups 没有 deleted_at 列，对它加过滤会直接 SQL 报错:\n%s", sql)
 			}
 
 			// 4) 每层 JOIN 都在：组织名是 Path 的来源，缺一层路径就拼不出来。
-			if !strings.Contains(sql, "service_trees AS st") || !strings.Contains(sql, "orgs AS o") {
-				t.Fatalf("缺少 org / service_tree 的 JOIN，无法拼出结果路径:\n%s", sql)
+			if !strings.Contains(sql, "service_groups AS sg") || !strings.Contains(sql, "orgs AS o") {
+				t.Fatalf("缺少 org / service_groups 的 JOIN，无法拼出结果路径:\n%s", sql)
 			}
 
 			// 5) limit 必须落到 SQL 上（端点无分页，limit 是唯一的体积闸门）。

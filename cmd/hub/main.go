@@ -17,6 +17,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/health"
 	"github.com/rouroumaibing/software-distribution-platform-hub/internal/metrics"
@@ -66,6 +67,7 @@ import (
 	permhandler "github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/handler"
 	permmodels "github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/models"
 	permbrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/repository"
+	permrepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/repository"
 	permissionsvc "github.com/rouroumaibing/software-distribution-platform-hub/internal/permission/service"
 	pipelinehandler "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/handler"
 	pipelinerepo "github.com/rouroumaibing/software-distribution-platform-hub/internal/pipeline/repository"
@@ -159,7 +161,7 @@ func main() {
 
 	// --- repositories -------------------------------------------------------
 	orgRepo := orgrepo.NewOrgRepository(gdb)
-	serviceTreeRepo := orgrepo.NewServiceTreeRepository(gdb)
+	serviceGroupRepo := catalogrepo.NewServiceGroupRepository(gdb)
 	catalogRepo := catalogrepo.NewServiceRepository(gdb)
 	componentRepo := componentrepo.NewComponentRepository(gdb)
 	envConfigRepo := componentrepo.NewEnvConfigRepository(gdb)
@@ -220,6 +222,11 @@ func main() {
 	// mapping table is a consulted source of actions, not a decorative mirror.
 	roleMappingSvc := permissionsvc.NewRoleAPIMappingService(roleMappingRepo, platformRoleRepo, componentRoleRepo)
 	bindingSvc := permissionsvc.NewBindingService(bindingRepo, componentRoleRepo, platformRoleRepo, platformBindRepo, componentRepo, roleMappingSvc)
+	// 服务群 / 服务管理员（shared/features/service-group.md §2.3 / §5.3）：两级
+	// 授权同表，父资源管理员判定供 DomainWriteGuard 的 parent 规则族使用。
+	serviceBindingRepo := permrepo.NewServiceRoleBindingRepository(gdb)
+	serviceBindingSvc := permissionsvc.NewServiceBindingService(serviceBindingRepo,
+		catalogrepo.NewGroupOrgResolver(serviceGroupRepo), catalogrepo.NewServiceParentResolver(catalogRepo))
 	// C-10：平台级角色的定义与授予在补这两个服务之前只能靠 seed SQL 写入，
 	// 没有任何主体能经 API 拿到平台级权限（ACCOUNT-PERMISSION-MODEL §10 #15）。
 	platformRoleSvc := permissionsvc.NewPlatformRoleService(platformRoleRepo)
@@ -247,7 +254,7 @@ func main() {
 	// Keycloak is identity-only — no carrier groups, no org_admin attribute
 	// sync.
 	orgMemberRepo := orgrepo.NewOrgMemberRepository(gdb)
-	orgSvc := orgsvc.NewOrgService(orgRepo, serviceTreeRepo, orgMemberRepo)
+	orgSvc := orgsvc.NewOrgService(orgRepo, orgMemberRepo).WithServiceGroupCounter(serviceGroupRepo)
 	// Startup orchestration (ACCESS-CONTROL §2.2): create the default org and
 	// register the bootstrap admin (via its /admin group path) as its
 	// administrator in org_members. Best-effort: it must not block hub startup.
@@ -257,13 +264,15 @@ func main() {
 	// searchSvc 是跨资源的**导航**搜索：服务树页与 ⌘K 浮层共用同一个端点
 	// （CONSOLE-UI-DESIGN.md 附 A N-8）。它无状态、无写路径，只做跨表查询。
 	searchSvc := searchsvc.NewSearchService(searchRepo)
-	// serviceTreeRepo 同时满足 org 侧（建树）与 catalog 侧的窄接口
-	// ServiceTreeLookup（GET /orgs/:id/services，附 A N-9）。
+	// serviceGroupRepo 同时满足 catalog 侧 Create 的父资源存活性窄接口
+	// GroupLookup（shared/features/service-group.md §3.1）。
 	// cascadeDel 是域内级联删除器（DELETE-CONTRACT §6.4）：catalog/component
 	// 两处 Delete 走它，在**同一事务**内清理子资源 —— 这是 §1.3 记的
 	// 「校验与删除不在同一事务」缺口的落地（活跃运行判定仍在各 service）。
 	cascadeDel := cascade.NewDeleter(gdb)
-	catalogSvc := catalogsvc.NewCatalog(catalogRepo, pipelineRunRepo, serviceTreeRepo).WithCascade(cascadeDel)
+	catalogSvc := catalogsvc.NewCatalog(catalogRepo, pipelineRunRepo, serviceGroupRepo).WithCascade(cascadeDel)
+	// 服务群是服务树的根（shared/features/service-group.md）：独立资源，经 org_id 归属组织。
+	serviceGroupSvc := catalogsvc.NewGroupService(serviceGroupRepo, orgSvc).WithOrgCascade(cascadeOrgChange(gdb))
 	componentSvc := componentsvc.NewComponentService(componentRepo, bindingRepo, componentRoleRepo, pipelineRunRepo).WithCascade(cascadeDel)
 	// 环境级 values 文档：每环境一份，只追加版本；触发时取 overrides 作为
 	// ${KEY} 替换源。chart 默认值是组件级（ComponentChartValues），由 Build
@@ -525,11 +534,12 @@ func main() {
 	// --- handlers -----------------------------------------------------------
 	orgHandler := orghandler.NewOrgHandler(orgSvc)
 	catalogHandler := cataloghandler.NewCatalogHandler(catalogSvc)
-	componentHandler := componenthandler.NewComponentHandler(componentSvc)
+	serviceGroupHandler := cataloghandler.NewServiceGroupHandler(serviceGroupSvc, catalogSvc, orgSvc.NamesByIDs)
+	componentHandler := componenthandler.NewComponentHandler(componentSvc, catalogrepo.NewServiceParentResolver(catalogRepo))
 	// §6.1 依赖图（服务树治理）：声明/解除/双向列表，环在写入时拒绝。
 	dependencySvc := componentsvc.NewDependencyService(componentrepo.NewDependencyRepository(gdb), componentSvc)
 	envConfigHandler := componenthandler.NewEnvConfigHandler(envConfigSvc)
-	variableGroupHandler := componenthandler.NewVariableGroupHandler(variableGroupSvc)
+	variableGroupHandler := componenthandler.NewVariableGroupHandler(variableGroupSvc, serviceBindingSvc, bindingSvc, orgAdminIDsOf(orgRepo))
 	envHandler := envhandler.NewEnvironmentHandler(envSvc)
 	credHandler := credhandler.NewCredentialHandler(credSvc)
 	envGroupHandler := envgrouphandler.NewEnvironmentGroupHandler(envGroupSvc)
@@ -632,6 +642,7 @@ func main() {
 	// recreation to inherit. Group deletion is handled by the event poller
 	// below and the hub-side cascade.
 	bindingSvc.SetGroupIDResolver(kcAdmin)
+	serviceBindingSvc.SetGroupIDResolver(kcAdmin)
 	platformBindingSvc.SetGroupIDResolver(kcAdmin)
 	// Owner auto-bind (§7.4) writes a component-role binding directly through
 	// the repository, bypassing BindingService.Create — so it needs the same
@@ -683,7 +694,7 @@ func main() {
 	xr := permissionsvc.NewExtendedLocator(domainLocator, stageRepo, taskTemplateRepo, artifactRepo, envRepo, variableGroupRepo)
 	// 规则表（哪些裸写已关的唯一真源）与守卫组路由表在 guard_tables.go；未列出的写路由
 	// 放行（fail-open），runner 机器流端点在 middleware.RunnerFlowWhitelist 里显式留观。
-	api.Use(middleware.DomainWriteGuard(bindingSvc, bindingSvc, domainLocator, xr, resourceOwnershipSvc, orgRepo, domainRules()))
+	api.Use(middleware.DomainWriteGuard(bindingSvc, bindingSvc, domainLocator, xr, resourceOwnershipSvc, orgRepo, domainRules(), serviceBindingSvc))
 
 	// 认证接口限流（O-34）：单副本 in-memory 令牌桶，按客户端 IP 限速，防暴破。
 	// 多副本下不跨副本共享计数（已在 ratelimit.go 注记），需全局限流时前置 redis。
@@ -701,9 +712,11 @@ func main() {
 
 	// Org / target / catalog / component management — no component-scoped
 	// permission check in this M1 wiring.
-	orgHandler.RegisterRoutes(api)
-	catalogHandler.RegisterRoutes(api)
-	componentHandler.RegisterRoutes(api)
+	orgScope := middleware.ResolveOrgScope(bindingSvc, permmodels.ActionUserManage, orgRepo)
+	orgHandler.RegisterRoutes(api, orgScope)
+	catalogHandler.RegisterRoutes(api, orgScope)
+	serviceGroupHandler.RegisterRoutes(api, orgScope)
+	componentHandler.RegisterRoutes(api, orgScope)
 	variableGroupHandler.RegisterRoutes(api)
 	envHandler.RegisterRoutes(api)
 	credHandler.RegisterRoutes(api)
@@ -750,6 +763,8 @@ func main() {
 	// 与自定义角色的「读裸 api / 写平台组」不同（B-11 先例只放行读，因为角色
 	// 定义不是按组件的授权关系）。GrantedBy 由 handler 从认证主体落。
 	bindingHandler := permhandler.NewBindingHandler(bindingSvc, componentRepo)
+	serviceRoleBindingHandler := permhandler.NewServiceRoleBindingHandler(serviceBindingSvc, bindingSvc, orgAdminIDsOf(orgRepo))
+	serviceRoleBindingHandler.RegisterRoutes(api)
 	bindingHandler.RegisterRoutes(platformGroup)
 	permhandler.NewPlatformRoleHandler(platformRoleSvc).RegisterRoutes(platformGroup)
 	permhandler.NewPlatformRoleBindingHandler(platformBindingSvc).RegisterRoutes(platformGroup)
@@ -936,6 +951,7 @@ func main() {
 	// 与强制点走同一 ResolveComponentActions，UI 降级与服务端 403 永不背离。
 	capabilitiesHandler := permhandler.NewCapabilitiesHandler(bindingSvc)
 	scoped.GET("/components/:id/capabilities", wrap(middleware.ResourceComponent, "id", permmodels.ActionComponentRead, capabilitiesHandler.Get)...)
+	scoped.GET("/components/:id/service-group", wrap(middleware.ResourceComponent, "id", permmodels.ActionComponentRead, componentHandler.ServiceGroupOf)...)
 
 	// Config / config-version / variable-group-binding 的组件作用域端点必须
 	// 挂权限门（2026-12-09 云上 E2E 审计发现：裸挂 api 组时未绑定用户可写
@@ -1052,4 +1068,61 @@ func main() {
 		applog.Errorf("hub: db close error: %v", err)
 	}
 	applog.Infof("hub: server exiting")
+}
+
+// cascadeOrgChange is the §3.5 denormalized-org cascade for a service group
+// moving to another org (shared/features/service-group.md). These org_id
+// columns were stamped at write time from the group's org; without the
+// rewrite the run center and role matching would keep filtering by the stale
+// org. It runs inside the group row's own transaction (UpdateWithCascade).
+func cascadeOrgChange(db *gorm.DB) catalogsvc.OrgCascade {
+	return func(tx *gorm.DB, groupID, newOrgID uuid.UUID) error {
+		// 每条语句的 component 范围都是「该服务群下服务所挂的全部组件」，四条
+		// UPDATE 各自内联同一子查询（UPDATE 不支持共享 CTE 的多语句复用）。
+		stmts := []string{
+			`UPDATE pipeline_runs SET org_id = $1 WHERE component_id IN (
+				SELECT c.id FROM components c
+				JOIN services s ON s.id = c.service_id
+				WHERE s.service_group_id = $2 AND c.deleted_at IS NULL)`,
+			`UPDATE pipeline_approvals SET org_id = $1 WHERE component_id IN (
+				SELECT c.id FROM components c
+				JOIN services s ON s.id = c.service_id
+				WHERE s.service_group_id = $2 AND c.deleted_at IS NULL)`,
+			`UPDATE component_role_bindings SET org_id = $1 WHERE component_id IN (
+				SELECT c.id FROM components c
+				JOIN services s ON s.id = c.service_id
+				WHERE s.service_group_id = $2 AND c.deleted_at IS NULL)`,
+			`UPDATE service_role_bindings SET org_id = $1
+			 WHERE (resource_type = 'service_group' AND resource_id = $2)
+			    OR (resource_type = 'service' AND resource_id IN (
+					SELECT id FROM services WHERE service_group_id = $2 AND deleted_at IS NULL))`,
+		}
+		for _, q := range stmts {
+			if err := tx.Exec(q, newOrgID, groupID).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
+// orgAdminIDsOf resolves the caller's admin-org slugs (CurrentOrgAdmins) to
+// local org ids via IDsBySlugs, the same resolveOrgIDs path the middleware
+// uses for CurrentOrgs.
+func orgAdminIDsOf(orgs *orgrepo.OrgRepository) func(c *gin.Context) ([]uuid.UUID, error) {
+	return func(c *gin.Context) ([]uuid.UUID, error) {
+		slugs := middleware.CurrentOrgAdmins(c)
+		if len(slugs) == 0 {
+			return nil, nil
+		}
+		m, err := orgs.IDsBySlugs(slugs)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]uuid.UUID, 0, len(m))
+		for _, id := range m {
+			out = append(out, id)
+		}
+		return out, nil
+	}
 }

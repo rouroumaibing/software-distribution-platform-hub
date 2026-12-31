@@ -16,17 +16,16 @@
 |---|---|---|
 | 主键生成 | `UUID()` | 确定性 UUID 字面量 + `ON CONFLICT (id) DO NOTHING`（跨文件外键可直引，幂等可重导） |
 | 中间变量 | `SET @x = (SELECT ...)` | 不需要——ID 全部预先固定 |
-| 树结构 | service_tree 单表自联 4 层 | orgs → service_trees(1:1 根) → services(业务分组) → components(组件) |
+| 树结构 | service_tree 单表自联 4 层 | orgs → service_groups(服务群, 服务树根) → services(业务服务) → components(组件) |
 | 方言 | MySQL | PostgreSQL（`jsonb`、`now() - interval`） |
 
 ## 文件 → 页面对照
 
 | 文件 | 表 | 覆盖页面 |
 |---|---|---|
-| 00_orgs.sql | orgs, service_trees | 总览、平台管理（组织） |
+| 00_orgs.sql | orgs, service_groups | 总览、平台管理（组织）、服务树（服务群） |
 | 01_services.sql | services | 服务树（业务分组层） |
 | 02_components.sql | components | 服务树、组件详情-概览 |
-| 03_targets.sql | targets | 接入管理 |
 | 04_environments.sql | environments | 组件详情-环境 |
 | 05_pipelines.sql | pipelines, pipeline_stages, pipeline_task_templates, pipeline_versions | 组件详情-流水线、流水线编辑器 |
 | 06_permissions.sql | roles(V1 只读), component_role_bindings | 平台管理-主体与平台权限、组件详情-权限 |
@@ -55,8 +54,8 @@ hub 的读时自举默认组织（Default/default）与本种子数据互不影�
 
 ## ID 前缀约定（确定性 UUID）
 
-`a1`=orgs `a2`=service_trees `b1`=services `b2`=components
-`c1`=targets `c2`=environments `d1`=pipelines `d2`=pipeline_stages
+`a1`=orgs `a2`=service_groups `b1`=services `b2`=components
+`c1`=**已退役**（原 targets，hub#117 删表） `c2`=environments `d1`=pipelines `d2`=pipeline_stages
 `d3`=pipeline_task_templates `d4`=pipeline_versions
 `e1`=**已退役**（原 users，D3 删表） `e2`=roles `e3`=component_role_bindings
 `f1`=component_env_configs `f2`=pipeline_runs `f3`=task_runs `f4`=artifacts
@@ -80,8 +79,8 @@ kubectl -n sdp-workflow exec -it deploy/postgres -- psql -U postgresql -d CMDB \
   -c "TRUNCATE credentials, artifacts, task_runs, pipeline_runs, component_env_configs,
       component_role_bindings, roles, pipeline_versions,
       pipeline_task_templates, pipeline_stages, pipelines,
-      environments, targets, components, services,
-      service_trees, orgs CASCADE;"
+      environments, components, services,
+      service_groups, orgs CASCADE;"
 ```
 
 注意：run 历史表（pipeline_runs/task_runs/artifacts）是长期数据源，
