@@ -98,16 +98,30 @@ jobs:
 
       - name: Test
         working-directory: software-distribution-platform-hub
-        # -v so skip reasons are visible; the grep below turns "every PG suite
-        # skipped" into a failure instead of a green run that proved nothing.
+        # Keep the audit trail a green run needs: package summaries, every
+        # Postgres-backed test result, and a hard failure if any suite
+        # reports "TEST_DSN not set" (a DSN typo must not turn coverage
+        # back into silent skips). Full log is uploaded as an artifact.
         run: |
           go test -v ./... > test.log 2>&1 || { cat test.log; exit 1; }
-          tail -n 200 test.log
+          echo "== package summaries =="
+          grep -E "^(ok|FAIL|---)\s" test.log || true
+          echo "== Postgres-backed tests =="
+          grep -E "^--- (PASS|SKIP|FAIL): " test.log \
+            | grep -E "Cascade|DeleteServiceSubtree|Lease|WorkerRegistry|UpsertSnapshot|ClaimOwnership|CancelActive|SaveStatus|ArchiveAttempt|TaskTemplate|EnvConfig" || true
           skipped=$(grep -c "TEST_DSN not set" test.log || true)
           if [ "$skipped" -gt 0 ]; then
             echo "::error::$skipped Postgres-backed suite(s) skipped — the service DSN is not reaching the tests"
+            grep "TEST_DSN not set" test.log
             exit 1
           fi
+      - name: Upload test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-test-log
+          path: software-distribution-platform-hub/test.log
+          retention-days: 14
 
       - name: Swagger docs in sync
         working-directory: software-distribution-platform-hub
