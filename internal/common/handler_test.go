@@ -163,3 +163,82 @@ func TestEchoUpdated_RereadFailureEchoesBodyNotError(t *testing.T) {
 		t.Fatalf("re-read error must be attached to c.Errors for logging, got %d", len(c.Errors))
 	}
 }
+
+// --- RegisterCRUD: skip must be honoured before the FullPutService check ---
+
+// crudOnly has Create/Get/Delete but no Update: RegisterCRUD must panic for
+// it unless PUT is skipped.
+type crudOnly struct{ echoRow }
+
+func (crudOnly) Create(*echoRow) error             { return nil }
+func (s crudOnly) Get(uuid.UUID) (*echoRow, error) { return &s.echoRow, nil }
+func (crudOnly) Delete(uuid.UUID) error            { return nil }
+
+// fullPut adds the Update half, satisfying FullPutService.
+type fullPut struct{ crudOnly }
+
+func (fullPut) Update(uuid.UUID, *echoRow) error { return nil }
+
+// The D-16 regression: a caller passes http.MethodPut in skip because it
+// mounts its own partial-overwrite PUT. The skip map used to be filled
+// *after* the FullPutService assertion, so the skip never took effect and
+// hub panicked at startup. Skipping PUT must not panic.
+func TestRegisterCRUD_SkipPutDoesNotPanic(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rg := gin.New().Group("/api")
+
+	assertNoPanic(t, func() {
+		RegisterCRUD[echoRow](rg, "/rows", crudOnly{}, http.MethodPut)
+	})
+}
+
+// Skipping PUT must also leave the PUT route unregistered, so the caller's
+// own handler owns it exclusively.
+func TestRegisterCRUD_SkipPutLeavesRouteUnmounted(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	rg := r.Group("/api")
+	RegisterCRUD[echoRow](rg, "/rows", crudOnly{}, http.MethodPut)
+
+	req := httptest.NewRequest(http.MethodPut, "/api/rows/"+uuid.NewString(), nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("PUT /rows/:id should be unmounted when skipped; got status %d", w.Code)
+	}
+}
+
+// Without the skip, a service lacking Update must still fail fast: this
+// assertion is the guard that catches an accidental half-wired PUT.
+func TestRegisterCRUD_NoUpdateAndNoSkipPanics(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rg := gin.New().Group("/api")
+
+	defer func() {
+		if recover() == nil {
+			t.Fatal("RegisterCRUD should panic when PUT is mounted but the service has no Update")
+		}
+	}()
+	RegisterCRUD[echoRow](rg, "/rows", crudOnly{})
+}
+
+// A FullPutService needs no skip: PUT is mounted from its Update method.
+func TestRegisterCRUD_FullPutNeedsNoSkip(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rg := gin.New().Group("/api")
+
+	assertNoPanic(t, func() {
+		RegisterCRUD[echoRow](rg, "/rows", fullPut{})
+	})
+}
+
+func assertNoPanic(t *testing.T, fn func()) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("unexpected panic: %v", r)
+		}
+	}()
+	fn()
+}

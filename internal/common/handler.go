@@ -86,13 +86,13 @@ func RegisterCRUD[T any, PT interface {
 	GetID() uuid.UUID
 }](rg *gin.RouterGroup, basePath string, svc CRUDService[T], skip ...string) {
 	skipped := make(map[string]bool, len(skip))
+	for _, m := range skip {
+		skipped[m] = true
+	}
 	if !skipped[http.MethodPut] {
 		if _, ok := svc.(FullPutService[T]); !ok {
 			panic("RegisterCRUD: " + basePath + " mounts PUT but the service has no full-overwrite Update; pass http.MethodPut in skip and mount it yourself")
 		}
-	}
-	for _, m := range skip {
-		skipped[m] = true
 	}
 	if !skipped[http.MethodPost] {
 		rg.POST(basePath, func(c *gin.Context) {
